@@ -627,7 +627,7 @@ void DrawContext::NoteComputeChain(const VC::DescriptorLayout& layout) {
             const auto kind = binding.kind == VC::DescriptorKind::StorageImage
                                   ? VC::HandleWordKind::Image
                                   : VC::HandleWordKind::Texture;
-            const std::optional<u32> word =
+            const auto word =
                 IsUniformHandlePair(texture_ref, sampler_ref)
                     ? ReadUniformHandlePair(STAGE_COMPUTE, texture_ref, sampler_ref, kind)
                     : ReadBindingHandleWord(layout, binding, texture_ref, kind, element);

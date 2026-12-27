@@ -158,11 +158,11 @@ constexpr u32 ShaderStageCount = 8;
     return StorageBufferSlot(StorageBufferBase(stage), offset);
 }
 
-[[nodiscard]] constexpr u32 TextureIdOf(u32 handle) noexcept {
+[[nodiscard]] constexpr u32 TextureIdOf(u64 handle) noexcept {
     return handle & 0xFFFFF;
 }
-[[nodiscard]] constexpr u32 SamplerIdOf(u32 handle) noexcept {
-    return handle >> 20;
+[[nodiscard]] constexpr u32 SamplerIdOf(u64 handle) noexcept {
+    return static_cast<u32>(handle >> 20);
 }
 [[nodiscard]] constexpr u32 MakeHandle(u32 texture_id, u32 sampler_id) noexcept {
     return (texture_id & 0xFFFFF) | (sampler_id << 20);

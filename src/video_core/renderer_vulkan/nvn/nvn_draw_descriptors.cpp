@@ -284,7 +284,7 @@ VkSampler DrawContext::SamplerOf(u32 id, u64 serial, bool boosted, VkFormat form
     return sampler;
 }
 
-std::optional<u32> DrawContext::ReadHandleWord(u32 stage, const VC::HandleRef& ref,
+std::optional<u64> DrawContext::ReadHandleWord(u32 stage, const VC::HandleRef& ref,
                                                VC::HandleWordKind kind) const {
     if (stage >= BIND_STAGES) {
         return std::nullopt;
@@ -293,22 +293,22 @@ std::optional<u32> DrawContext::ReadHandleWord(u32 stage, const VC::HandleRef& r
     switch (ref.source) {
     case VC::HandleSource::Combined:
         if (ref.slot < bindings.combined.size()) {
-            return static_cast<u32>(bindings.combined[ref.slot]);
+            return bindings.combined[ref.slot];
         }
         return std::nullopt;
     case VC::HandleSource::SeparateTexture:
         if (ref.slot < bindings.separate_texture.size()) {
-            return static_cast<u32>(bindings.separate_texture[ref.slot]);
+            return bindings.separate_texture[ref.slot];
         }
         return std::nullopt;
     case VC::HandleSource::SeparateSampler:
         if (ref.slot < bindings.separate_sampler.size()) {
-            return static_cast<u32>(bindings.separate_sampler[ref.slot]);
+            return bindings.separate_sampler[ref.slot];
         }
         return std::nullopt;
     case VC::HandleSource::Image:
         if (ref.slot < bindings.image.size()) {
-            return static_cast<u32>(bindings.image[ref.slot]);
+            return bindings.image[ref.slot];
         }
         return std::nullopt;
     case VC::HandleSource::UniformBuffer: {
@@ -316,19 +316,18 @@ std::optional<u32> DrawContext::ReadHandleWord(u32 stage, const VC::HandleRef& r
         if (!word) {
             return std::nullopt;
         }
-        return static_cast<u32>(
-            VC::RebaseHandleWord(*word, kind, texture_pool_base, sampler_pool_base));
+        return VC::RebaseHandleWord(*word, kind, texture_pool_base, sampler_pool_base);
     }
     case VC::HandleSource::None:
         return 0u;
     case VC::HandleSource::ComputeTexture:
         if (ref.slot < stages[STAGE_COMPUTE].combined.size()) {
-            return static_cast<u32>(stages[STAGE_COMPUTE].combined[ref.slot]);
+            return stages[STAGE_COMPUTE].combined[ref.slot];
         }
         return std::nullopt;
     case VC::HandleSource::ComputeImage:
         if (ref.slot < stages[STAGE_COMPUTE].image.size()) {
-            return static_cast<u32>(stages[STAGE_COMPUTE].image[ref.slot]);
+            return stages[STAGE_COMPUTE].image[ref.slot];
         }
         return std::nullopt;
     default:
@@ -336,7 +335,7 @@ std::optional<u32> DrawContext::ReadHandleWord(u32 stage, const VC::HandleRef& r
     }
 }
 
-std::optional<u32> DrawContext::ReadUniformHandlePair(u32 stage, const VC::HandleRef& first,
+std::optional<u64> DrawContext::ReadUniformHandlePair(u32 stage, const VC::HandleRef& first,
                                                       const VC::HandleRef& second,
                                                       VC::HandleWordKind kind) const {
     const std::optional<u32> a = ReadUniformWord(stage, first.slot, first.byte_offset);
@@ -344,8 +343,8 @@ std::optional<u32> DrawContext::ReadUniformHandlePair(u32 stage, const VC::Handl
     if (!a && !b) {
         return std::nullopt;
     }
-    return static_cast<u32>(VC::RebaseHandleWord(a.value_or(0) | b.value_or(0), kind,
-                                                 texture_pool_base, sampler_pool_base));
+    return VC::RebaseHandleWord(a.value_or(0) | b.value_or(0), kind, texture_pool_base,
+                                sampler_pool_base);
 }
 
 BufferBinding DrawContext::ResolveStorageBinding(const VC::DescriptorBinding& binding,
@@ -419,7 +418,7 @@ BufferBinding DrawContext::ResolveStorageBinding(const VC::DescriptorBinding& bi
     return {};
 }
 
-std::optional<u32> DrawContext::ReadBindingHandleWord(const VC::DescriptorLayout& layout,
+std::optional<u64> DrawContext::ReadBindingHandleWord(const VC::DescriptorLayout& layout,
                                                       const VC::DescriptorBinding& binding,
                                                       const VC::HandleRef& ref,
                                                       VC::HandleWordKind kind,
@@ -473,8 +472,7 @@ std::optional<u32> DrawContext::ReadBindingHandleWord(const VC::DescriptorLayout
     if (!word) {
         return std::nullopt;
     }
-    return static_cast<u32>(
-        VC::RebaseHandleWord(*word, kind, texture_pool_base, sampler_pool_base));
+    return VC::RebaseHandleWord(*word, kind, texture_pool_base, sampler_pool_base);
 }
 
 namespace {
@@ -743,7 +741,7 @@ TextureInfo DrawContext::QueryTexture(u32 stage, const VC::NvnHandleRecord& reco
         return {};
     }
     const VC::HandleRef ref{classified.source, classified.slot, record.bank, record.offset};
-    const std::optional<u32> word = ReadHandleWord(stage, ref);
+    const auto word = ReadHandleWord(stage, ref);
     if (!word) {
         return {};
     }
@@ -1613,7 +1611,7 @@ bool DrawContext::BuildDescriptors(PipelineBase& pipe, DrawPlan& plan, bool grap
                 const VC::HandleRef texture_ref = VC::HandleElement(binding.texture, i);
                 const VC::HandleRef sampler_ref = VC::HandleElement(binding.sampler, i);
                 const bool word_pair = IsUniformHandlePair(texture_ref, sampler_ref);
-                const u32 texture_word =
+                const u64 texture_word =
                     word_pair
                         ? ReadUniformHandlePair(stage, texture_ref, sampler_ref,
                                                 is_image ? VC::HandleWordKind::Image
@@ -1621,13 +1619,13 @@ bool DrawContext::BuildDescriptors(PipelineBase& pipe, DrawPlan& plan, bool grap
                               .value_or(0)
                     : texture_ref.source == VC::HandleSource::Combined && stage < BIND_STAGES &&
                             texture_ref.slot < stages[stage].combined.size()
-                        ? static_cast<u32>(stages[stage].combined[texture_ref.slot])
+                        ? stages[stage].combined[texture_ref.slot]
                         : ReadBindingHandleWord(layout, binding, texture_ref,
                                                 is_image ? VC::HandleWordKind::Image
                                                          : VC::HandleWordKind::Texture,
                                                 i)
                               .value_or(0);
-                const u32 sampler_word =
+                const u64 sampler_word =
                     sampler_ref.source != VC::HandleSource::None && !word_pair
                         ? ReadHandleWord(stage, sampler_ref, VC::HandleWordKind::SeparateSampler)
                               .value_or(0)
@@ -1952,9 +1950,7 @@ bool DrawContext::BuildDescriptors(PipelineBase& pipe, DrawPlan& plan, bool grap
                 }
                 u64 noted_sampler = 0;
                 if (!is_image) {
-                    const u32 sampler_id = ((sampler_ref.source != VC::HandleSource::None
-                                                 ? (texture_word | sampler_word)
-                                                 : texture_word)) >> 20;
+                    const u32 sampler_id = VC::SamplerIdOf(texture_word | sampler_word);
                     const u64 serial = SamplerSerialOfId(sampler_id);
                     noted_sampler = serial;
                     info.sampler = SamplerOf(sampler_id, serial, view_anisotropy,
@@ -1990,7 +1986,7 @@ bool DrawContext::BuildDescriptors(PipelineBase& pipe, DrawPlan& plan, bool grap
                 texture_ref.slot += i;
                 texture_ref.byte_offset += i * VC::HandleStride;
                 const VC::HandleRef sampler_ref = VC::HandleElement(binding.sampler, i);
-                const u32 texture_word =
+                const u64 texture_word =
                     IsUniformHandlePair(binding.texture, binding.sampler)
                         ? ReadUniformHandlePair(stage, VC::HandleElement(binding.texture, i),
                                                 sampler_ref, VC::HandleWordKind::Texture)
@@ -2052,7 +2048,7 @@ bool DrawContext::BuildDescriptors(PipelineBase& pipe, DrawPlan& plan, bool grap
             storage_texel_written.clear();
             for (u32 i = 0; i < count; ++i) {
                 const VC::HandleRef texture_ref = VC::HandleElement(binding.texture, i);
-                const u32 texture_word =
+                const u64 texture_word =
                     ReadBindingHandleWord(layout, binding, texture_ref, VC::HandleWordKind::Image,
                                           i)
                         .value_or(0);

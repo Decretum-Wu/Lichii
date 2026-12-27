@@ -217,7 +217,7 @@ std::string DrawContext::DescribeInputs(const PipelineBase* logged_pipeline, boo
                         resolved.size, written));
     };
 
-    const auto handle_json = [&](u32 word) {
+    const auto handle_json = [&](u64 word) {
         return fmt::format("\"{:#x}\"", word);
     };
     const auto describe_texture = [&](u32 stage, std::string_view kind, u32 binding_number,
@@ -226,14 +226,14 @@ std::string DrawContext::DescribeInputs(const PipelineBase* logged_pipeline, boo
                                       VtxShader::TextureType type, bool depth, bool integer,
                                       bool written,
                                       const VC::DescriptorBinding* binding = nullptr) {
-        const u32 texture_word =
+        const u64 texture_word =
             (binding != nullptr && logged_pipeline != nullptr
                  ? ReadBindingHandleWord(logged_pipeline->descriptors, *binding, texture_ref,
                                          word_kind, index)
                  : ReadHandleWord(stage, texture_ref, word_kind))
                 .value_or(0);
         const bool has_sampler = sampler_ref.source != VC::HandleSource::None;
-        const u32 sampler_word =
+        const u64 sampler_word =
             has_sampler ? ReadHandleWord(stage, sampler_ref, VC::HandleWordKind::SeparateSampler)
                               .value_or(0)
                         : 0;

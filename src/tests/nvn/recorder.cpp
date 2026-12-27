@@ -355,6 +355,29 @@ TEST_CASE("nvn recorder: an older descriptor snapshot catches up across blocks",
     CHECK(third[tail + 300] == 22);
 }
 
+TEST_CASE("nvn: rebased handles select the sampler in the bound pool", "[nvn][sampler-pool]") {
+    DescriptorTable samplers;
+    const u32 first = samplers.Allocate(4096);
+    const u32 second = samplers.Allocate(512);
+    u64 previous{};
+    REQUIRE(samplers.Set(first, 256, 11, previous));
+    REQUIRE(samplers.Set(second, 256, 22, previous));
+    const auto snapshot = samplers.Snapshot();
+
+    for (const u32 base : {first, second}) {
+        CAPTURE(base);
+        const u64 guest = 0xFFFF'FFFF'0000'0000ULL | MakeHandle(512, 256);
+        const u64 combined = RebaseHandle(Op::BindTextures, guest, 0, base);
+        const u64 separate =
+            RebaseHandle(Op::BindSeparateSamplers, SeparateSamplerWord(256), 0, base);
+        CHECK(TextureIdOf(combined) == 512);
+        CHECK(SamplerIdOf(combined) == base + 256);
+        CHECK(SamplerIdOf(separate) == base + 256);
+        REQUIRE(SamplerIdOf(combined) < snapshot.size());
+        CHECK(snapshot[SamplerIdOf(combined)] == (base == first ? 11 : 22));
+    }
+}
+
 TEST_CASE("nvn recorder: descriptor pool bases and snapshots", "[nvn]") {
     Fixture f;
     REQUIRE(f.recorder.TextureInitialize(Obj(10), MakeTextureDesc(), Fixture::POOL, 0));

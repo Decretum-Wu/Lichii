@@ -750,10 +750,10 @@ private:
     void FinishImages(DrawPlan& plan);
     bool PushPlan(PipelineBase& pipeline, DrawPlan& plan, VkPipelineBindPoint bind_point);
     VkDescriptorSet AllocateSet(VkDescriptorSetLayout layout);
-    [[nodiscard]] std::optional<u32> ReadHandleWord(u32 stage, const VC::HandleRef& ref,
+    [[nodiscard]] std::optional<u64> ReadHandleWord(u32 stage, const VC::HandleRef& ref,
                                                     VC::HandleWordKind kind =
                                                         VC::HandleWordKind::Texture) const;
-    [[nodiscard]] std::optional<u32> ReadBindingHandleWord(const VC::DescriptorLayout& layout,
+    [[nodiscard]] std::optional<u64> ReadBindingHandleWord(const VC::DescriptorLayout& layout,
                                                            const VC::DescriptorBinding& binding,
                                                            const VC::HandleRef& ref,
                                                            VC::HandleWordKind kind,
@@ -1170,7 +1170,7 @@ private:
         return texture.source == VC::HandleSource::UniformBuffer &&
                sampler.source == VC::HandleSource::UniformBuffer;
     }
-    [[nodiscard]] std::optional<u32> ReadUniformHandlePair(u32 stage, const VC::HandleRef& first,
+    [[nodiscard]] std::optional<u64> ReadUniformHandlePair(u32 stage, const VC::HandleRef& first,
                                                            const VC::HandleRef& second,
                                                            VC::HandleWordKind kind) const;
     [[nodiscard]] VkBufferView TexelBufferView(const Texture* texture);

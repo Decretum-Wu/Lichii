@@ -370,13 +370,13 @@ void DrawContext::PathDiffTextures(const PipelineBase& pipe, bool graphics, PD::
         for (u32 i = 0; i < binding.count; ++i) {
             const VC::HandleRef texture_ref = VC::HandleElement(binding.texture, i);
             const VC::HandleRef sampler_ref = VC::HandleElement(binding.sampler, i);
-            const u32 texture_word =
+            const u64 texture_word =
                 ReadBindingHandleWord(pipe.descriptors, binding, texture_ref,
                                       is_image ? VC::HandleWordKind::Image
                                                : VC::HandleWordKind::Texture,
                                       i)
                     .value_or(0);
-            const u32 sampler_word =
+            const u64 sampler_word =
                 sampler_ref.source != VC::HandleSource::None
                     ? ReadHandleWord(stage, sampler_ref, VC::HandleWordKind::SeparateSampler)
                           .value_or(0)
@@ -386,7 +386,7 @@ void DrawContext::PathDiffTextures(const PipelineBase& pipe, bool graphics, PD::
                        PD::Source(binding.texture.bank, binding.texture.byte_offset);
             t.index = i;
             t.image = is_image;
-            t.handle = texture_word;
+            t.handle = static_cast<u32>(texture_word);
             const std::shared_ptr<Texture>& texture = TextureOfId(VC::TextureIdOf(texture_word));
             if (texture && texture->storage) {
                 const Storage& s = *texture->storage;
@@ -408,10 +408,7 @@ void DrawContext::PathDiffTextures(const PipelineBase& pipe, bool graphics, PD::
                 }
             }
             if (!is_image) {
-                const u32 sampler_id =
-                    ((sampler_ref.source != VC::HandleSource::None ? (texture_word | sampler_word)
-                                                                   : texture_word)) >>
-                    20;
+                const u32 sampler_id = VC::SamplerIdOf(texture_word | sampler_word);
                 if (const u64 serial = SamplerSerialOfId(sampler_id); serial != 0) {
                     t.sampler = resources.DescribeSampler(serial);
                 }
