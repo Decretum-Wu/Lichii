@@ -2190,6 +2190,11 @@ inline bool Nx2ReleasePaced(u64 program_id) {
     return program_id == 0x0400F2C0115B6001ULL;
 }
 
+constexpr Settings::HdrMode Nx2DisplayHdrMode(Settings::RendererBackend backend,
+                                              Settings::HdrMode mode, bool vtx) {
+    return backend == Settings::RendererBackend::Vulkan && !vtx ? mode : Settings::HdrMode::Off;
+}
+
 class INx2Vi2Session final : public ServiceFramework<INx2Vi2Session> {
 public:
     explicit INx2Vi2Session(Core::System& system_, std::shared_ptr<Nx2NativeObjects> objects_)
@@ -3358,13 +3363,18 @@ private:
     // or surface gets an SDR frame and an HDR one the game's own HDR.
     Common::HdrOutput ResolveHostHdrOutput(std::optional<Common::DisplayHdrInfo>& display) {
         auto& monitor = Common::DisplayHdrMonitor::Instance();
-        monitor.Watch(system.GPU().Renderer().GetRenderWindow().GetWindowInfo().render_surface);
+        auto& renderer = system.GPU().Renderer();
+        monitor.Watch(renderer.GetRenderWindow().GetWindowInfo().render_surface);
         display = monitor.Current();
-        const bool vulkan =
-            Settings::values.renderer_backend.GetValue() == Settings::RendererBackend::Vulkan;
+#ifdef LICHII_ENABLE_VTX_HLE
+        const bool vtx = renderer.NvnSink() != nullptr;
+#else
+        constexpr bool vtx = false;
+#endif
+        const auto mode = Nx2DisplayHdrMode(Settings::values.renderer_backend.GetValue(),
+                                            Settings::values.hdr_mode.GetValue(), vtx);
         return Common::ResolveGuestHdrOutput(
-            display, vulkan ? Settings::values.hdr_mode.GetValue() : Settings::HdrMode::Off,
-            Settings::values.hdr_peak_luminance.GetValue(),
+            display, mode, Settings::values.hdr_peak_luminance.GetValue(),
             Settings::values.hdr_reference_white.GetValue(), monitor.PresentingHdr());
     }
 

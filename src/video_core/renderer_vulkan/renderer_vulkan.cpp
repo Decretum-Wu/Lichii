@@ -480,6 +480,12 @@ void RendererVulkan::Composite(std::span<const Tegra::FramebufferConfig> framebu
 }
 
 HdrPresent RendererVulkan::UpdateHdrPresent() {
+#ifdef LICHII_ENABLE_VTX_HLE
+    if (nvn_context) {
+        output_format = {VK_FORMAT_B8G8R8A8_UNORM, VK_COLOR_SPACE_SRGB_NONLINEAR_KHR};
+        return CaptureHdrPresent();
+    }
+#endif
     const auto& monitor = Common::DisplayHdrMonitor::Instance();
     const u64 key = (monitor.Generation() << 8) |
                     (u64{static_cast<u8>(Settings::values.hdr_mode.GetValue())} << 4) |

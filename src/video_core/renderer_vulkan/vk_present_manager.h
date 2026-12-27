@@ -92,7 +92,9 @@ public:
     /// Enable before handing the presenter to a producer that submits its own Vulkan work.
     void EnablePresentThread();
     [[nodiscard]] bool UsesPresentThread() const { return use_present_thread; }
-    [[nodiscard]] VkFormat FrameFormat() const { return SwapchainImageFormat(); }
+    [[nodiscard]] VkFormat FrameFormat() const {
+        return GetFrameImageFormat(VK_FORMAT_B8G8R8A8_UNORM);
+    }
     [[nodiscard]] Frame* TryGetRenderFrame();
 
     /// The producer has already queued a signal of render_ready.
