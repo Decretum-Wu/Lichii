@@ -40,6 +40,7 @@
 #include "core/hle/service/sockets/nextendo_redirect.h"
 #include "core/hle/service/sockets/sockets_translate.h"
 #include "core/internal_network/local_redirect.h"
+#include "core/internal_network/loopback.h"
 #include "core/internal_network/network.h"
 #include "core/internal_network/socket_proxy.h"
 #include "core/internal_network/sockets.h"
@@ -530,6 +531,8 @@ struct BSD_USA::SelectWait {
 /// Lock order: mutex, then file_descriptors_mutex, then an eventfd's or a room socket's own.
 class BSD_USA::SelectNotifier {
 public:
+    Network::LoopbackNetwork loopback;
+
     SelectNotifier(Core::System& system, Kernel::KEvent* deferral_event_)
         : kernel{system.Kernel()}, deferral_event{deferral_event_} {
         if (const Network::Errno host_errno = OpenSignalSocket(wake_socket);
@@ -1828,8 +1831,19 @@ std::pair<s32, Errno> BSD_USA::SocketImpl(Domain domain, Type type, Protocol pro
     // A loopback-only socket is a host one even in a room: room TCP is only stubbed.
     std::shared_ptr<Network::SocketBase> socket;
     auto room_member = Network::GetRoomMember().lock();
-    if (!LoopbackOnly(IsConnectionBased(type)) && room_member && room_member->IsConnected() &&
-        !Network::IsDirectLanActive()) {
+    if (Network::LocalRedirect::Isolated()) {
+        if ((domain != Domain::INET && domain != Domain::INET6) ||
+            !((type == Type::STREAM && (protocol == Protocol::IP || protocol == Protocol::TCP)) ||
+              (type == Type::DGRAM && (protocol == Protocol::IP || protocol == Protocol::UDP)))) {
+            return {-1, Errno::NETUNREACH};
+        }
+        socket = select_notifier->loopback.Open([notifier = std::weak_ptr{select_notifier}] {
+            if (const auto select = notifier.lock()) {
+                select->NotifyChange();
+            }
+        });
+    } else if (!LoopbackOnly(IsConnectionBased(type)) && room_member && room_member->IsConnected() &&
+               !Network::IsDirectLanActive()) {
         // A room carries IPv4 alone.
         if (domain != Domain::INET) {
             LOG_INFO(Service, "Refusing non-IPv4 socket domain={} in a room",
