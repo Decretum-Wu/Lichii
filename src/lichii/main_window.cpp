@@ -3544,6 +3544,8 @@ void MainWindow::BootGame(const QString& filename, Service::AM::FrontendAppletPa
         per_game_auto_preset = per_game_config.IsAutoGraphicsPreset();
         QtCommon::system->HIDCore().ReloadInputDevices();
         QtCommon::system->ApplySettings();
+    } else if (loader && type == StartGameType::Normal) {
+        Config::LoadGameNetworkBlock(0, filename.toStdString());
     }
 
     if (!PcTrial::Check(PcTrial::Stage::PerGame, filename.toStdString(), title_id)) {

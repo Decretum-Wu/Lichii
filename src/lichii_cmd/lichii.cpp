@@ -758,8 +758,8 @@ extern "C" SDL_AppResult SDL_AppInit(void **appstate, int argc, char **argv) {
         u64 title_id{};
         const bool has_title =
             loader && loader->ReadProgramId(title_id) == Loader::ResultStatus::Success;
-        if (has_title) {
-            Config::LoadGameNetworkBlock(title_id, lp.filepath);
+        if (loader) {
+            Config::LoadGameNetworkBlock(has_title ? title_id : 0, lp.filepath);
         }
         if (online_play && !Settings::values.block_game_network.GetValue()) {
             Common::Nextendo::MigrateAccountFile(
