@@ -170,7 +170,12 @@ TEST_CASE("A Switch 1 applet over a Switch 2 game gets Maxwell channels of its o
         return process;
     };
     auto* const game = start(Switch2Metadata());
-    auto* const applet = start(FileSys::ProgramMetadata::GetDefault());
+    // The firmware's error screen.
+    constexpr u64 error_applet = 0x0100000000001005;
+    auto applet_metadata = FileSys::ProgramMetadata::GetDefault();
+    applet_metadata.LoadManual(true, FileSys::ProgramAddressSpaceType::Is39Bit, 0x2c, 0, 0x100000,
+                               error_applet, ~0ULL, 0, {0x30043F7});
+    auto* const applet = start(applet_metadata);
     SCOPE_EXIT {
         game->Close(kernel);
         applet->Close(kernel);
@@ -223,9 +228,66 @@ TEST_CASE("A Switch 1 applet over a Switch 2 game gets Maxwell channels of its o
     CHECK_FALSE(applet_channel.state->UsesAmpere());
     CHECK_FALSE(applet_channel.state->memory_manager->UsesNativeTiling());
 
+    using Tegra::BufferMethods;
+    constexpr u32 fence_increment = 1U << 1;
+    const auto finish = [&](const Channel& channel) {
+        std::array<u32, 6> submit{0, 0, 0, fence_increment, 0, 0};
+        REQUIRE(ioctl(channel.fd, 'H', 0x8, submit) == NvResult::Success);
+        const auto& syncpoints = system.Host1x().GetSyncpointManager();
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds{10};
+        while (syncpoints.GetHostSyncpointValue(submit[4]) != submit[5] &&
+               std::chrono::steady_clock::now() < deadline) {
+            std::this_thread::yield();
+        }
+        return syncpoints.GetHostSyncpointValue(submit[4]) == submit[5];
+    };
+
+    // Both upload a macro to the same place. Each keeps its own, and the game's still runs once
+    // the applet has drawn.
+    constexpr u32 load_mme = 0x45;
+    constexpr u32 first_macro = 0xe00;
+    constexpr u32 game_result = 0xd10;
+    constexpr u32 applet_result = 0xd11;
+    using Words = boost::container::small_vector<Tegra::CommandHeader, 512>;
+    const auto write = [](Words& words, u32 method, std::span<const u32> values,
+                          Tegra::SubmissionMode mode) {
+        words.push_back(Tegra::BuildCommandHeader(static_cast<BufferMethods>(method),
+                                                  static_cast<u32>(values.size()), mode));
+        for (const u32 value : values) {
+            words.push_back({value});
+        }
+    };
+    const auto upload = [&](const Channel& channel, std::span<const u32> code) {
+        Words words;
+        const std::array<u32, 1> start_of_ram{0};
+        const std::array<u32, 2> entry{0, 0};
+        write(words, load_mme, start_of_ram, Tegra::SubmissionMode::Increasing);
+        write(words, load_mme + 1, code, Tegra::SubmissionMode::NonIncreasing);
+        write(words, load_mme + 2, entry, Tegra::SubmissionMode::Increasing);
+        gpu.PushGPUEntries(channel.state->bind_id, Tegra::CommandList{std::move(words)});
+        REQUIRE(finish(channel));
+    };
+    const auto call = [&](const Channel& channel, u32 parameter, u32 result) {
+        Words words;
+        write(words, first_macro, std::array{parameter}, Tegra::SubmissionMode::Increasing);
+        gpu.PushGPUEntries(channel.state->bind_id, Tegra::CommandList{std::move(words)});
+        REQUIRE(finish(channel));
+        return channel.state->payload->maxwell_3d.regs.reg_array[result];
+    };
+    // MME64: the parameter to game_result and end, then an empty instruction.
+    const std::array<u32, 6> game_macro{0x00740003, 0x18c00344, 0x318c0001,
+                                       0x00000003, 0x18c00000, 0x318c0000};
+    // Maxwell: the method to applet_result, the parameter to it and exit, then an empty one.
+    const std::array<u32, 6> applet_macro{0x03444221, 0x00000ac1, 0x00000011,
+                                         0x00000011, 0x00000011, 0x00000011};
+    upload(game_channel, game_macro);
+    CHECK(call(game_channel, 0x1111, game_result) == 0x1111);
+    upload(applet_channel, applet_macro);
+    CHECK(call(applet_channel, 0x2222, applet_result) == 0x2222);
+    CHECK(call(game_channel, 0x3333, game_result) == 0x3333);
+
     // The applet waits for a value nothing has released yet. The game shares the GPU thread, and
     // its work goes on.
-    using Tegra::BufferMethods;
     gpu.PushGPUEntries(
         applet_channel.state->bind_id,
         Tegra::CommandList{boost::container::small_vector<Tegra::CommandHeader, 512>{
@@ -237,15 +299,6 @@ TEST_CASE("A Switch 1 applet over a Switch 2 game gets Maxwell channels of its o
                                       Tegra::SubmissionMode::Increasing),
             {0x1234},
         }});
-    constexpr u32 fence_increment = 1U << 1;
-    std::array<u32, 6> submit{0, 0, 0, fence_increment, 0, 0};
-    REQUIRE(ioctl(game_channel.fd, 'H', 0x8, submit) == NvResult::Success);
-    const auto& syncpoints = system.Host1x().GetSyncpointManager();
-    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds{10};
-    while (syncpoints.GetHostSyncpointValue(submit[4]) != submit[5] &&
-           std::chrono::steady_clock::now() < deadline) {
-        std::this_thread::yield();
-    }
-    CHECK(syncpoints.GetHostSyncpointValue(submit[4]) == submit[5]);
+    CHECK(finish(game_channel));
     CHECK(gpu.HasSuspendedChannels());
 }
