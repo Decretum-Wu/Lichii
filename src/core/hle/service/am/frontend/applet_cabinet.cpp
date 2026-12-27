@@ -66,9 +66,9 @@ void Cabinet::Execute() {
         return;
     }
 
-    const auto callback = [this](bool apply_changes, const std::string& amiibo_name) {
+    const auto callback = WindowReply([this](bool apply_changes, const std::string& amiibo_name) {
         DisplayCompleted(apply_changes, amiibo_name);
-    };
+    });
 
     // TODO: listen on all controllers
     if (nfp_device == nullptr) {
@@ -178,6 +178,7 @@ void Cabinet::Cancel() {
 }
 
 Result Cabinet::RequestExit() {
+    IgnoreWindowReplies();
     frontend.Close();
     R_SUCCEED();
 }

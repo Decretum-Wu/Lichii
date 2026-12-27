@@ -74,6 +74,7 @@ add_executable(tests
     core/home_menu.cpp
     core/window_system.cpp
     core/applet_system_data.cpp
+    core/applet_window_replies.cpp
     core/native_home_bootstrap.cpp
     core/guest_memory_commit.cpp
     core/kernel_core_threads.cpp
