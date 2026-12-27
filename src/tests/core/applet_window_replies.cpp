@@ -82,8 +82,10 @@ struct CabinetWindow final : Core::Frontend::CabinetApplet {
     void ShowCabinetApplet(const Core::Frontend::CabinetCallback& callback,
                            const Core::Frontend::CabinetParameters&,
                            std::shared_ptr<Service::NFC::NfcDevice>) const override {
+        finish = callback;
         reply = [callback] { callback(false, {}); };
     }
+    mutable Core::Frontend::CabinetCallback finish;
     mutable std::function<void()> reply;
 };
 
@@ -225,6 +227,23 @@ TEST_CASE("A controller applet takes one reply, from its own window", "[core][am
         ReadArgument(info, output.front()->GetData());
         CHECK(info.result == ControllerSupportResult::Success);
     }
+}
+
+TEST_CASE("An amiibo window that changes nothing gives one cancelled result",
+          "[core][am][applets]") {
+    AppletRunner runner;
+    CabinetWindow window;
+    const auto applet =
+        runner.Start<Cabinet>(window, static_cast<u32>(CabinetAppletVersion::Version1),
+                              {Bytes(StartParamForAmiiboSettings{})});
+    // Confirmed without an amiibo on the reader, or cancelled.
+    window.finish(GENERATE(true, false), "name");
+    CHECK(applet->is_completed);
+    const auto output = runner.TakeOutput(*applet->caller_applet_broker);
+    REQUIRE(output.size() == 1);
+    ReturnValueForAmiiboSettings value{};
+    ReadArgument(value, output.front()->GetData());
+    CHECK(value.result == CabinetResult::Cancel);
 }
 
 TEST_CASE("Late and repeated window replies reach no applet", "[core][am][applets]") {
