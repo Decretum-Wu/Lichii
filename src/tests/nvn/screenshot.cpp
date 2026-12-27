@@ -184,10 +184,10 @@ TEST_CASE("NVN screenshot: a picture that does not fit fails and leaves black", 
     CHECK_FALSE(ConvertPicture(pixels, Pic(2, 2), true, out));
     CHECK(out == Bgra({{0, 0, 0, 255}, {0, 0, 0, 255}, {0, 0, 0, 255}, {0, 0, 0, 255}}));
 
-    std::vector<u8> small(4);
+    std::vector<u8> undersized_output(4);
     const std::vector<u8> picture_pixels(2 * 2 * 4, 0x80);
-    CHECK_FALSE(ConvertPicture(picture_pixels, Pic(2, 2), true, small));
-    CHECK(small == Bgra({{0, 0, 0, 255}}));
+    CHECK_FALSE(ConvertPicture(picture_pixels, Pic(2, 2), true, undersized_output));
+    CHECK(undersized_output == Bgra({{0, 0, 0, 255}}));
     CHECK_FALSE(ConvertPicture(picture_pixels, Pic(0, 0), true, out));
 }
 
