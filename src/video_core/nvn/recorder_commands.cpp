@@ -1353,18 +1353,21 @@ void Recorder::BindStorageBuffer(u64 cmd_va, u32 stage, s32 index, u64 address, 
 void Recorder::BindHandles(u64 cmd_va, Op kind, u32 stage, s32 first, s32 count, u64 handles_va,
                            bool deferred) {
     RECORDING(cb)
-    if ((kind != Op::BindTextures && kind != Op::BindSeparateTextures &&
+    const bool separate_textures = kind == Op::BindSeparateTextures;
+    const s32 limit = separate_textures ? SeparateTextureSlots : 32;
+    if ((kind != Op::BindTextures && !separate_textures &&
          kind != Op::BindSeparateSamplers && kind != Op::BindImages) ||
-        stage >= 8 || first < 0 || count < 0 || count > 32) {
+        stage >= 8 || first < 0 || count < 0 || count > limit ||
+        (separate_textures && first > limit - count)) {
         BAD_ARGUMENT();
     }
-    std::array<u64, 32> handles{};
+    std::array<u64, SeparateTextureSlots> handles;
     if (count > 0 && !impl->memory.Read(handles_va, handles.data(), sizeof(u64) * count)) {
         if (!deferred) {
             ++impl->stats.bad_guest_read;
             DROP();
         }
-        handles.fill(0);
+        std::fill_n(handles.begin(), count, 0);
     }
     auto* payload = impl->Emit<BindHandlesPayload>(*cb, kind, deferred ? RECORD_FLAG_DEFERRED : 0,
                                                    static_cast<u32>(sizeof(u64)) * count);

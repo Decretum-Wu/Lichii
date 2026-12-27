@@ -8,7 +8,9 @@
 #include <cstring>
 #include <functional>
 #include <initializer_list>
+#include <limits>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include <catch2/catch_test_macros.hpp>
@@ -916,6 +918,65 @@ TEST_CASE("nvn recorder: the holder report names re-initialised and list-held te
     f.recorder.FlushDestroys();
     CHECK(Destroyed(f, orphan));
     CHECK(f.recorder.PublishTextureHolders().reinitialized == 0);
+}
+
+TEST_CASE("nvn recorder: separate texture batches reach slot 127", "[nvn]") {
+    Fixture f;
+    f.recorder.SetCommandListBatching(GENERATE(false, true));
+    const bool deferred = GENERATE(false, true);
+    const auto [first, count] =
+        GENERATE(std::pair{0, 32}, std::pair{0, 33}, std::pair{0, 64}, std::pair{0, 128},
+                 std::pair{95, 33}, std::pair{127, 1}, std::pair{128, 0});
+    CAPTURE(deferred, first, count);
+    std::array<u64, 128> before{}, after{};
+    for (size_t i = 0; i < before.size(); ++i) {
+        before[i] = 1 + i;
+        after[i] = 201 + i;
+    }
+    f.memory.Put(SCRATCH, before);
+    const u64 handle = f.Record(0, [&] {
+        f.recorder.BindHandles(Fixture::CMD, Op::BindSeparateTextures, 1, first, count, SCRATCH,
+                               deferred);
+    });
+    REQUIRE(f.recorder.Stats().records_dropped == 0);
+    f.memory.Put(SCRATCH, after);
+    REQUIRE(f.recorder.QueueSubmitCommands(Fixture::QUEUE, std::array{handle}) != 0);
+    const auto& list = f.sink.submissions.at(0).lists.at(0);
+    const auto* header = FindRecord(list, Op::BindSeparateTextures);
+    REQUIRE(header != nullptr);
+    CHECK((header->flags & RECORD_FLAG_DEFERRED) == 0);
+    REQUIRE(RecordPayloadSize(header) == sizeof(BindHandlesPayload) + count * sizeof(u64));
+    const auto* binds = RecordPayload<BindHandlesPayload>(header);
+    CHECK(binds->stage == 1);
+    CHECK(binds->first == static_cast<u32>(first));
+    CHECK(binds->count == static_cast<u32>(count));
+    const auto& expected = deferred ? after : before;
+    CHECK(std::equal(expected.begin(), expected.begin() + count, TrailingArray<u64>(binds)));
+}
+
+TEST_CASE("nvn recorder: separate texture batches reject out-of-range slots", "[nvn]") {
+    Fixture f;
+    const bool deferred = GENERATE(false, true);
+    const auto [first, count] =
+        GENERATE(std::pair{-1, 1}, std::pair{0, -1}, std::pair{0, 129}, std::pair{127, 2},
+                 std::pair{128, 1}, std::pair{std::numeric_limits<s32>::max(), 1});
+    CAPTURE(deferred, first, count);
+    f.Record(0, [&] {
+        f.recorder.BindHandles(Fixture::CMD, Op::BindSeparateTextures, 1, first, count, SCRATCH,
+                               deferred);
+        const auto stats = f.recorder.Stats();
+        CHECK(stats.bad_argument == 1);
+        CHECK(stats.records_dropped == 1);
+        CHECK(stats.records_recorded == 0);
+    });
+}
+
+TEST_CASE("nvn recorder: only separate texture batches accept 33 handles", "[nvn]") {
+    Fixture f;
+    const auto op = GENERATE(Op::BindTextures, Op::BindSeparateSamplers, Op::BindImages);
+    const bool deferred = GENERATE(false, true);
+    f.Record(0, [&] { f.recorder.BindHandles(Fixture::CMD, op, 0, 0, 33, SCRATCH, deferred); });
+    CHECK(f.recorder.Stats().bad_argument == 1);
 }
 
 TEST_CASE("nvn recorder: deferred handles are read at submit", "[nvn]") {
