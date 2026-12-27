@@ -10,7 +10,7 @@
 #include "common/fs/file.h"
 #include "common/fs/path_util.h"
 #include "common/logging.h"
-#include "common/net/stoppable_send.h"
+#include "common/net/stoppable_get.h"
 #include "common/polyfill_thread.h"
 
 #include <boost/algorithm/string/replace.hpp>
@@ -86,17 +86,13 @@ std::vector<u8> DownloadImage(const std::string& url_path, const std::filesystem
                               const std::stop_token& stop) {
     LOG_DEBUG(Service_BCAT, "Downloading image: https://eden-emu.dev{}", url_path);
     try {
-        httplib::Client cli("https://eden-emu.dev");
-        cli.set_follow_location(true);
-        cli.set_connection_timeout(std::chrono::seconds(2));
-        cli.set_read_timeout(std::chrono::seconds(2));
-
-        Common::Net::ConfigureCaStore(cli);
-
-        httplib::Request request;
-        request.method = "GET";
-        request.path = url_path;
-        if (auto res = Common::Net::StoppableSend(cli, std::move(request), stop); res && res->status == 200 && !res->body.empty()) {
+        const auto configure = [](httplib::Client& cli) {
+            cli.set_connection_timeout(std::chrono::seconds(2));
+            cli.set_read_timeout(std::chrono::seconds(2));
+            Common::Net::ConfigureCaStore(cli);
+        };
+        if (auto res = Common::Net::StoppableGet("https://eden-emu.dev", url_path, {}, configure, stop);
+            res && res->status == 200 && !res->body.empty()) {
             std::vector<u8> data(res->body.begin(), res->body.end());
 
             std::error_code ec;
@@ -130,7 +126,7 @@ void LoadDefaultLogos() {
     default_logo_large = LoadDefaultLogo(true);
 }
 
-std::vector<u8> GetNewsImage(std::string_view news_id, bool large, const std::stop_token& stop = {}) {
+std::vector<u8> GetNewsImage(std::string_view news_id, bool large, const std::stop_token& stop) {
     const std::string id_str{news_id};
 
     {
@@ -308,7 +304,8 @@ std::string FormatBody(std::string body, const std::string_view &title) {
     return body;
 }
 
-void ImportReleases(const std::vector<Common::Net::Release> &releases,
+/// False when a stop ended it early.
+bool ImportReleases(const std::vector<Common::Net::Release> &releases,
                     const std::stop_token& stop = {}) {
     std::vector<u32> news_ids;
     for (const auto& rel : releases) {
@@ -319,10 +316,6 @@ void ImportReleases(const std::vector<Common::Net::Release> &releases,
     PreloadNewsImages(news_ids, stop);
 
     for (const auto& rel : releases) {
-        if (stop.stop_requested()) {
-            return;
-        }
-
         const std::string title = rel.title;
         const std::string body = rel.body;
         const std::string html_url = rel.html_url;
@@ -336,7 +329,10 @@ void ImportReleases(const std::vector<Common::Net::Release> &releases,
 
         auto payload = BuildMsgpack(title, FormatBody(body, title), title, published,
                                     pickup_limit, priority, {"en"}, author, {},
-                                    html_url, news_id);
+                                    html_url, news_id, stop);
+        if (stop.stop_requested()) {
+            return false;
+        }
 
         const std::string news_id_str = fmt::format("LA{:020}", rel.id);
 
@@ -358,6 +354,7 @@ void ImportReleases(const std::vector<Common::Net::Release> &releases,
 
         NewsStorage::Instance().UpsertRaw(meta, std::move(payload));
     }
+    return true;
 }
 
 /// Reads the releases from the network once per run of the program. It uses the caches above and
@@ -371,11 +368,15 @@ void RefreshNews(std::stop_token stop) {
         const std::string_view body = fresh.value();
         WriteCachedJson(body);
         const auto releases = Common::Net::Release::ListFromJson(body, Common::g_build_auto_update_stable_api, Common::g_build_auto_update_stable_repo);
-        ImportReleases(releases, stop);
+        if (!ImportReleases(releases, stop)) {
+            return;
+        }
 
         LOG_INFO(Service_BCAT, "news: {} entries updated from Forgejo", NewsStorage::Instance().ListAll().size());
+    } else if (stop.stop_requested()) {
+        return;
     }
-    refresh_done = !stop.stop_requested();
+    refresh_done = true;
 }
 
 } // anonymous namespace
@@ -387,14 +388,14 @@ std::vector<u8> BuildMsgpack(std::string_view title, std::string_view body,
                              const std::string& author,
                              const std::vector<std::pair<std::string, std::string>>& /*assets*/,
                              const std::string& html_url,
-                             std::optional<u32> override_id) {
+                             std::optional<u32> override_id, const std::stop_token& stop) {
     MsgPack::Writer w;
 
     const u32 news_id = override_id.value_or(HashToNewsId(title.empty() ? "eden" : title));
     const std::string news_id_str = fmt::format("{}", news_id);
 
-    const auto img_small = GetNewsImage(news_id_str, false);
-    const auto img_large = GetNewsImage(news_id_str, true);
+    const auto img_small = GetNewsImage(news_id_str, false, stop);
+    const auto img_large = GetNewsImage(news_id_str, true, stop);
 
     w.WriteFixMap(23);
 

@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Copyright 2026 Lichii contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include <atomic>
 #include <chrono>
 #include <csignal>
 #include <memory>
@@ -18,7 +19,7 @@
 
 #include "common/httplib.h"
 #include "common/net/net.h"
-#include "common/net/stoppable_send.h"
+#include "common/net/stoppable_get.h"
 #include "common/scope_exit.h"
 
 using namespace std::chrono_literals;
@@ -52,6 +53,49 @@ TEST_CASE("A stop ends a request that gets no answer", "[common][net]") {
     // Without the stop it waits for the read timeout, 15 s.
     CHECK(std::chrono::steady_clock::now() - start < 5s);
     CHECK_FALSE(result.body.has_value());
+}
+
+TEST_CASE("A stop ends a request at any moment, also on another host", "[common][net]") {
+    std::atomic<bool> hold{};
+    httplib::Server target;
+    target.Get("/a b", [&](const httplib::Request&, httplib::Response& response) {
+        for (int i = 0; hold && i < 30'000; ++i) {
+            std::this_thread::sleep_for(1ms);
+        }
+        response.set_content("target", "text/plain");
+    });
+    const int target_port = target.bind_to_any_port("127.0.0.1");
+    REQUIRE(target_port > 0);
+    httplib::Server server;
+    server.Get("/", [&](const httplib::Request&, httplib::Response& response) {
+        response.set_redirect(fmt::format("http://localhost:{}/a%20b", target_port));
+    });
+    const int port = server.bind_to_any_port("127.0.0.1");
+    REQUIRE(port > 0);
+    std::jthread target_listener{[&] { target.listen_after_bind(); }};
+    std::jthread listener{[&] { server.listen_after_bind(); }};
+    SCOPE_EXIT {
+        hold = false;
+        server.stop();
+        target.stop();
+    };
+    const auto url = fmt::format("http://127.0.0.1:{}", port);
+    server.wait_until_ready();
+    target.wait_until_ready();
+
+    std::stop_source never;
+    CHECK(Common::Net::Fetch(url, "/", never.get_token()).body == "target");
+
+    hold = true;
+    const auto start = std::chrono::steady_clock::now();
+    for (int i = 0; i < 100; ++i) {
+        std::jthread request{[&](std::stop_token stop) {
+            CHECK_FALSE(Common::Net::Fetch(url, "/", stop).body.has_value());
+        }};
+        std::this_thread::sleep_for(i * 100us);
+    }
+    // A stop that gets lost waits for the read timeout, 15 s.
+    CHECK(std::chrono::steady_clock::now() - start < 10s);
 }
 
 TEST_CASE("A stop does not wait for a name lookup", "[common][net]") {
@@ -119,13 +163,13 @@ TEST_CASE("A stopped TLS request does not end the program", "[common][net]") {
 
     httplib::Error error{};
     std::jthread request{[&](std::stop_token stop) {
-        httplib::Client client{fmt::format("https://127.0.0.1:{}", port)};
-        client.enable_server_certificate_verification(false);
-        client.set_read_timeout(15s);
-        httplib::Request get;
-        get.method = "GET";
-        get.path = "/";
-        error = Common::Net::StoppableSend(client, std::move(get), stop).error();
+        const auto configure = [](httplib::Client& client) {
+            client.enable_server_certificate_verification(false);
+            client.set_read_timeout(15s);
+        };
+        error = Common::Net::StoppableGet(fmt::format("https://127.0.0.1:{}", port), "/", {},
+                                          configure, stop)
+                    .error();
     }};
     REQUIRE(asked.try_acquire_for(10s));
 

@@ -22,52 +22,9 @@
 #include "common/httplib.h"
 
 #include "common/net/ca_store.h"
-#include "common/net/stoppable_send.h"
+#include "common/net/stoppable_get.h"
 
 namespace Common::Net {
-
-#ifdef LICHII_BUNDLED_OPENSSL
-std::string BundledCaFile() {
-    namespace fs = std::filesystem;
-    try {
-        const std::string_view contents{kCert, sizeof(kCert) - 1};
-        const auto matches = [&contents](const fs::path& file) {
-            std::ifstream stream{file, std::ios::binary};
-            const std::string on_disk{std::istreambuf_iterator<char>{stream}, {}};
-            return stream && on_disk == contents;
-        };
-
-        const auto dir = Common::FS::GetEdenPath(Common::FS::EdenPath::CacheDir);
-        const auto path = dir / "ca-bundle.pem";
-        if (matches(path)) {
-            return Common::FS::PathToUTF8String(path);
-        }
-
-        // Written beside it and renamed, so another instance never reads half a file.
-        std::error_code ec;
-        fs::create_directories(dir, ec);
-        const auto temp = fs::path{path}.concat(
-            fmt::format(".{}", std::chrono::steady_clock::now().time_since_epoch().count()));
-        {
-            std::ofstream stream{temp, std::ios::binary | std::ios::trunc};
-            stream.write(contents.data(), static_cast<std::streamsize>(contents.size()));
-            if (!stream) {
-                fs::remove(temp, ec);
-                return {};
-            }
-        }
-        fs::rename(temp, path, ec);
-        if (ec) {
-            fs::remove(temp, ec);
-        }
-        // A failed rename is fine when another instance has just written the same file.
-        return matches(path) ? Common::FS::PathToUTF8String(path) : std::string{};
-    } catch (const std::exception& e) {
-        LOG_WARNING(Common, "Could not write the built-in CA bundle: {}", e.what());
-        return {};
-    }
-}
-#endif
 
 LinuxPackage CurrentLinuxPackage() {
 #ifdef __linux__
@@ -294,27 +251,16 @@ RequestResult Fetch(const std::string& url, const std::string& path, std::stop_t
         // A stop can't end the connecting, so whoever may ask for one waits less for it.
         constexpr std::size_t stoppable_connection_seconds = 2;
 
-        std::unique_ptr<httplib::Client> client = std::make_unique<httplib::Client>(url);
-        client->set_connection_timeout(stop.stop_possible() ? stoppable_connection_seconds
-                                                            : timeout_seconds);
-        client->set_read_timeout(timeout_seconds);
-        client->set_write_timeout(timeout_seconds);
-
-        Common::Net::ConfigureCaStore(*client);
-
-        if (client == nullptr) {
-            LOG_ERROR(Common, "Invalid URL {}{}", url, path);
-            return {};
-        }
-
-        httplib::Request request{
-            .method = "GET",
-            .path = path,
-            .headers = {{"Accept", "application/vnd.github+json"}, {"User-Agent", "Lichii"}},
+        const auto configure = [&stop](httplib::Client& client) {
+            client.set_connection_timeout(stop.stop_possible() ? stoppable_connection_seconds
+                                                               : timeout_seconds);
+            client.set_read_timeout(timeout_seconds);
+            client.set_write_timeout(timeout_seconds);
+            Common::Net::ConfigureCaStore(client);
         };
-
-        client->set_follow_location(true);
-        httplib::Result result = StoppableSend(*client, std::move(request), stop);
+        const httplib::Result result = StoppableGet(
+            url, path, {{"Accept", "application/vnd.github+json"}, {"User-Agent", "Lichii"}},
+            configure, stop);
 
         if (stop.stop_requested()) {
             return {};
