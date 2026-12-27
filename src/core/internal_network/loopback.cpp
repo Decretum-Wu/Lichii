@@ -214,8 +214,10 @@ public:
             return !receiver || receiver->closed || receiver->read_closed || endpoint->write_closed;
         };
         if (stream) {
+            const bool partial = non_blocking || (flags & FLAG_MSG_DONTWAIT);
+            const size_t required = std::min(message.size(), partial ? size_t{1} : MaxBytes);
             const auto writable = [&] {
-                return disconnected() || message.empty() || AvailableBytes(*receiver) != 0;
+                return disconnected() || AvailableBytes(*receiver) >= required;
             };
             if (const auto err = Wait(lock, flags, send_timeout, writable); err != Errno::SUCCESS) {
                 return {-1, err};

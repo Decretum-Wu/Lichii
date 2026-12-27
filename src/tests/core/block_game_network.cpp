@@ -205,13 +205,27 @@ TEST_CASE("Private stream readiness follows available bytes and listener timeout
     std::vector<u8> data(4 * chunk);
     SECTION("stream writes can use a partially full buffer") {
         REQUIRE(server.Send(std::span{data}.first(3 * chunk), 0).first == 3 * chunk);
+        const bool non_blocking = GENERATE(false, true);
+        REQUIRE(server.SetNonBlock(non_blocking) == Errno::SUCCESS);
+        const int flags = non_blocking ? 0 : FLAG_MSG_DONTWAIT;
         REQUIRE(server.EmulatedPoll(PollEvents::Out) == PollEvents::Out);
-        REQUIRE(server.Send(std::span{data}.first(2 * chunk), FLAG_MSG_DONTWAIT).first == chunk);
+        REQUIRE(server.Send(std::span{data}.first(2 * chunk), flags).first == chunk);
         CHECK(server.EmulatedPoll(PollEvents::Out) == PollEvents{});
-        CHECK(server.Send(data, FLAG_MSG_DONTWAIT).second == Errno::AGAIN);
+        CHECK(server.Send(data, flags).second == Errno::AGAIN);
         REQUIRE(client->Recv(0, std::span{data}.first(17)).first == 17);
         CHECK(server.EmulatedPoll(PollEvents::Out) == PollEvents::Out);
-        CHECK(server.Send(data, FLAG_MSG_DONTWAIT).first == 17);
+        CHECK(server.Send(data, flags).first == 17);
+    }
+    SECTION("a blocking write waits for the reader to make room") {
+        REQUIRE(server.SetSndTimeo(2000) == Errno::SUCCESS);
+        REQUIRE(server.Send(std::span{data}.first(3 * chunk), 0).first == 3 * chunk);
+        auto write = std::async(std::launch::async, [&] {
+            return server.Send(std::span{data}.first(2 * chunk), 0);
+        });
+        CHECK(write.wait_for(std::chrono::milliseconds{50}) == std::future_status::timeout);
+        std::vector<u8> read(chunk);
+        REQUIRE(client->Recv(0, read).first == chunk);
+        CHECK(write.get().first == 2 * chunk);
     }
     SECTION("the accepted socket inherits timeouts in both directions") {
         const bool send = GENERATE(false, true);
