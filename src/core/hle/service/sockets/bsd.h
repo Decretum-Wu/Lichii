@@ -59,11 +59,9 @@ public:
                      std::shared_ptr<SelectNotifier> select_notifier);
     ~BSD_USA() override;
 
-    // These methods are called from SSL; the first two are also called from
-    // this class for the corresponding IPC methods.
-    // On the real device, the SSL service makes IPC calls to this service.
     std::variant<s32, Errno> DuplicateSocketImpl(s32 fd);
     Errno CloseImpl(s32 fd);
+    /// A socket reference for SSL, independent of the guest's descriptor lifetime.
     std::optional<std::shared_ptr<Network::SocketBase>> GetSocket(s32 fd);
 
 private:
@@ -74,6 +72,7 @@ private:
 
     /// Counter behind a descriptor created by EventFd.
     struct EventFdState;
+    struct SocketReference;
 
     /// The eventfd a NoSfEventFd entry adds to when its client signals the entry's event.
     struct NoSfEventFdLink;
@@ -94,6 +93,7 @@ private:
     struct FileDescriptor {
         /// Shared with the descriptor's duplicates; null for an eventfd.
         std::shared_ptr<Network::SocketBase> socket;
+        std::weak_ptr<SocketReference> ssl_reference;
         /// Shared with the descriptor's duplicates, which keep it open; null for a socket.
         std::shared_ptr<EventFdState> event_fd;
         /// File status flags of a socket. An eventfd keeps its own, shared by its duplicates.

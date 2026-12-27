@@ -380,6 +380,17 @@ std::optional<NoMemMessages> SerializeNoMem(const NoMemRequest& request, size_t 
 
 } // Anonymous namespace
 
+struct BSD_USA::SocketReference {
+    std::shared_ptr<Network::SocketBase> socket;
+    bool close_requested{};
+
+    ~SocketReference() {
+        if (close_requested) {
+            socket->Close();
+        }
+    }
+};
+
 /// An eventfd: a counter that writes add to and reads take. Select and Poll look at the counter,
 /// and at its version to tell when to look again; so do the reads and writes that have to wait,
 /// which are deferred rather than block a thread of the service.
@@ -3255,6 +3266,10 @@ Errno BSD_USA::CloseImpl(s32 fd) {
     if (descriptor.socket_closed) {
         return Errno::SUCCESS;
     }
+    if (auto retained = descriptor.ssl_reference.lock()) {
+        retained->close_requested = true;
+        return Errno::SUCCESS;
+    }
     return Translate(descriptor.socket->Close());
 }
 
@@ -3277,10 +3292,22 @@ std::variant<s32, Errno> BSD_USA::DuplicateSocketImpl(s32 fd) {
 }
 
 std::optional<std::shared_ptr<Network::SocketBase>> BSD_USA::GetSocket(s32 fd) {
-    if (auto descriptor = CopyDescriptor(fd)) {
-        return std::move(descriptor->socket);
+    std::scoped_lock lock{file_descriptors_mutex};
+    const auto* descriptor = FindOpenDescriptor(fd);
+    if (!descriptor || !descriptor->socket) {
+        return std::nullopt;
     }
-    return std::nullopt;
+    auto retained = descriptor->ssl_reference.lock();
+    if (!retained) {
+        retained = std::make_shared<SocketReference>();
+        retained->socket = descriptor->socket;
+        for (auto& other : file_descriptors) {
+            if (other && other->socket == descriptor->socket) {
+                other->ssl_reference = retained;
+            }
+        }
+    }
+    return std::shared_ptr<Network::SocketBase>{std::move(retained), descriptor->socket.get()};
 }
 
 const BSD_USA::FileDescriptor* BSD_USA::FindOpenDescriptor(s32 fd) noexcept {

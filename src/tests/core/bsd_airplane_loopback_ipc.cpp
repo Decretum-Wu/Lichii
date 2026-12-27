@@ -182,7 +182,18 @@ TEST_CASE("BSD keeps TCP sockets on loopback in airplane mode", "[sockets][ipc]"
             close(udp.ret);
         }
     }
+    auto retained = service->GetSocket(accepted.ret);
+    REQUIRE(retained);
     close(static_cast<u32>(accepted.ret));
+    CHECK_FALSE(service->GetSocket(accepted.ret));
+    CHECK((*retained)->GetPeerName().second == Network::Errno::SUCCESS);
+
+    const u32 other = open();
+    SCOPE_EXIT {
+        close(other);
+    };
+    REQUIRE(other == static_cast<u32>(accepted.ret));
+    retained.reset();
     if (isolated) {
         REQUIRE(service->GetSocket(peer).value()->Shutdown(Network::ShutdownHow::RDWR) ==
                 Network::Errno::SUCCESS);
@@ -216,10 +227,6 @@ TEST_CASE("BSD keeps TCP sockets on loopback in airplane mode", "[sockets][ipc]"
         CHECK(sending.get().second == Network::Errno::PIPE);
     }
 
-    const u32 other = open();
-    SCOPE_EXIT {
-        close(other);
-    };
     const Reply bind_outside = call(13, std::array{other}, outside, 0);
     CHECK(bind_outside.ret == -1);
     CHECK(bind_outside.bsd_errno == AddrNotAvail);
