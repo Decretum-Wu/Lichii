@@ -161,6 +161,7 @@ enum class ImageFormat : u32 {
     R32_UINT,
     R32G32_UINT,
     R32G32B32A32_UINT,
+    R64_UINT, ///< Only 64-bit atomics, on a guest R32G32_UINT image
 };
 
 enum class Interpolation {
@@ -414,6 +415,7 @@ struct Info {
     /// descriptor set layout both follow this.
     bool storage_buffer_array{};
     bool uses_atomic_image_u32{};
+    bool uses_atomic_image_u64{};
     bool uses_shadow_lod{};
     bool uses_rescaling_uniform{};
     bool uses_cbuf_indirect{};

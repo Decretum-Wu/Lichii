@@ -784,6 +784,12 @@ void VisitUsages(Info& info, IR::Inst& inst) {
         info.used_storage_buffer_types |= IR::Type::U64 | IR::Type::U32x2;
         info.uses_int64_bit_atomics = true;
         break;
+    case IR::Opcode::BindlessImageAtomicUMax64:
+    case IR::Opcode::BoundImageAtomicUMax64:
+    case IR::Opcode::ImageAtomicUMax64:
+        info.uses_int64 = true;
+        info.uses_atomic_image_u64 = true;
+        break;
     case IR::Opcode::BindlessImageAtomicIAdd32:
     case IR::Opcode::BindlessImageAtomicSMin32:
     case IR::Opcode::BindlessImageAtomicUMin32:
