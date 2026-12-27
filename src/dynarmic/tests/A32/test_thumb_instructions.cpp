@@ -63,6 +63,24 @@ TEST_CASE("thumb: lsls r0, r1, #31", "[thumb]") {
     REQUIRE(jit.Cpsr() == 0xA0000030);  // N, C flags, Thumb, User-mode
 }
 
+TEST_CASE("thumb: VQSUB.U64 saturates without overwriting the next D register", "[thumb][A32]") {
+    ThumbTestEnv test_env;
+    Dynarmic::A32::Jit jit{GetUserConfig(&test_env)};
+    test_env.code_mem = {0xff32, 0x0214, 0xe7fe};
+    jit.SetCpsr(0x30);
+    jit.ExtRegs()[0] = 42;
+    jit.ExtRegs()[2] = 99;
+    jit.ExtRegs()[4] = 1;
+    jit.ExtRegs()[9] = 1;
+
+    CheckedRun([&]() { jit.Step(); });
+
+    CHECK(jit.ExtRegs()[0] == 0);
+    CHECK(jit.ExtRegs()[1] == 0);
+    CHECK(jit.ExtRegs()[2] == 99);
+    CHECK(jit.Fpscr() == (1U << 27));
+}
+
 TEST_CASE("thumb: revsh r4, r3", "[thumb]") {
     ThumbTestEnv test_env;
     Dynarmic::A32::Jit jit{GetUserConfig(&test_env)};

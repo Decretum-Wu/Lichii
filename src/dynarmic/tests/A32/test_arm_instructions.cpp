@@ -707,6 +707,26 @@ TEST_CASE("arm: tbl", "[arm][A32]") {
     REQUIRE(jit.ExtRegs()[19 * 2 + 1] == 0x00'1F'10'0F);
 }
 
+TEST_CASE("arm: VQADD.S64 saturates one lane and carries in the other", "[arm][A32]") {
+    ArmTestEnv test_env;
+    A32::Jit jit{GetUserConfig(&test_env)};
+    test_env.code_mem = {0xf2320054, 0xeafffffe};
+    jit.SetCpsr(0x10);
+    jit.ExtRegs()[4] = 0xffffffff;
+    jit.ExtRegs()[5] = 0x7fffffff;
+    jit.ExtRegs()[6] = 0xffffffff;
+    jit.ExtRegs()[8] = 1;
+    jit.ExtRegs()[10] = 1;
+
+    CheckedRun([&]() { jit.Step(); });
+
+    CHECK(jit.ExtRegs()[0] == 0xffffffff);
+    CHECK(jit.ExtRegs()[1] == 0x7fffffff);
+    CHECK(jit.ExtRegs()[2] == 0);
+    CHECK(jit.ExtRegs()[3] == 1);
+    CHECK(jit.Fpscr() == (1U << 27));
+}
+
 TEST_CASE("arm: tbx", "[arm][A32]") {
     ArmTestEnv test_env;
     A32::Jit jit{GetUserConfig(&test_env)};
