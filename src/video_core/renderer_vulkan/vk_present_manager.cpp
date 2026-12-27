@@ -222,8 +222,8 @@ PresentManager::PresentManager(const vk::Instance& instance_,
 }
 
 void PresentManager::StartPresentThread() {
-    use_present_thread = true;
     present_thread = std::jthread([this](std::stop_token token) { PresentThread(token); });
+    use_present_thread = true;
 }
 
 void PresentManager::LogPacing(const Frame* frame, std::chrono::steady_clock::duration took,
@@ -271,9 +271,7 @@ Frame* PresentManager::GetRenderFrame() {
     std::unique_lock lock{free_mutex};
     free_cv.wait(lock, [this] { return !free_queue.empty(); });
 
-    // Take the frame from the queue
     Frame* frame = free_queue.front();
-    free_queue.pop_front();
 
     // Wait for the presentation to be finished so all frame resources are free
     if (frame->present_done.Wait() == VK_ERROR_DEVICE_LOST) {
@@ -283,6 +281,7 @@ Frame* PresentManager::GetRenderFrame() {
                            std::memory_order_relaxed);
     Common::Nx2Activity::NoteDisplayWait(Common::Nx2Activity::DisplayWait::FreeFrame, waiting);
     frame->ResetForRender();
+    free_queue.pop_front();
     return frame;
 }
 

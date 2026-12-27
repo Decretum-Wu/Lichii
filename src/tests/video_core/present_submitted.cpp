@@ -4,8 +4,14 @@
 #include <chrono>
 #include <memory>
 #include <optional>
+#include <system_error>
 #include <thread>
 #include <vector>
+
+#ifdef __linux__
+#include <sys/resource.h>
+#include <unistd.h>
+#endif
 
 #include <catch2/catch_test_macros.hpp>
 
@@ -116,6 +122,59 @@ TEST_CASE("Externally submitted frames retire on the presentation fence",
     auto& dld = const_cast<vk::DeviceDispatch&>(device->GetDispatchLoader());
     REQUIRE(capacity > 0);
     REQUIRE_FALSE(presenter.UsesPresentThread());
+
+    SECTION("Blocking acquisition retains every frame when resetting its fence fails") {
+        {
+            const auto reset = dld.vkResetFences;
+            SCOPE_EXIT {
+                dld.vkResetFences = reset;
+            };
+            dld.vkResetFences = FailReset;
+            for (size_t i = 0; i < capacity; ++i) {
+                REQUIRE_THROWS_AS(presenter.GetRenderFrame(), vk::Exception);
+            }
+        }
+        REQUIRE(presenter.FreeFrames() == capacity);
+        auto* frame = presenter.GetRenderFrame();
+        REQUIRE(frame->present_done.GetStatus() == VK_NOT_READY);
+        presenter.ReturnFrame(frame);
+        presenter.DrainForResize();
+        REQUIRE(presenter.FreeFrames() == capacity);
+    }
+
+#ifdef __linux__
+    SECTION("A failed present thread start leaves ordinary presentation inline and can retry") {
+        if (getuid() == 0) {
+            SKIP("RLIMIT_NPROC does not apply to root");
+        }
+        {
+            rlimit previous{};
+            REQUIRE(getrlimit(RLIMIT_NPROC, &previous) == 0);
+            const rlimit blocked{0, previous.rlim_max};
+            REQUIRE(setrlimit(RLIMIT_NPROC, &blocked) == 0);
+            SCOPE_EXIT {
+                setrlimit(RLIMIT_NPROC, &previous);
+            };
+            REQUIRE_THROWS_AS(presenter.EnablePresentThread(), std::system_error);
+        }
+        CHECK_FALSE(presenter.UsesPresentThread());
+        const auto format = presenter.FrameFormat();
+        const auto pass = CreateWrappedRenderPass(*device, format, VK_IMAGE_LAYOUT_UNDEFINED);
+        auto* frame = presenter.GetRenderFrame();
+        presenter.RecreateFrame(frame, 64, 64, format, *pass, false);
+        scheduler.Record([&](vk::CommandBuffer cmd) {
+            BeginRenderPass(cmd, *pass, *frame->framebuffer, {64, 64});
+            cmd.EndRenderPass();
+        });
+        scheduler.Finish(*frame->render_ready);
+        presenter.Present(frame);
+        scheduler.WaitWorker();
+        REQUIRE(presenter.FreeFrames() == capacity);
+        REQUIRE(frame->present_done.Wait(2'000'000'000) == VK_SUCCESS);
+        presenter.EnablePresentThread();
+        REQUIRE(presenter.UsesPresentThread());
+    }
+#endif
 
     SECTION("An acquisition or submission failure cannot lose or prematurely reuse a frame") {
         {
