@@ -15,7 +15,7 @@ class FullscreenHint final : public QWidget {
     Q_OBJECT
 
 public:
-    enum class Kind { Controls, Shaders, Screenshot };
+    enum class Kind { Controls, Shaders, Screenshot, EmbeddedScreenshot };
     explicit FullscreenHint(Kind kind, QWidget* parent);
     void ShowControls(QWidget* anchor, const QString& menu, const QString& controller,
                       const QString& fullscreen);

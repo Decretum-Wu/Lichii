@@ -814,8 +814,15 @@ void GRenderWindow::ReleaseRenderTarget() {
 }
 
 QFuture<QString> GRenderWindow::CaptureScreenshot(const QString& screenshot_path) {
+    auto result = std::make_shared<QPromise<QString>>();
+    result->start();
+    const auto finish = [result](const QString& error) {
+        result->addResult(error);
+        result->finish();
+    };
     if (Settings::values.renderer_backend.GetValue() == Settings::RendererBackend::Null) {
-        return QtFuture::makeReadyValueFuture(tr("Rendering is turned off."));
+        finish(tr("Rendering is turned off."));
+        return result->future();
     }
     auto& renderer = QtCommon::system->Renderer();
 
@@ -833,14 +840,9 @@ QFuture<QString> GRenderWindow::CaptureScreenshot(const QString& screenshot_path
 
     auto buffer = std::make_shared<QImage>(QSize(layout.width, layout.height), QImage::Format_RGB32);
     if (buffer->isNull()) {
-        return QtFuture::makeReadyValueFuture(tr("Not enough memory for this screenshot size."));
+        finish(tr("Not enough memory for this screenshot size."));
+        return result->future();
     }
-    auto result = std::make_shared<QPromise<QString>>();
-    result->start();
-    const auto finish = [result](const QString& error) {
-        result->addResult(error);
-        result->finish();
-    };
     const bool requested = renderer.RequestScreenshot(
         buffer->bits(),
         [buffer, screenshot_path, finish](bool invert_y) {

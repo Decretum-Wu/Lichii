@@ -164,6 +164,20 @@ private slots:
         }
     }
 
+    void EmbeddedScreenshotNoticeIsNotAWindow() {
+        using Spotlight::FullscreenHint;
+        QWidget game;
+        game.resize(800, 480);
+        FullscreenHint notice(FullscreenHint::Kind::EmbeddedScreenshot, &game);
+        game.show();
+        QVERIFY(!notice.isVisible());
+        notice.ShowScreenshot(&game, {});
+        QVERIFY(notice.isVisible());
+        QVERIFY(!notice.isWindow());
+        QVERIFY(notice.testAttribute(Qt::WA_TransparentForMouseEvents));
+        QVERIFY(game.rect().contains(notice.geometry()));
+    }
+
     void BigPictureFullscreenHints() {
         using Spotlight::FullscreenHint;
         const auto restore = qScopeGuard(

@@ -1392,8 +1392,10 @@ static BugReporter::Answer AutomaticReportsAnswer() {
 
 void MainWindow::InitializeWidgets() {
     render_window = new GRenderWindow(this, input_subsystem);
-    screenshot_notice =
-        new Spotlight::FullscreenHint(Spotlight::FullscreenHint::Kind::Screenshot, this);
+    using Hint = Spotlight::FullscreenHint;
+    screenshot_notice = new Hint(RunningUnderGamescope() ? Hint::Kind::EmbeddedScreenshot
+                                                         : Hint::Kind::Screenshot,
+                                 this);
     connect(this, &MainWindow::EmulationStopping, screenshot_notice, &QWidget::hide);
     bug_reporter = new BugReporter(
         *QtCommon::system, render_window, this, AutomaticReportsAnswer(),
@@ -8126,14 +8128,15 @@ void MainWindow::OnCaptureScreenshot() {
     auto* save = new QFutureWatcher<QString>(QtCommon::emu_thread.get());
     connect(save, &QFutureWatcher<QString>::finished, this, [this, save, filename] {
         save->deleteLater();
-        if (save->isCanceled() || !emulation_running || shutdown_game_in_progress) {
+        if (save->isCanceled() || !emulation_running || shutdown_game_in_progress ||
+            QtCommon::system->IsShuttingDown()) {
             return;
         }
         const QString error = save->result();
         QWidget* area = render_window->isVisible() ? render_window : centralWidget();
         if (error.isEmpty()) {
             LOG_INFO(Frontend, "Screenshot saved to \"{}\"", filename.toStdString());
-            if (UISettings::values.screenshot_flash) {
+            if (UISettings::values.screenshot_flash && !RunningUnderGamescope()) {
                 Screenshot::Flash(area);
             }
             if (UISettings::values.screenshot_sound) {
