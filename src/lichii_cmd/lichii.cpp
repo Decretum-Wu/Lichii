@@ -31,6 +31,7 @@
 
 #include <fmt/ostream.h>
 
+#include "common/driver_shader_cache.h"
 #include "common/fs/fs_util.h"
 #include "common/fs/path_util.h"
 #include "common/literals.h"
@@ -582,6 +583,7 @@ extern "C" SDL_AppResult SDL_AppInit(void **appstate, int argc, char **argv) {
         return SDL_APP_FAILURE;
     }
 
+    Common::SetUpNvidiaShaderDiskCache();
     SdlState* state = new SdlState();
     *appstate = state;
 
