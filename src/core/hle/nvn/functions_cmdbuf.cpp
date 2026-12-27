@@ -502,6 +502,10 @@ void NoOp(Call& c) {
     static_cast<void>(c);
 }
 
+void InsertCheckpoint(Call& c) {
+    c.ret.SetBool(true);
+}
+
 void nvnCommandBufferSetRecordingMode(Call& c) {
     static_cast<void>(c.args.NextPointer());
     const s32 mode = c.args.NextS32();
@@ -614,6 +618,8 @@ void RegisterCommandBufferFunctions(Registry& registry) {
     NVN_HLE(registry, nvnCommandBufferSetConservativeRasterDilate);
     NVN_HLE(registry, nvnCommandBufferSetConservativeRasterMode);
     NVN_HLE(registry, nvnCommandBufferSetSubpixelPrecisionBias);
+    registry.Add<&InsertCheckpoint>("nvnCommandBufferInsertCheckpointStatic");
+    registry.Add<&InsertCheckpoint>("nvnCommandBufferInsertCheckpointDynamic");
     static constexpr std::string_view NoOps[] = {
         "nvnCommandBufferSetDebugLabel",
         "nvnCommandBufferSetCommandMemoryCallbackEnabled",
@@ -644,8 +650,6 @@ void RegisterCommandBufferFunctions(Registry& registry) {
         "nvnCommandBufferInsertDebugMarkerDynamic",
         "nvnCommandBufferInsertDebugMarkerCompute",
         "nvnCommandBufferInsertDebugMarkerGraphics",
-        "nvnCommandBufferInsertCheckpointStatic",
-        "nvnCommandBufferInsertCheckpointDynamic",
     };
     for (const std::string_view name : NoOps) {
         registry.Add<&NoOp>(name);
