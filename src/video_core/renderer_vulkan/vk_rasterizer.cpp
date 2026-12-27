@@ -2382,6 +2382,7 @@ void RasterizerVulkan::PlayUnlentDraw(UnlentDraw& draw) {
     Tegra::Engines::Maxwell3D* const query_engine = query_cache.SwapMaxwell3D(&view);
     auto* const flags = state_tracker.SwapFlags(&view.dirty.flags);
     SCOPE_EXIT {
+        buffer_cache_runtime.Arena().MapCollected(draw.half.stamp);
         if (draw.half.inline_ring_end != 0) {
             buffer_cache_runtime.ReleaseRenderInline(draw.half.inline_ring_end);
         }
