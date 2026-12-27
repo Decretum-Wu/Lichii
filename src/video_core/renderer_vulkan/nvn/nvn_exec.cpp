@@ -8169,6 +8169,7 @@ bool Recorder::RecordPresent(Texture& texture, Frame& frame,
     const s32 blit_height = static_cast<s32>(picture_rect.height);
     const s32 blit_x = static_cast<s32>(picture_rect.x);
     const s32 blit_y = static_cast<s32>(picture_rect.y);
+    frame.submitted_picture = {{blit_x, blit_y}, {picture_rect.width, picture_rect.height}};
     if (blit_width != static_cast<s32>(frame.width) ||
         blit_height != static_cast<s32>(frame.height)) {
         const VkImageSubresourceRange range{

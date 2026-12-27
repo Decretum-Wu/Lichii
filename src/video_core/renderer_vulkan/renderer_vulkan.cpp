@@ -28,6 +28,7 @@
 #include "video_core/capture.h"
 #ifdef LICHII_ENABLE_VTX_HLE
 #include "common/game_presets.h"
+#include "core/hle/nvn/hle_running.h"
 #include "video_core/renderer_vulkan/nvn/nvn_context.h"
 #include "video_core/renderer_vulkan/vtx_device_requirements.h"
 #endif
@@ -637,6 +638,11 @@ std::vector<u8> RendererVulkan::GetAppletCaptureBuffer() {
     }
     using namespace VideoCore::Capture;
 
+#ifdef LICHII_ENABLE_VTX_HLE
+    if (nvn_context && Core::NvnHle::HleRunning()) {
+        return present_manager.CaptureSubmittedFrame();
+    }
+#endif
     std::vector<u8> out(VideoCore::Capture::TiledSize);
 
     if (!applet_frame.image) {
