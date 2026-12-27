@@ -264,8 +264,8 @@ TEST_CASE("Control flow analysis refuses a program whose exit is the first slot 
 TEST_CASE("Control flow analysis follows a branch to before the program's start",
           "[shader][control_flow]") {
     // The program's first instruction branches 0x100 bytes back, below its start. This only checks
-    // that the analysis follows it and ends: the structurizer lays the blocks out by address and
-    // runs the lowest first, so the translation of such a program is wrong.
+    // that the analysis follows it and ends: maxwell_entry_point.cpp covers the translation of such
+    // a program, which runs from its entry point.
     NopMemory env;
     env.words[0] = {0x108u, Branch(0x108, 0x8)};
     env.words[1] = {0x10u, Exit};
@@ -406,6 +406,30 @@ TEST_CASE("The searches for a program's indirect branch tables share a limit",
             CHECK(env.reads <= MaxTableReads + 256);
         }
     }
+}
+
+TEST_CASE("The search for a table below the program's start counts in the limit",
+          "[shader][control_flow]") {
+    // The program jumps far below its start and back up to an indirect branch with no table. The
+    // search goes down to the lowest instruction analyzed, so only the limit stops it.
+    constexpr u32 Start = 0x7000'0000;
+    NopMemory env;
+    env.read_cap = 2 * MaxTableReads;
+    env.code = [](u32 address) -> std::optional<u64> {
+        switch (address) {
+        case Start + 0x8:
+            return AbsoluteJump(0x8);
+        case 0x8:
+            return AbsoluteJump(Start + 0x108);
+        case Start + 0x108:
+            return IndirectJump;
+        default:
+            return std::nullopt;
+        }
+    };
+    CHECK_THROWS_AS(Analyze(env, Start), Shader::RuntimeError);
+    // The jumps and the branch, which the search reads once more before it counts.
+    CHECK(env.reads == MaxTableReads + 4);
 }
 
 TEST_CASE("The indirect branch tables of a program share a limit of entries and targets",

@@ -333,8 +333,10 @@ bool NeedsLift(Node goto_stmt, Node label_stmt) noexcept {
 
 class GotoPass {
 public:
-    explicit GotoPass(Flow::CFG& cfg, ObjectPool<Statement>& stmt_pool, bool converge_exits_)
-        : pool{stmt_pool}, converge_exits{converge_exits_} {
+    explicit GotoPass(Flow::CFG& cfg, ObjectPool<Statement>& stmt_pool, bool converge_exits_,
+                      u64 max_goto_statements_)
+        : pool{stmt_pool}, converge_exits{converge_exits_},
+          max_goto_statements{max_goto_statements_} {
         std::vector gotos{BuildTree(cfg)};
         const auto end{gotos.rend()};
         for (auto goto_stmt = gotos.rbegin(); goto_stmt != end; ++goto_stmt) {
@@ -434,6 +436,14 @@ private:
             local_labels.emplace(&block, label_it);
             ++label_id;
         }
+        if (function.entry_block != &*function.blocks.begin()) {
+            // The blocks below the entry point would run first: jump over them.
+            Statement* const always_cond{pool.Create(Identity{}, IR::Condition{true}, &root_stmt)};
+            const Node entry_label{local_labels.at(function.entry_block)};
+            gotos.push_back(
+                root.insert(local_labels.at(&*function.blocks.begin()),
+                            *pool.Create(Goto{}, always_cond, entry_label, &root_stmt)));
+        }
         for (Flow::Block& block : function.blocks) {
             const Node label{local_labels.at(&block)};
             // Insertion point
@@ -475,9 +485,11 @@ private:
                                              block.branch_offset, &root_stmt));
                 for (const Flow::IndirectBranch& indirect : block.indirect_branches) {
                     const Node indirect_label{local_labels.at(indirect.block)};
+                    // Counted too: each of a program's branches can have a table as long as the
+                    // program, so these don't grow with it as the rest of the tree does.
                     Statement* cond{
-                        pool.Create(IndirectBranchCond{}, indirect.address, &root_stmt)};
-                    Statement* goto_stmt{pool.Create(Goto{}, cond, indirect_label, &root_stmt)};
+                        MakeForGoto(IndirectBranchCond{}, indirect.address, &root_stmt)};
+                    Statement* goto_stmt{MakeForGoto(Goto{}, cond, indirect_label, &root_stmt)};
                     gotos.push_back(root.insert(ip, *goto_stmt));
                 }
                 root.insert(ip, *pool.Create(Unreachable{}, &root_stmt));
@@ -588,12 +600,25 @@ private:
         }
     }
 
+    /// Makes a statement that counts towards the limit: one for a target of an indirect branch, or
+    /// one that a goto's removal needs. Refused past the limit, before the tree grows further: the
+    /// pool owns every statement, so the caller drops the whole tree.
+    template <typename... Args>
+    [[nodiscard]] Statement* MakeForGoto(Args&&... args) {
+        if (goto_statements == max_goto_statements) {
+            throw NotImplementedException("A program whose gotos take more than {} statements",
+                                          max_goto_statements);
+        }
+        ++goto_statements;
+        return pool.Create(std::forward<Args>(args)...);
+    }
+
     void EliminateAsConditional(Node goto_stmt, Node label_stmt) {
         Tree& body{goto_stmt->up->children};
         Tree if_body;
         if_body.splice(if_body.begin(), body, std::next(goto_stmt), label_stmt);
-        Statement* const cond{pool.Create(Not{}, goto_stmt->cond, &root_stmt)};
-        Statement* const if_stmt{pool.Create(If{}, cond, std::move(if_body), goto_stmt->up)};
+        Statement* const cond{MakeForGoto(Not{}, goto_stmt->cond, &root_stmt)};
+        Statement* const if_stmt{MakeForGoto(If{}, cond, std::move(if_body), goto_stmt->up)};
         UpdateTreeUp(if_stmt);
         body.insert(goto_stmt, *if_stmt);
         body.erase(goto_stmt);
@@ -604,7 +629,7 @@ private:
         Tree loop_body;
         loop_body.splice(loop_body.begin(), body, label_stmt, goto_stmt);
         Statement* const cond{goto_stmt->cond};
-        Statement* const loop{pool.Create(Loop{}, cond, std::move(loop_body), goto_stmt->up)};
+        Statement* const loop{MakeForGoto(Loop{}, cond, std::move(loop_body), goto_stmt->up)};
         UpdateTreeUp(loop);
         body.insert(goto_stmt, *loop);
         body.erase(goto_stmt);
@@ -629,15 +654,15 @@ private:
         const u32 label_id{label->id};
 
         Statement* const goto_cond{goto_stmt->cond};
-        Statement* const set_var{pool.Create(SetVariable{}, label_id, goto_cond, parent)};
+        Statement* const set_var{MakeForGoto(SetVariable{}, label_id, goto_cond, parent)};
         body.insert(goto_stmt, *set_var);
 
         Tree if_body;
         if_body.splice(if_body.begin(), body, std::next(goto_stmt), label_nested_stmt);
-        Statement* const variable{pool.Create(Variable{}, label_id, &root_stmt)};
-        Statement* const neg_var{pool.Create(Not{}, variable, &root_stmt)};
+        Statement* const variable{MakeForGoto(Variable{}, label_id, &root_stmt)};
+        Statement* const neg_var{MakeForGoto(Not{}, variable, &root_stmt)};
         if (!if_body.empty()) {
-            Statement* const if_stmt{pool.Create(If{}, neg_var, std::move(if_body), parent)};
+            Statement* const if_stmt{MakeForGoto(If{}, neg_var, std::move(if_body), parent)};
             UpdateTreeUp(if_stmt);
             body.insert(goto_stmt, *if_stmt);
         }
@@ -647,7 +672,7 @@ private:
         case StatementType::If:
             // Update nested if condition
             label_nested_stmt->cond =
-                pool.Create(Or{}, variable, label_nested_stmt->cond, &root_stmt);
+                MakeForGoto(Or{}, variable, label_nested_stmt->cond, &root_stmt);
             break;
         case StatementType::Loop:
             break;
@@ -655,7 +680,7 @@ private:
             throw LogicError("Invalid inward movement");
         }
         Tree& nested_tree{label_nested_stmt->children};
-        Statement* const new_goto{pool.Create(Goto{}, variable, label, &*label_nested_stmt)};
+        Statement* const new_goto{MakeForGoto(Goto{}, variable, label, &*label_nested_stmt)};
         return nested_tree.insert(nested_tree.begin(), *new_goto);
     }
 
@@ -669,16 +694,16 @@ private:
         Tree loop_body;
         loop_body.splice(loop_body.begin(), body, label_nested_stmt, goto_stmt);
         SanitizeNoBreaks(loop_body);
-        Statement* const variable{pool.Create(Variable{}, label_id, &root_stmt)};
-        Statement* const loop_stmt{pool.Create(Loop{}, variable, std::move(loop_body), parent)};
+        Statement* const variable{MakeForGoto(Variable{}, label_id, &root_stmt)};
+        Statement* const loop_stmt{MakeForGoto(Loop{}, variable, std::move(loop_body), parent)};
         UpdateTreeUp(loop_stmt);
         body.insert(goto_stmt, *loop_stmt);
 
-        Statement* const new_goto{pool.Create(Goto{}, variable, label, loop_stmt)};
+        Statement* const new_goto{MakeForGoto(Goto{}, variable, label, loop_stmt)};
         loop_stmt->children.push_front(*new_goto);
         const Node new_goto_node{loop_stmt->children.begin()};
 
-        Statement* const set_var{pool.Create(SetVariable{}, label_id, goto_stmt->cond, loop_stmt)};
+        Statement* const set_var{MakeForGoto(SetVariable{}, label_id, goto_stmt->cond, loop_stmt)};
         loop_stmt->children.push_back(*set_var);
 
         body.erase(goto_stmt);
@@ -690,22 +715,22 @@ private:
         Tree& body{parent->children};
         const u32 label_id{goto_stmt->label->id};
         Statement* const goto_cond{goto_stmt->cond};
-        Statement* const set_goto_var{pool.Create(SetVariable{}, label_id, goto_cond, &*parent)};
+        Statement* const set_goto_var{MakeForGoto(SetVariable{}, label_id, goto_cond, &*parent)};
         body.insert(goto_stmt, *set_goto_var);
 
         Tree if_body;
         if_body.splice(if_body.begin(), body, std::next(goto_stmt), body.end());
         if_body.pop_front();
-        Statement* const cond{pool.Create(Variable{}, label_id, &root_stmt)};
-        Statement* const neg_cond{pool.Create(Not{}, cond, &root_stmt)};
-        Statement* const if_stmt{pool.Create(If{}, neg_cond, std::move(if_body), &*parent)};
+        Statement* const cond{MakeForGoto(Variable{}, label_id, &root_stmt)};
+        Statement* const neg_cond{MakeForGoto(Not{}, cond, &root_stmt)};
+        Statement* const if_stmt{MakeForGoto(If{}, neg_cond, std::move(if_body), &*parent)};
         UpdateTreeUp(if_stmt);
         body.insert(goto_stmt, *if_stmt);
 
         body.erase(goto_stmt);
 
-        Statement* const new_cond{pool.Create(Variable{}, label_id, &root_stmt)};
-        Statement* const new_goto{pool.Create(Goto{}, new_cond, goto_stmt->label, parent->up)};
+        Statement* const new_cond{MakeForGoto(Variable{}, label_id, &root_stmt)};
+        Statement* const new_goto{MakeForGoto(Goto{}, new_cond, goto_stmt->label, parent->up)};
         Tree& parent_tree{parent->up->children};
         return parent_tree.insert(std::next(parent), *new_goto);
     }
@@ -715,16 +740,16 @@ private:
         Tree& body{parent->children};
         const u32 label_id{goto_stmt->label->id};
         Statement* const goto_cond{goto_stmt->cond};
-        Statement* const set_goto_var{pool.Create(SetVariable{}, label_id, goto_cond, parent)};
-        Statement* const cond{pool.Create(Variable{}, label_id, &root_stmt)};
-        Statement* const break_stmt{pool.Create(Break{}, cond, parent)};
+        Statement* const set_goto_var{MakeForGoto(SetVariable{}, label_id, goto_cond, parent)};
+        Statement* const cond{MakeForGoto(Variable{}, label_id, &root_stmt)};
+        Statement* const break_stmt{MakeForGoto(Break{}, cond, parent)};
         body.insert(goto_stmt, *set_goto_var);
         body.insert(goto_stmt, *break_stmt);
         body.erase(goto_stmt);
 
         const Node loop{Tree::s_iterator_to(*goto_stmt->up)};
-        Statement* const new_goto_cond{pool.Create(Variable{}, label_id, &root_stmt)};
-        Statement* const new_goto{pool.Create(Goto{}, new_goto_cond, goto_stmt->label, loop->up)};
+        Statement* const new_goto_cond{MakeForGoto(Variable{}, label_id, &root_stmt)};
+        Statement* const new_goto{MakeForGoto(Goto{}, new_goto_cond, goto_stmt->label, loop->up)};
         Tree& parent_tree{loop->up->children};
         return parent_tree.insert(std::next(loop), *new_goto);
     }
@@ -733,6 +758,8 @@ private:
     Statement root_stmt{FunctionTag{}};
     bool converge_exits{};
     std::optional<Node> exit_label;
+    u64 max_goto_statements;
+    u64 goto_statements{};
     static constexpr size_t MaxCallDepth{64};
     /// The most blocks inlining may give the tree, unless the program has more blocks of its own.
     /// Measured on a release build, an inlined block costs about 13 to 14 KB to translate, on
@@ -1109,11 +1136,12 @@ private:
 
 IR::AbstractSyntaxList BuildASL(ObjectPool<IR::Inst>& inst_pool, ObjectPool<IR::Block>& block_pool,
                                 Environment& env, Flow::CFG& cfg,
-                                const HostTranslateInfo& host_info) {
+                                const HostTranslateInfo& host_info, u64 max_goto_statements) {
     try {
         ObjectPool<Statement> stmt_pool{64};
         const Stage stage{env.ShaderStage()};
-        GotoPass goto_pass{cfg, stmt_pool, stage == Stage::Task || stage == Stage::Mesh};
+        GotoPass goto_pass{cfg, stmt_pool, stage == Stage::Task || stage == Stage::Mesh,
+                           max_goto_statements};
         Statement& root{goto_pass.RootStatement()};
         IR::AbstractSyntaxList syntax_list;
         TranslatePass{inst_pool, block_pool, stmt_pool, env, root, syntax_list, host_info};

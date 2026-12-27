@@ -183,6 +183,7 @@ Function::Function(ObjectPool<Block>& block_pool, Location start_address)
     Label& label{labels.emplace_back()};
     label.address = start_address;
     label.block = block_pool.Create(Block{});
+    entry_block = label.block;
     label.block->begin = start_address;
     label.block->end = start_address;
     label.block->end_class = EndClass::Branch;
@@ -209,7 +210,7 @@ static constexpr u32 MaxTableReads(u32 program_size_limit) {
 
 CFG::CFG(Environment& env_, ObjectPool<Block>& block_pool_, Location start_address,
          bool exits_to_dispatcher_)
-    : env{env_}, block_pool{block_pool_}, program_start{start_address},
+    : env{env_}, block_pool{block_pool_}, program_start{start_address}, lowest_read{start_address},
       program_size_limit{env_.ProgramSizeLimit()},
       instructions_left{NumInstructions(program_size_limit)},
       labels_left{NumInstructions(program_size_limit)},
@@ -317,6 +318,7 @@ CFG::AnalysisState CFG::AnalyzeInst(Block* block, FunctionId function_id, Locati
                            NumInstructions(program_size_limit));
     }
     --instructions_left;
+    lowest_read = (std::min)(lowest_read, pc);
     const Instruction inst{env.ReadInstruction(pc.Offset())};
     const Opcode opcode{Decode(inst.raw)};
     switch (opcode) {
@@ -482,7 +484,7 @@ void CFG::AnalyzeBRA(Block* block, FunctionId function_id, Location pc, Instruct
 CFG::AnalysisState CFG::AnalyzeBRX(Block* block, Location pc, Instruction inst, bool is_absolute,
                                    FunctionId function_id) {
     const std::optional brx_table{
-        TrackIndirectBranchTable(env, pc, program_start, table_reads_left)};
+        TrackIndirectBranchTable(env, pc, lowest_read, table_reads_left)};
     if (!brx_table) {
         if (table_reads_left == 0) {
             throw RuntimeError("Program analysis from {:#x} read more than {} instructions looking "
@@ -712,7 +714,7 @@ std::string CFG::Dot() const {
         if (function.blocks.empty()) {
             dot += "Start;\n";
         } else {
-            dot += fmt::format("\tStart -> {};\n", NameOf(*function.blocks.begin()));
+            dot += fmt::format("\tStart -> {};\n", NameOf(*function.entry_block));
         }
         dot += fmt::format("\tStart [shape=diamond];\n");
     }

@@ -106,6 +106,9 @@ struct Function {
     explicit Function(ObjectPool<Block>& block_pool, Location start_address);
 
     Location entrypoint;
+    /// Where the function starts. It isn't the first of blocks, which are in address order, when
+    /// the function branches to below its entry point.
+    Block* entry_block;
     boost::container::small_vector<Label, 16> labels;
     /// The blocks of the pending labels, by address: an indirect branch can add thousands
     ::Common::unordered_map<u32, Block*> label_blocks;
@@ -177,6 +180,8 @@ private:
     ObjectPool<StackEntry> stack_pool{32};
     boost::container::small_vector<Function, 1> functions;
     Location program_start;
+    /// The lowest instruction analyzed: below the program's start if it calls or branches there
+    Location lowest_read;
     u32 program_size_limit{};
     /// How many more instructions the analysis may count. A predicated one can be read twice and
     /// counts once, so up to twice as many are read.
