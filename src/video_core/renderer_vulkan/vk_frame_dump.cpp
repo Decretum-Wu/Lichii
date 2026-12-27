@@ -549,6 +549,7 @@ bool FrameDump::RecordSampled(const Sampled& texture, u32 index, std::string nam
                               std::string tags) {
     tags += SamplerJson(texture.sampler);
     const Image& image = *texture.view->BackingImage();
+    tags += fmt::format(R"(,"gpu_written":{})", image.gpu_written);
     if (texture.tic_raw) {
         const auto& raw = *texture.tic_raw;
         tags += fmt::format(
@@ -946,7 +947,9 @@ void FrameDump::WriterLoop() {
             }
             if (!fallback) {
                 queue_ready.wait(lock, ready);
-            } else if (!queue_ready.wait_for(lock, std::chrono::milliseconds{250}, ready)) {
+            } else if (!queue_ready.wait_for(lock, std::chrono::milliseconds{250}, ready) ||
+                       queue.empty()) {
+                // StopWriter ends this wait too, and the fallback is written before the loop ends.
                 continue;
             }
             if (queue.empty()) {

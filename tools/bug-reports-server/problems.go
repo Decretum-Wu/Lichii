@@ -157,10 +157,26 @@ func (s *server) reopen(ctx context.Context, tx *sql.Tx, problem int64, tag stri
 	if err != nil {
 		return err
 	}
+	if from, _ := builds.find(tag); from.Channel == "stable" && stableNumber(fixedIn) == 0 {
+		// A stable release can be newer than the nightly with the fix and still not have it.
+		var stable string
+		err := tx.QueryRowContext(ctx, "SELECT f.stable FROM problems p JOIN fixes f ON "+currentFix+" WHERE p.id=?", problem).Scan(&stable)
+		if errors.Is(err, sql.ErrNoRows) || err == nil && (stable == "" || from.number < stableNumber(stable)) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		return s.openAgain(ctx, tx, problem, tag)
+	}
 	if !builds.reaches(tag, fixedIn, fixedAt) {
 		return nil
 	}
-	_, err = tx.ExecContext(ctx, "UPDATE problems SET status='new', status_at=?, reopened_in=? WHERE id=?", s.now().Unix(), tag, problem)
+	return s.openAgain(ctx, tx, problem, tag)
+}
+
+func (s *server) openAgain(ctx context.Context, tx *sql.Tx, problem int64, tag string) error {
+	_, err := tx.ExecContext(ctx, "UPDATE problems SET status='new', status_at=?, reopened_in=? WHERE id=?", s.now().Unix(), tag, problem)
 	return err
 }
 
@@ -244,6 +260,14 @@ func (b build) released() bool { return b.Channel == "stable" || b.Channel == "n
 
 // buildList is every known build, oldest first.
 type buildList []build
+
+// unpublishedTag keeps a test of a nightly apart from the published nightly of the same commit, whose tag it has too.
+func unpublishedTag(tag string) string {
+	if commit, found := strings.CutPrefix(tag, "nightly-"); found {
+		return "dev-" + commit
+	}
+	return tag
+}
 
 func (l buildList) find(tag string) (build, bool) {
 	if i := slices.IndexFunc(l, func(b build) bool { return b.Tag == tag }); i >= 0 {
@@ -337,10 +361,13 @@ func (l buildList) reaches(tag, fixedIn string, fixedAt int64) bool {
 	if tag == fixedIn {
 		return true
 	}
+	from, known := l.find(tag)
+	if from.Channel == "dev" {
+		return false
+	}
 	if a, b := stableNumber(tag), stableNumber(fixedIn); a > 0 && b > 0 {
 		return a > b
 	}
-	from, known := l.find(tag)
 	if !known || !from.released() || from.DateFrom != dateRelease {
 		return false
 	}
@@ -417,6 +444,31 @@ func (s *server) latestFailure(ctx context.Context, problem int64) (*latestFailu
 		found.Session, found.breakage = "previous", sum.PreviousLog.Breakage
 	default:
 		return nil, nil
+	}
+	return &found, nil
+}
+
+// latestNumbers is from the newest automatic report in a problem that has any. The newest failure can be from a report
+// without them.
+type latestNumbers struct {
+	ReportID string `json:"report_id"`
+	automaticNumbers
+}
+
+func (s *server) latestNumbers(ctx context.Context, problem int64) (*latestNumbers, error) {
+	var found latestNumbers
+	var raw string
+	err := s.db.QueryRowContext(ctx, `SELECT id, json_extract(summary, '$.automatic') FROM reports WHERE problem_id=? AND kind<>'manual'
+	    AND coalesce(json_extract(summary, '$.automatic.memory'), json_extract(summary, '$.automatic.graphics_start')) IS NOT NULL
+	    ORDER BY registered_at DESC, id LIMIT 1`, problem).Scan(&found.ReportID, &raw)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if err := json.Unmarshal([]byte(raw), &found.automaticNumbers); err != nil {
+		return nil, err
 	}
 	return &found, nil
 }

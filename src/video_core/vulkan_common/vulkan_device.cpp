@@ -1,6 +1,10 @@
+// SPDX-FileCopyrightText: Copyright 2026 Eglantine Emulator Project
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 // SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+// SPDX-FileCopyrightText: Copyright 2018 yuzu Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include <algorithm>
@@ -29,10 +33,12 @@
 #include "common/literals.h"
 #include "common/logging.h"
 #include "common/memory_detect.h"
+#include "common/memory_numbers.h"
 #include <ranges>
 #include "common/settings.h"
 #include "common/settings_enums.h"
 #include "video_core/nx2_stutter_trace.h"
+#include "video_core/renderer_vulkan/line_rasterization.h"
 #include "video_core/vulkan_common/graphics_pipeline_library_policy.h"
 #include "video_core/vulkan_common/integrated_vram_cap.h"
 #include "video_core/vulkan_common/nsight_aftermath_tracker.h"
@@ -145,7 +151,7 @@ constexpr std::array B10G11R11_UFLOAT_PACK32{
 
 } // namespace Alternatives
 
-// VK_ENABLE_BETA_EXTENSIONS is not defined, so vulkan_core.h leaves this value out.
+// VK_KHR_portability_subset was removed from Vulkan-Headers, so the enum value is local.
 constexpr auto PORTABILITY_SUBSET_FEATURES_STYPE = static_cast<VkStructureType>(1000163000);
 
 template <typename T>
@@ -914,7 +920,10 @@ Device::Device(VkInstance instance_, vk::PhysicalDevice physical_, VkSurfaceKHR 
         descriptor_indexing.shaderUniformTexelBufferArrayDynamicIndexing = false;
         descriptor_indexing.shaderStorageTexelBufferArrayDynamicIndexing = false;
         descriptor_indexing.shaderUniformBufferArrayNonUniformIndexing = false;
-        descriptor_indexing.shaderStorageBufferArrayNonUniformIndexing = false;
+        // Only NVIDIA's driver indexes storage buffer arrays (index_storage_buffer_array)
+        descriptor_indexing.shaderStorageBufferArrayNonUniformIndexing =
+            descriptor_indexing.shaderStorageBufferArrayNonUniformIndexing &&
+            driver_id == VK_DRIVER_ID_NVIDIA_PROPRIETARY;
         descriptor_indexing.shaderInputAttachmentArrayNonUniformIndexing = false;
         descriptor_indexing.descriptorBindingUniformBufferUpdateAfterBind = false;
         descriptor_indexing.descriptorBindingSampledImageUpdateAfterBind = false;
@@ -1047,11 +1056,21 @@ Device::Device(VkInstance instance_, vk::PhysicalDevice physical_, VkSurfaceKHR 
     }
 #endif
 
+    g_vma_allocate_memory = dld.vkAllocateMemory;
+    g_vma_free_memory = dld.vkFreeMemory;
+    allocator = CreateThreadSafeAllocator();
+
+    owns_static_pipeline_cache = surface != VkSurfaceKHR{};
+    LoadStaticPipelineCache();
+
+    // Initialize GPU logging if enabled
+    InitializeGPULogging();
+}
+
+VmaAllocator Device::CreateThreadSafeAllocator() const {
     VmaVulkanFunctions functions{};
     functions.vkGetInstanceProcAddr = dld.vkGetInstanceProcAddr;
     functions.vkGetDeviceProcAddr = dld.vkGetDeviceProcAddr;
-    g_vma_allocate_memory = dld.vkAllocateMemory;
-    g_vma_free_memory = dld.vkFreeMemory;
     functions.vkAllocateMemory = TimedAllocateMemory;
     functions.vkFreeMemory = TimedFreeMemory;
 
@@ -1089,13 +1108,9 @@ Device::Device(VkInstance instance_, vk::PhysicalDevice physical_, VkSurfaceKHR 
             .pTypeExternalMemoryHandleTypes = nullptr,
     };
 
-    vk::Check(vmaCreateAllocator(&allocator_info, &allocator));
-
-    owns_static_pipeline_cache = surface != VkSurfaceKHR{};
-    LoadStaticPipelineCache();
-
-    // Initialize GPU logging if enabled
-    InitializeGPULogging();
+    VmaAllocator result{};
+    vk::Check(vmaCreateAllocator(&allocator_info, &result));
+    return result;
 }
 
 Device::~Device() {
@@ -1114,6 +1129,7 @@ Device::~Device() {
         }
     }
     vmaDestroyAllocator(allocator);
+    Common::MemoryNumbers::ForgetGraphics();
 }
 
 VideoCommon::Fsr4PortDevice Device::Fsr4PortDevice() const {
@@ -1326,12 +1342,12 @@ void Device::ReportUnresponsive() const {
     std::_Exit(EXIT_FAILURE);
 }
 
-void Device::ReportLoss(std::source_location location) const {
+void Device::ReportLoss(std::source_location location, const char* code) const {
     ClaimDeviceReport();
     LOG_CRITICAL(Render_Vulkan, "Device loss occurred! First seen at {}:{} ({}) on thread {}",
                  location.file_name(), location.line(), location.function_name(),
                  std::hash<std::thread::id>{}(std::this_thread::get_id()));
-    Common::CrashRecord::WriteHere(Common::CrashRecord::Kind::DeviceLost, location);
+    Common::CrashRecord::WriteHere(Common::CrashRecord::Kind::DeviceLost, location, code);
     ReportDeviceFault();
     if (nsight_aftermath_tracker) {
         // Give Nsight Aftermath time to write its dump.
@@ -1607,8 +1623,8 @@ bool Device::GetSuitability(bool requires_swapchain) {
     FOR_EACH_VK_EXTENSION(EXTENSION);
 
     // The spec requires enabling VK_KHR_portability_subset on devices that expose it.
-    if (supported_extensions.contains(VK_KHR_PORTABILITY_SUBSET_EXTENSION_NAME)) {
-        loaded_extensions.insert(VK_KHR_PORTABILITY_SUBSET_EXTENSION_NAME);
+    if (supported_extensions.contains(PORTABILITY_SUBSET_EXTENSION_NAME)) {
+        loaded_extensions.insert(PORTABILITY_SUBSET_EXTENSION_NAME);
     }
 
     extensions.depth_stencil_resolve =
@@ -1808,7 +1824,7 @@ bool Device::GetSuitability(bool requires_swapchain) {
     }
 
     // The features the driver reports are enabled through the same chain at device creation.
-    if (loaded_extensions.contains(VK_KHR_PORTABILITY_SUBSET_EXTENSION_NAME)) {
+    if (loaded_extensions.contains(PORTABILITY_SUBSET_EXTENSION_NAME)) {
         portability_subset_features.sType = PORTABILITY_SUBSET_FEATURES_STYPE;
         SetNext(next, portability_subset_features);
     }
@@ -2059,6 +2075,12 @@ void Device::RemoveUnsuitableExtensions() {
     RemoveExtensionFeatureIfUnsuitable(extensions.color_write_enable, features.color_write_enable,
                                        VK_EXT_COLOR_WRITE_ENABLE_EXTENSION_NAME);
 
+    // VK_EXT_conditional_rendering
+    extensions.conditional_rendering = features.conditional_rendering.conditionalRendering;
+    RemoveExtensionFeatureIfUnsuitable(extensions.conditional_rendering,
+                                       features.conditional_rendering,
+                                       VK_EXT_CONDITIONAL_RENDERING_EXTENSION_NAME);
+
     // VK_EXT_custom_border_color
     if (extensions.custom_border_color) {
         extensions.custom_border_color =
@@ -2128,7 +2150,14 @@ void Device::RemoveUnsuitableExtensions() {
         extensions.conservative_rasterization;
     const bool supports_line_stipple_enable =
         features.extended_dynamic_state3.extendedDynamicState3LineStippleEnable &&
-        extensions.line_rasterization && features.line_rasterization.stippledRectangularLines;
+        extensions.line_rasterization &&
+        AllowsDynamicLineStipple({
+            .rectangular = SupportsRectangularLines(),
+            .smooth = SupportsSmoothLines(),
+            .stippled_rectangular = SupportsStippledRectangularLines(),
+            .stippled_smooth = SupportsStippledSmoothLines(),
+            .strict_lines = IsStrictLines(),
+        });
     const bool supports_alpha_to_coverage =
         features.extended_dynamic_state3.extendedDynamicState3AlphaToCoverageEnable;
     const bool supports_alpha_to_one =
@@ -2380,11 +2409,12 @@ void Device::RemoveUnsuitableExtensions() {
                 return shape.AType == VK_COMPONENT_TYPE_BFLOAT16_KHR;
             });
         // AMD's compiler crashes in register coalescing on RDNA3 and RDNA3.5 when chained
-        // multiply-adds start from a matrix built from one scalar (#3643). Seen from 2.0.353 to
+        // multiply-adds start from a matrix built from one scalar (#3643), or when a block
+        // continues one matrix from another block and one of its own. Both seen from 2.0.353 to
         // 2.0.424, the newest driver at the time.
-        broken_cooperative_splat_accumulator = cooperative_hmma_16x16x16 &&
-                                               driver_id == VK_DRIVER_ID_AMD_PROPRIETARY &&
-                                               !rdna4_matrices;
+        broken_cooperative_hmma_chains = cooperative_hmma_16x16x16 &&
+                                         driver_id == VK_DRIVER_ID_AMD_PROPRIETARY &&
+                                         !rdna4_matrices;
         stale_task_draws = extensions.mesh_shader && rdna4_matrices &&
                            (driver_id == VK_DRIVER_ID_AMD_PROPRIETARY ||
                             driver_id == VK_DRIVER_ID_AMD_OPEN_SOURCE) &&
@@ -2542,39 +2572,21 @@ void Device::RemoveUnsuitableExtensions() {
 
 void Device::SetupFamilies(VkSurfaceKHR surface) {
     const std::vector queue_family_properties = physical.GetQueueFamilyProperties();
-    std::optional<u32> graphics;
-    std::optional<u32> present;
-    for (u32 index = 0; index < static_cast<u32>(queue_family_properties.size()); ++index) {
-        if (graphics && (present || !surface)) {
-            break;
-        }
-        const VkQueueFamilyProperties& queue_family = queue_family_properties[index];
-        if (queue_family.queueCount == 0) {
-            continue;
-        }
-        if (queue_family.queueFlags & VK_QUEUE_GRAPHICS_BIT) {
-            graphics = index;
-        }
-        if (surface && physical.GetSurfaceSupportKHR(index, surface)) {
-            present = index;
-        }
-    }
+    const auto [graphics, present] = SelectQueueFamilies(
+        queue_family_properties, surface != VK_NULL_HANDLE,
+        [&](u32 index) { return physical.GetSurfaceSupportKHR(index, surface); });
     if (!graphics) {
-        LOG_ERROR(Render_Vulkan, "Device lacks a graphics queue");
+        LOG_ERROR(Render_Vulkan, "Device lacks a queue supporting both graphics and compute");
         throw vk::Exception(VK_ERROR_FEATURE_NOT_PRESENT);
     }
     if (surface && !present) {
         LOG_ERROR(Render_Vulkan, "Device lacks a present queue");
         throw vk::Exception(VK_ERROR_FEATURE_NOT_PRESENT);
     }
-    if (graphics) {
-        graphics_family = *graphics;
-        graphics_family_sparse_binding =
-            (queue_family_properties[*graphics].queueFlags & VK_QUEUE_SPARSE_BINDING_BIT) != 0;
-    }
-    if (present) {
-        present_family = *present;
-    }
+    graphics_family = *graphics;
+    graphics_family_sparse_binding =
+        (queue_family_properties[*graphics].queueFlags & VK_QUEUE_SPARSE_BINDING_BIT) != 0;
+    present_family = *present;
 }
 
 bool Device::TryReserveCustomBorderColorSamplers(size_t count) const {
@@ -2610,6 +2622,9 @@ u64 Device::GetDeviceMemoryUsage() const {
     u64 result{};
     for (const size_t heap : valid_heap_memory) {
         result += AllocatedUsage(budget.heapUsage[heap], heap_budgets[heap]);
+    }
+    if (extensions.memory_budget) {
+        Common::MemoryNumbers::NoteGraphics(result, HeapMemoryBudget(budget, heap_budgets));
     }
     return result;
 }
@@ -2647,6 +2662,11 @@ u64 Device::GetDeviceHeapMemoryBudget() const {
     if (allocator != nullptr) {
         vmaGetHeapBudgets(allocator, heap_budgets.data());
     }
+    return HeapMemoryBudget(budget, heap_budgets);
+}
+
+u64 Device::HeapMemoryBudget(const VkPhysicalDeviceMemoryBudgetPropertiesEXT& budget,
+                             std::span<const VmaBudget> heap_budgets) const {
     // Only the main heap's budget: summing every heap's counted VRAM twice on AMD (an 8 GB card
     // reported 8.5 GB) and kept the collector's thresholds above the heap the images fill. What
     // the other heaps use is added the way GetDeviceMemoryUsage() counts it, so the usage reaches

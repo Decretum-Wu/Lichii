@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include <atomic>
 #include <functional>
 #include <span>
 #include <string>
@@ -45,6 +46,9 @@ struct Liveness {
 /// "not available" without samples (a driver without timestamps, or no frames).
 [[nodiscard]] nlohmann::json GpuLoadReport(s64 begin_ns, s64 now_ns);
 
+[[nodiscard]] nlohmann::json SampleGpuLoadAfterReport(s64 report_ns, const std::atomic<bool>& stop,
+                                                       const std::function<void()>& request_sample);
+
 /// How long each game frame waited on its way to the display: the waits that ended between two
 /// presents of the game, which are sorted. null for a frame without such a wait, and
 /// "not available" when there was none at all.
@@ -59,6 +63,9 @@ struct Liveness {
 /// Common::Nx2Activity as JSON: presents, GPU queue, running and finished work, audio and video.
 /// Takes no emulator lock.
 [[nodiscard]] nlohmann::json ActivityReport(s64 now_ns);
+
+/// The current game's shaders that Lichii could not translate: hash, stage and reason, no code.
+[[nodiscard]] nlohmann::json RefusedShadersReport();
 
 /// The session's events, a line each.
 [[nodiscard]] std::string EventsReport(s64 now_ns);

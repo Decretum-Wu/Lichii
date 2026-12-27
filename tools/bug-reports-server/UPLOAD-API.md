@@ -25,7 +25,7 @@ Why these numbers: Cloudflare Free and Pro refuse a request body over 100 MB, so
 There is no secret in the app. For each report the app makes 32 random bytes from the system's secure generator, encodes them as base64url without padding (43 characters), and sends `Authorization: Bearer <key>` on every call for that report.
 
 - The server stores only the SHA-256 of the key.
-- The key allows upload, status and deletion for that one report. Nothing else.
+- The key allows upload, status, "Still happens" and deletion for that one report. Nothing else.
 - Store it in the local queue with the report ID. Never put it in the ZIP, the log or the UI.
 - Make a new key for every report. Never reuse one, or it becomes an install ID.
 
@@ -69,7 +69,7 @@ JSON, at most 64 KiB. Send it when the ZIP is finished, because it needs the fin
 | `schema`, `kind`, `created_at`, `build`, `platform.os`, `platform.arch`, `file` | Required |
 | `kind` | `manual` |
 | `description` | Optional, at most 4,000 characters |
-| `build.channel` | `stable`, `nightly` or `dev` |
+| `build.channel` | `stable`, `nightly` or `dev`. `dev` is any build that isn't published, also one with a `build-771` tag. The server stores its `nightly-` tag as `dev-` |
 | `platform.os` | `windows`, `linux`, `macos` or `android` |
 | `game` | `null` when no game is loaded. `program_id` is 16 upper-case hex digits |
 | `gpu` | `null` when unknown |
@@ -108,13 +108,27 @@ One request, at most 16 KiB, without a ZIP. The key works as in `POST /v1/report
   "state": "running",
   "hardware": { "cpu": "AMD Ryzen 5 5600", "memory_gib": 16, "gpu": "NVIDIA GeForce RTX 3060", "gpu_driver": "621.47.0.0", "gpu_api": "1.4.312" },
   "failure": { "code": "0xc0000005", "where": "", "thread": "GPU", "frames": [{ "module": "lichii.exe", "offset": "0x1c4e7a2" }] },
-  "settings": { "use_vsync": 2, "mesh_shaders": false }
+  "settings": { "use_vsync": 2, "mesh_shaders": false },
+  "memory": { "pc_limit_mib": 46080, "pc_left_mib": 430, "pc_lichii_mib": 26973, "graphics_used_mib": 7801, "graphics_available_mib": 8064, "refused_graphics_kib": 65536 }
 }
 ```
 
 - `kind` is `crash`, `device_lost`, `out_of_memory` or `launch_failed`. `state` is `menu`, `loading` or `running`. `game` can be null.
+- `failure.code` of a `device_lost` is empty, or `queries_missing` when query results never came and no driver call returned the loss.
 - A frame's module is `guest` for the game's own code. There are at most 64 frames.
 - `build.id` is the program's build ID. It can be empty.
+- `memory` is optional, and so is each number in it. A value the app doesn't know is left out, never 0. All are whole numbers.
+
+  | Number | Meaning |
+  |---|---|
+  | `pc_limit_mib`, `pc_left_mib` | PC memory in all and what was left of it, RAM and page file (swap) together. The limit is a multiple of 1024 |
+  | `pc_lichii_mib` | PC memory that Lichii used, with the game's |
+  | `graphics_used_mib`, `graphics_available_mib` | Graphics memory that Lichii used, and all that it may use. The second is a multiple of 128 |
+  | `refused_pc_kib`, `refused_graphics_kib` | The size of a request that was refused, by the memory it was for |
+
+  The two multiples are there because an exact size that never changes could tell a PC from others.
+- `graphics_start` is optional, and only for a `launch_failed` with the code `video_core`: `{ "error": "VK_ERROR_INITIALIZATION_FAILED", "cards": 0 }`. `error` is the name of the Vulkan error and `cards` the number of graphics cards that were found. Each can be missing.
+- Builds from before `memory` and `graphics_start` send neither. A server from before them refuses a report that has one, so update the server first.
 - A setting is a switch or a number. Any other field, any free text and any build that isn't published is refused with **400** `invalid_request`: see `automatic.go` for the exact form of each value.
 - **201** or, for a repeated request with the same key and body, **200**: `{ "id", "state": "received", "delete_after" }`. The same key with another body gives **409** `key_reused`.
 - An address can send 10 an hour and 20 a day, apart from its limit for other reports. Past `BUGREPORTS_AUTOMATIC_PER_DAY` for all senders together, the answer is **503** `not_accepting` until midnight UTC.
@@ -145,6 +159,30 @@ Server note: Cloudflare may pass the body on as chunked without `Content-Length`
 
 `received` and `rejected` answers have no part fields. `received` has `delete_after`. The server opens the ZIP after `complete`, so `rejected` can only show up later. The app does not have to poll for it.
 
+Every answer to this call also has `outcome`: what happened to the problem that the report is about. A server from before
+that leaves it out, so without it the app keeps showing what it knew.
+
+```json
+"outcome": { "status": "should_be_fixed", "answer": "Turn off the mod, then start the game again.",
+  "nightly": { "tag": "nightly-66ed645124", "date": "2026-12-24T04:43:00Z" }, "stable": null, "reopened_in": null }
+```
+
+| `status` | Meaning |
+|---|---|
+| `received` | Nobody has looked at it yet |
+| `in_progress` | Someone is working on it |
+| `should_be_fixed` | The fix is merged. Never call it "fixed" without "should be" |
+| `not_fixed` | It was marked fixed and came back. `reopened_in` is the build where, or `null` when that isn't a published build |
+| `closed` | No change is planned. With an `answer`, the answer is what the player needs |
+
+- `answer` is plain text from the maintainers, at most 280 characters, or empty. It can come with any status. Show it as text.
+- `nightly` and `stable` are the first releases with the fix, or `null` while there is none. `date` is `null` when the
+  server doesn't know the release. Pick one by the player's update channel. A build that is the same or newer has the fix.
+- A status the app doesn't know counts as `received`.
+- **Ask about one report at a time, at most once a day, and spread the calls out.** Reports asked about together could be
+  linked to one PC. The server writes nothing down about these calls.
+- The answer never has the maintainers' private note, the problem's title or its linked issue.
+
 ### 5. `POST /v1/reports/{id}/complete`
 
 Empty body. The server joins the parts and checks the size and hash.
@@ -156,6 +194,14 @@ Repeating it gives the same answer. Only after this may the app show "Sent" and 
 ### 6. `DELETE /v1/reports/{id}`
 
 Deletes the report and its files, in any state. **204**. The server clears old copies from its database's log right after, or as soon as the database is free. A later call gives 404, which the app treats as deleted. Copies in backups go when the backup expires.
+
+### 7. `POST /v1/reports/{id}/still-happens`
+
+`{ "build": "nightly-66ed645124" }`: the build the player has now. When that build should have the fix, the problem opens again
+and `outcome.status` becomes `not_fixed`. In any other state nothing changes, so repeating it is safe.
+
+**200** with the same body as endpoint 4. **400** `invalid_request` when `build` isn't the tag of a published build. A server from
+before this call answers **404** `not_found`, so use it only when endpoint 4 gave an `outcome`.
 
 ## Errors
 
@@ -171,7 +217,7 @@ Cloudflare can answer first with an HTML page. If the body is not this JSON, act
 |---|---|---|
 | 400 | `invalid_request` | Stop. A bug in the app |
 | 401 | `key_required` | Stop. The key header is missing or malformed |
-| 404 | `not_found` | Unknown ID, wrong key, deleted or expired (all look the same). Create again once with a **new** key, then stop |
+| 404 | `not_found` | Unknown ID, wrong key, deleted or expired (all look the same). While sending, create again once with a **new** key, then stop. When asking about a sent report, it is no longer on the server |
 | 409 | `key_reused` | Same key, different file. Make a new key and create again |
 | 409 | `parts_missing` | Send `missing_parts`, then complete again |
 | 409 | `already_complete` | A part sent after completion. Treat the report as sent |
