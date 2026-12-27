@@ -1152,12 +1152,13 @@ public:
 private:
     struct StorageViews {
         std::array<std::array<vk::ImageView, Shader::NUM_TEXTURE_TYPES>,
-                   static_cast<size_t>(Shader::ImageFormat::R32G32B32A32_UINT) + 1> formats;
+                   static_cast<size_t>(Shader::ImageFormat::R64_UINT) + 1> formats;
         std::array<vk::ImageView, Shader::NUM_TEXTURE_TYPES> typeless;
     };
 
     [[nodiscard]] vk::ImageView MakeView(VkFormat vk_format, VkImageAspectFlags aspect_mask,
-                                         std::optional<Shader::TextureType> texture_type = std::nullopt);
+                                         std::optional<Shader::TextureType> texture_type = std::nullopt,
+                                         VkImageUsageFlags usage = 0);
 
     [[nodiscard]] VkImageView TypelessReadView(Shader::TextureType texture_type,
                                                Shader::TexturePixelFormat read_format);

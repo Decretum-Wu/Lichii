@@ -224,7 +224,7 @@ inline RegisterPressure PrepareRegisterPressure(const Instruction& input, u32 re
         break;
     case 0x59f:
         operand(24, input.Bits(61, 3) == 1 ? 1 : input.Bits(61, 3) >= 4 ? 3 : 2);
-        operand(32);
+        operand(32, input.Bits(73, 3) == 2 ? 2 : 1);
         break;
     case 0x98e:
         operand(24, input.Bits(72, 1) ? 2 : 1);

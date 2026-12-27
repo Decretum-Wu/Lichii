@@ -564,6 +564,14 @@ void SetupCapabilities(const Profile& profile, const Info& info, EmitContext& ct
         }
         ctx.AddCapability(spv::Capability::GroupNonUniformShuffle);
     }
+    // From the declared images: their type needs these whether or not an instruction still uses it.
+    if (std::ranges::any_of(info.image_descriptors, [](const ImageDescriptor& desc) {
+            return desc.format == ImageFormat::R64_UINT;
+        })) {
+        ctx.AddExtension("SPV_EXT_shader_image_int64");
+        ctx.AddCapability(spv::Capability::Int64ImageEXT);
+        ctx.AddCapability(spv::Capability::Int64Atomics);
+    }
     if (info.uses_int64_bit_atomics && profile.support_int64_atomics) {
         ctx.AddCapability(spv::Capability::Int64Atomics);
     }

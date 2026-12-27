@@ -378,6 +378,7 @@ add_executable(tests
     video_core/vk_mesh_buffers.cpp
     video_core/vk_msaa_alias_copy.cpp
     video_core/vk_msaa_storage_usage.cpp
+    video_core/ampere_image_atomic64.cpp
     video_core/vk_typeless_storage_view.cpp
     video_core/vk_depth_stencil_transfer.cpp
     video_core/vk_framebuffer_clear.cpp

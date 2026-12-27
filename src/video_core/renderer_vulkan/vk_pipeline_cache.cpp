@@ -962,6 +962,7 @@ PipelineCache::PipelineCache(Tegra::MaxwellDeviceMemoryManager& device_memory_,
         .support_storage_image_extended_formats = device.IsStorageImageExtendedFormatsSupported(),
         .index_storage_buffer_array = profile.select_global_memory_buffer &&
                                       device.IsStorageBufferArrayNonUniformIndexingSupported(),
+        .support_image_int64_atomics = device.IsImageInt64AtomicsSupported(),
     };
     // MoltenVK allows 16 samplers a stage, but more in sets from update-after-bind pools, which
     // it puts in Metal argument buffers. Layouts over the core limits take such a pool

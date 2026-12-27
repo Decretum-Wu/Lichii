@@ -81,6 +81,8 @@ spv::ImageFormat GetImageFormat(ImageFormat format) {
         return spv::ImageFormat::Rg32ui;
     case ImageFormat::R32G32B32A32_UINT:
         return spv::ImageFormat::Rgba32ui;
+    case ImageFormat::R64_UINT:
+        return spv::ImageFormat::R64ui;
     }
     throw InvalidArgument("Invalid image format {}", format);
 }
@@ -240,7 +242,7 @@ Id ImageType(EmitContext& ctx, const ImageDescriptor& desc, Id sampled_type) {
     throw InvalidArgument("Invalid texture type {}", desc.type);
 }
 
-enum class StorageSampled { Float, Unsigned, Signed };
+enum class StorageSampled { Float, Unsigned, Signed, Unsigned64 };
 
 // The sampled type of a storage image or texel buffer, which Vulkan requires to have the numeric
 // type of a declared format. One declared with a format (atomics and typed SULD/SUST) takes that
@@ -256,6 +258,8 @@ StorageSampled StorageSampledOf(ImageFormat format, std::optional<TexturePixelFo
     case ImageFormat::R8_SINT:
     case ImageFormat::R16_SINT:
         return StorageSampled::Signed;
+    case ImageFormat::R64_UINT:
+        return StorageSampled::Unsigned64;
     default:
         return StorageSampled::Unsigned;
     }
@@ -295,6 +299,8 @@ Id StorageSampledType(const EmitContext& ctx, StorageSampled sampled) {
         return ctx.S32[1];
     case StorageSampled::Unsigned:
         return ctx.U32[1];
+    case StorageSampled::Unsigned64:
+        return ctx.U64;
     case StorageSampled::Float:
         break;
     }
@@ -2313,6 +2319,9 @@ void EmitContext::DefineTextures(const Info& info, u32& binding, u32& separate_b
     }
     if (info.uses_atomic_image_u32) {
         image_u32 = TypePointer(spv::StorageClass::Image, U32[1]);
+    }
+    if (info.uses_atomic_image_u64) {
+        image_u64 = TypePointer(spv::StorageClass::Image, U64);
     }
 }
 

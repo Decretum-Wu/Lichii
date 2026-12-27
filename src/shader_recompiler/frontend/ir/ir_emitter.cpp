@@ -2035,6 +2035,13 @@ Value IREmitter::ImageAtomicUMax(const Value& handle, const Value& coords, const
     return Inst(op, Flags{info}, handle, coords, value);
 }
 
+void IREmitter::ImageAtomicUMax64(const Value& handle, const Value& coords, const U64& value,
+                                  TextureInstInfo info) {
+    const Opcode op{handle.IsImmediate() ? Opcode::BoundImageAtomicUMax64
+                                         : Opcode::BindlessImageAtomicUMax64};
+    Inst(op, Flags{info}, handle, coords, value);
+}
+
 Value IREmitter::ImageAtomicIMax(const Value& handle, const Value& coords, const Value& value,
                                  bool is_signed, TextureInstInfo info) {
     return is_signed ? ImageAtomicSMax(handle, coords, value, info)

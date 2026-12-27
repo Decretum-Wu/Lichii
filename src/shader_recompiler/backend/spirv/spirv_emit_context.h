@@ -303,6 +303,7 @@ public:
 
     Id image_buffer_type{};
     Id image_u32{};
+    Id image_u64{};
 
     std::array<UniformDefinitions, Info::MAX_CBUFS> cbufs{};
     /// Read through StorageBuffer: with storage_buffer_array every entry is the array's variable
