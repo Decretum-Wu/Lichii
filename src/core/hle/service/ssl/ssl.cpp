@@ -208,15 +208,16 @@ private:
         R_SUCCEED();
     }
 
-    Result SetIoMode(u32 input_mode) {
-        auto mode = IoMode(input_mode);
-        ASSERT(mode == IoMode::Blocking || mode == IoMode::NonBlocking);
+    Result SetIoMode(IoMode mode) {
         R_UNLESS(socket, ResultNoSocket);
+        R_UNLESS(mode == IoMode::Blocking || mode == IoMode::NonBlocking, ResultInvalidOption);
         const bool non_block = mode == IoMode::NonBlocking;
         const Network::Errno error = socket->SetNonBlock(non_block);
         if (error != Network::Errno::SUCCESS) {
             LOG_ERROR(Service_SSL, "Failed to set native socket non-block flag to {}", non_block);
+            R_THROW(ResultInternalError);
         }
+        io_mode = mode;
         R_SUCCEED();
     }
 
@@ -232,8 +233,8 @@ private:
         return backend->GetHostName(std::span<u8>{data.begin(), data.end()}, out_size);
     }
 
-    Result GetIoMode(Out<u32> out_mode) {
-        LOG_WARNING(Service_SSL, "(STUBBED)");
+    Result GetIoMode(Out<IoMode> out_mode) {
+        *out_mode = io_mode;
         R_SUCCEED();
     }
 
@@ -422,6 +423,7 @@ private:
     std::shared_ptr<SslContextSharedData> shared_data;
     std::unique_ptr<SSLConnectionBackend> backend;
     s32 guest_fd = -1;
+    IoMode io_mode = IoMode::Blocking;
     std::shared_ptr<Network::SocketBase> socket;
     std::vector<u8> next_alpn_proto;
     u32 verify_option = 0;
