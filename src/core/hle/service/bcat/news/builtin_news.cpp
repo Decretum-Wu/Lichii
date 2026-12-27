@@ -87,11 +87,11 @@ std::vector<u8> DownloadImage(const std::string& url_path, const std::filesystem
     LOG_DEBUG(Service_BCAT, "Downloading image: https://eden-emu.dev{}", url_path);
     try {
         const auto configure = [](httplib::Client& cli) {
-            cli.set_connection_timeout(std::chrono::seconds(2));
             cli.set_read_timeout(std::chrono::seconds(2));
             Common::Net::ConfigureCaStore(cli);
         };
-        if (auto res = Common::Net::StoppableGet("https://eden-emu.dev", url_path, {}, configure, stop);
+        if (auto res = Common::Net::StoppableGet("https://eden-emu.dev", url_path, {},
+                                                    std::chrono::seconds(2), configure, stop);
             res && res->status == 200 && !res->body.empty()) {
             std::vector<u8> data(res->body.begin(), res->body.end());
 
@@ -185,7 +185,7 @@ void PreloadNewsImages(const std::vector<u32>& news_ids, const std::stop_token& 
         images.emplace_back(id_str, true);
     }
 
-    // A stop waits for the downloads that are still connecting, so only a few run at once.
+    // A stop waits for the downloads to give up, so only a few run at once.
     constexpr std::size_t max_downloads = 8;
     std::atomic<std::size_t> next{};
     std::vector<std::future<void>> futures;

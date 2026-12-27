@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include <chrono>
 #include <condition_variable>
 #include <functional>
 #include <memory>
@@ -45,9 +46,9 @@ auto ResultUnlessStopped(Work work, const std::stop_token& stop)
 }
 
 /// GETs url (scheme and host) + path, following redirects, and gives up once stop is requested.
-/// configure sets up each client that is used. A stop can't end the connecting itself, so it waits
-/// for the connection timeout at most.
+/// configure sets up each client that is used, except for its socket options.
 httplib::Result StoppableGet(std::string url, std::string path, const httplib::Headers& headers,
+                             std::chrono::seconds connection_timeout,
                              const std::function<void(httplib::Client&)>& configure,
                              const std::stop_token& stop);
 

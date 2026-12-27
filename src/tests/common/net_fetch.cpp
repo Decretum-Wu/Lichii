@@ -98,6 +98,38 @@ TEST_CASE("A stop ends a request at any moment, also on another host", "[common]
     CHECK(std::chrono::steady_clock::now() - start < 10s);
 }
 
+TEST_CASE("A stop ends the connecting and the TLS handshake", "[common][net]") {
+    // Never accepts. Linux and Windows fill its queue differently, so either may happen: the
+    // connection is not made, or it is and TLS gets no answer.
+    const socket_t listener = ::socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+    REQUIRE(listener != INVALID_SOCKET);
+    sockaddr_in address{};
+    address.sin_family = AF_INET;
+    address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    socklen_t size = sizeof(address);
+    REQUIRE(bind(listener, reinterpret_cast<sockaddr*>(&address), size) == 0);
+    REQUIRE(listen(listener, 1) == 0);
+    REQUIRE(getsockname(listener, reinterpret_cast<sockaddr*>(&address), &size) == 0);
+    SCOPE_EXIT {
+        httplib::detail::close_socket(listener);
+    };
+    const auto url = fmt::format("https://127.0.0.1:{}", ntohs(address.sin_port));
+
+    for (int i = 0; i < 6; ++i) {
+        std::optional<std::string> body{"unset"};
+        std::jthread request{[&](std::stop_token stop) {
+            body = Common::Net::Fetch(url, "/", stop).body;
+        }};
+        std::this_thread::sleep_for(200ms);
+        const auto start = std::chrono::steady_clock::now();
+        request.request_stop();
+        request.join();
+        // Without the stop either takes 15 s.
+        CHECK(std::chrono::steady_clock::now() - start < 1s);
+        CHECK_FALSE(body.has_value());
+    }
+}
+
 TEST_CASE("A stop does not wait for a name lookup", "[common][net]") {
     struct Lookup {
         std::binary_semaphore started{0};
@@ -168,7 +200,7 @@ TEST_CASE("A stopped TLS request does not end the program", "[common][net]") {
             client.set_read_timeout(15s);
         };
         error = Common::Net::StoppableGet(fmt::format("https://127.0.0.1:{}", port), "/", {},
-                                          configure, stop)
+                                          15s, configure, stop)
                     .error();
     }};
     REQUIRE(asked.try_acquire_for(10s));

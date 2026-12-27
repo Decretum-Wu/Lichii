@@ -247,20 +247,16 @@ std::vector<Release> Release::ListFromJson(const std::string_view& json, const s
 
 RequestResult Fetch(const std::string& url, const std::string& path, std::stop_token stop) {
     try {
-        constexpr std::size_t timeout_seconds = 15;
-        // A stop can't end the connecting, so whoever may ask for one waits less for it.
-        constexpr std::size_t stoppable_connection_seconds = 2;
+        constexpr std::chrono::seconds timeout{15};
 
-        const auto configure = [&stop](httplib::Client& client) {
-            client.set_connection_timeout(stop.stop_possible() ? stoppable_connection_seconds
-                                                               : timeout_seconds);
-            client.set_read_timeout(timeout_seconds);
-            client.set_write_timeout(timeout_seconds);
+        const auto configure = [timeout](httplib::Client& client) {
+            client.set_read_timeout(timeout);
+            client.set_write_timeout(timeout);
             Common::Net::ConfigureCaStore(client);
         };
         const httplib::Result result = StoppableGet(
             url, path, {{"Accept", "application/vnd.github+json"}, {"User-Agent", "Lichii"}},
-            configure, stop);
+            timeout, configure, stop);
 
         if (stop.stop_requested()) {
             return {};
