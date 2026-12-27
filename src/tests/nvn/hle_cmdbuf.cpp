@@ -565,6 +565,36 @@ TEST_CASE("nvn hle cmdbuf: CallCommands and CopyCommands arrays", "[nvn]") {
     CHECK(Payload<ResetCounterPayload>(list, Op::ResetCounter, 1)->counter_type == 2);
 }
 
+TEST_CASE("nvn hle cmdbuf: CopyCommands survives source reuse but preserves nested calls", "[nvn]") {
+    Fx f;
+    REQUIRE(f.recorder.SyncInitialize(SYNC));
+    const auto barrier = [&](u32 bits) {
+        f.Call("nvnCommandBufferBarrier", {Rig::I(CMD), Rig::I(bits)});
+    };
+    const u64 nested = f.Record(0, [&] { barrier(1); });
+    f.memory.Put<u64>(Rig::SCRATCH, nested);
+    const u64 source = f.Record(0x2000, [&] {
+        barrier(2);
+        f.Call("nvnCommandBufferCallCommands", {Rig::I(CMD), Rig::I(1), Rig::I(Rig::SCRATCH)});
+        f.Call("nvnCommandBufferFenceSync", {Rig::I(CMD), Rig::I(SYNC), Rig::I(0), Rig::I(0)});
+    });
+    f.memory.Put<u64>(Rig::SCRATCH, source);
+    const u64 parent = f.Record(0x4000, [&] {
+        barrier(4);
+        f.Call("nvnCommandBufferCopyCommands", {Rig::I(CMD), Rig::I(1), Rig::I(Rig::SCRATCH)});
+        barrier(8);
+    });
+    REQUIRE(f.Record(0x2000, [&] { barrier(16); }) == source);
+    REQUIRE(f.Record(0, [&] { barrier(32); }) == nested);
+    const auto list = f.Submit(parent);
+    REQUIRE(Ops(list) == std::vector<Op>{Op::Barrier, Op::Barrier, Op::Barrier, Op::FenceSync,
+                                         Op::Barrier});
+    CHECK(Payload<BarrierPayload>(list, Op::Barrier, 1)->bits == 2);
+    CHECK(Payload<BarrierPayload>(list, Op::Barrier, 2)->bits == 32);
+    CHECK(Payload<BarrierPayload>(list, Op::Barrier, 3)->bits == 8);
+    CHECK(f.recorder.GetSyncState(SYNC)->fenced);
+}
+
 TEST_CASE("nvn hle cmdbuf: ClearTexture masks, views and integer variants", "[nvn]") {
     Fx f;
     f.InitTextures();
