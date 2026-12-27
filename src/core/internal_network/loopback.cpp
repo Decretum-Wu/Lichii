@@ -36,6 +36,7 @@ struct Endpoint {
     bool write_closed{};
     bool closed{};
     bool v6_only{true};
+    bool dual_stack{};
 
     bool Eof() const {
         const auto other = peer.lock();
@@ -109,6 +110,7 @@ public:
             const auto port = addr.portno;
             addr = LocalAddress(addr.family);
             addr.portno = port;
+            return BindLocked(addr, addr.family == Domain::INET6 && !endpoint->v6_only);
         }
         if (!Reachable(addr)) {
             return Errno::ADDRNOTAVAIL;
@@ -149,8 +151,8 @@ public:
             }
             auto accepted = std::make_shared<Endpoint>();
             accepted->type = Type::STREAM;
-            accepted->local = listener->local;
-            accepted->remote = AsFamily(endpoint->local, listener->local.family);
+            accepted->local = AsFamily(addr, listener->local.family);
+            accepted->remote = AsFamily(SourceFor(addr), listener->local.family);
             accepted->peer = endpoint;
             endpoint->peer = accepted;
             listener->pending.push_back(std::move(accepted));
@@ -214,8 +216,9 @@ public:
             return !receiver || receiver->closed || receiver->read_closed || endpoint->write_closed;
         };
         const auto enqueue = [&](std::span<const u8> bytes) {
+            const auto source = SourceFor(addr ? *addr : *endpoint->remote);
             receiver->messages.push_back(
-                {AsFamily(endpoint->local, receiver->local.family), {bytes.begin(), bytes.end()}});
+                {AsFamily(source, receiver->local.family), {bytes.begin(), bytes.end()}});
             receiver->queued += bytes.size();
             Signal(lock);
         };
@@ -320,6 +323,10 @@ public:
         const auto it = network->ports.find({endpoint->type, AddressKey(local), local.portno});
         if (it != network->ports.end() && it->second.lock() == endpoint) {
             network->ports.erase(it);
+            if (endpoint->dual_stack) {
+                network->ports.erase(
+                    {endpoint->type, AddressKey(LocalAddress(Domain::INET)), local.portno});
+            }
         }
         for (const auto& pending : endpoint->pending) {
             pending->closed = true;
@@ -446,7 +453,16 @@ private:
         return endpoint->closed ? Errno::BADF : Errno::SUCCESS;
     }
 
-    Errno BindLocked(SockAddrIn addr) {
+    SockAddrIn SourceFor(const SockAddrIn& target) const {
+        if (endpoint->dual_stack && AddressKey(target)[10] == 0xff) {
+            auto local = AsFamily(LocalAddress(Domain::INET), Domain::INET6);
+            local.portno = endpoint->local.portno;
+            return local;
+        }
+        return endpoint->local;
+    }
+
+    Errno BindLocked(SockAddrIn addr, bool dual_stack = false) {
         const bool automatic = !addr.portno;
         for (size_t i = 0; i < 16384; ++i) {
             if (automatic) {
@@ -455,9 +471,19 @@ private:
                     network->next_port = 49152;
                 }
             }
-            auto& binding = network->ports[{endpoint->type, AddressKey(addr), addr.portno}];
-            if (auto other = binding.lock(); !other || other->closed) {
-                binding = endpoint;
+            const auto key = std::tuple{endpoint->type, AddressKey(addr), addr.portno};
+            const auto mapped =
+                std::tuple{endpoint->type, AddressKey(LocalAddress(Domain::INET)), addr.portno};
+            const auto available = [&](const auto& address) {
+                const auto it = network->ports.find(address);
+                return it == network->ports.end() || it->second.expired();
+            };
+            if (available(key) && (!dual_stack || available(mapped))) {
+                network->ports[key] = endpoint;
+                if (dual_stack) {
+                    network->ports[mapped] = endpoint;
+                }
+                endpoint->dual_stack = dual_stack;
                 endpoint->local = addr;
                 return Errno::SUCCESS;
             }
@@ -480,7 +506,8 @@ private:
         if (target && target->family == Domain::INET6 && target->ip6[10] == 0xff) {
             return BindLocked(AsFamily(LocalAddress(Domain::INET), Domain::INET6));
         }
-        return BindLocked(LocalAddress(endpoint->local.family));
+        return BindLocked(LocalAddress(endpoint->local.family),
+                          !target && endpoint->local.family == Domain::INET6 && !endpoint->v6_only);
     }
 
     std::shared_ptr<Endpoint> Find(const SockAddrIn& target) const {

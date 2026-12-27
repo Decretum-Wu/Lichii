@@ -433,10 +433,23 @@ static std::pair<u32, GetAddrInfoError> GetAddrInfoRequestImpl(HLERequestContext
         return {0, GetAddrInfoError::AGAIN};
     }
 
-    // Serialized hints otherwise pick only the family.
-
     auto res_v = Network::GetAddressInfo(redirect.value_or(host), service, family);
     if (auto* res = std::get_if<std::vector<Network::AddrInfo>>(&res_v)) {
+        std::array<u32_be, 5> header{};
+        if (Network::LocalRedirect::Isolated() && hints.size() >= sizeof(header)) {
+            std::memcpy(header.data(), hints.data(), sizeof(header));
+            if (header[0] == 0xBEEFCAFE) {
+                const u32 type = header[3];
+                const u32 protocol = header[4];
+                std::erase_if(*res, [&](const Network::AddrInfo& entry) {
+                    return (type && type != static_cast<u32>(Translate(entry.socket_type))) ||
+                           (protocol && protocol != static_cast<u32>(Translate(entry.protocol)));
+                });
+                if (res->empty()) {
+                    return {0, GetAddrInfoError::BADHINTS};
+                }
+            }
+        }
         RememberNextendoAddresses(*res, host, program_id, redirect.has_value());
         const std::vector<u8> data = SerializeAddrInfo(*res, host);
         const u32 data_size = u32(data.size());

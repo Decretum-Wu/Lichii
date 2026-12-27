@@ -142,6 +142,45 @@ TEST_CASE("The game's private datagrams cannot cross into another network", "[ne
     CHECK(destination->Recv(0, received).first == 3);
 }
 
+TEST_CASE("Private dual-stack wildcard binds also receive IPv4 loopback", "[network]") {
+    using namespace Network;
+    LoopbackNetwork network;
+    auto server = network.Open([] {});
+    auto client = network.Open([] {});
+    const auto type = GENERATE(Type::STREAM, Type::DGRAM);
+    const auto protocol = type == Type::STREAM ? Protocol::TCP : Protocol::UDP;
+    REQUIRE(server->Initialize(Domain::INET6, type, protocol) == Errno::SUCCESS);
+    REQUIRE(server->SetIpv6Option(Ipv6Option::V6Only, 0) == Errno::SUCCESS);
+    REQUIRE(server->Bind({.family = Domain::INET6}) == Errno::SUCCESS);
+    const SockAddrIn local{Domain::INET, {127, 0, 0, 1}, server->GetSockName().first.portno};
+    REQUIRE(client->Initialize(Domain::INET, type, protocol) == Errno::SUCCESS);
+    auto conflict = network.Open([] {});
+    REQUIRE(conflict->Initialize(Domain::INET, type, protocol) == Errno::SUCCESS);
+    CHECK(conflict->Bind(local) == Errno::ADDRINUSE);
+    if (type == Type::STREAM) {
+        REQUIRE(server->Listen(1) == Errno::SUCCESS);
+        REQUIRE(client->Connect(local) == Errno::SUCCESS);
+        auto [connection, error] = server->Accept();
+        REQUIRE(error == Errno::SUCCESS);
+        CHECK(connection.sockaddr_in.family == Domain::INET6);
+        CHECK(connection.sockaddr_in.ip6[12] == 127);
+        CHECK(connection.socket->GetSockName().first.ip6[12] == 127);
+    } else {
+        const std::array<u8, 1> sent{42};
+        REQUIRE(client->SendTo(0, sent, &local).first == 1);
+        SockAddrIn from{};
+        std::array<u8, 1> received{};
+        REQUIRE(server->RecvFrom(FLAG_MSG_DONTWAIT, received, &from).first == 1);
+        CHECK(from.family == Domain::INET6);
+        CHECK(from.ip6[12] == 127);
+        REQUIRE(server->SendTo(0, sent, &from).first == 1);
+        REQUIRE(client->RecvFrom(FLAG_MSG_DONTWAIT, received, &from).first == 1);
+        CHECK(from.ip == local.ip);
+    }
+    REQUIRE(server->Close() == Errno::SUCCESS);
+    CHECK(conflict->Bind(local) == Errno::SUCCESS);
+}
+
 TEST_CASE("A blocked game cannot reach a real host listener, even on localhost", "[network]") {
     using namespace Network;
     BlockedGame game;
@@ -294,25 +333,38 @@ TEST_CASE("Offline resolver and local wireless fail before host I/O", "[network]
     server_thread.emplace(
         kernel.RunOnHostCoreProcess("offline-ipc", [&] { server.LoopProcess(); }));
     auto manager = std::make_shared<Service::SessionRequestManager>(kernel, server);
-    const auto call = [&](Service::ServiceFrameworkBase& service, u32 command) {
-        constexpr char host[] = "game.example";
-        std::memcpy(context.backing, host, sizeof(host));
+    const auto call = [&](Service::ServiceFrameworkBase& service, u32 command,
+                          std::span<const u32_be> hints = {}) {
+        const char* host = hints.empty() ? "game.example" : "localhost";
+        const auto size = std::strlen(host) + 1;
+        std::memcpy(context.backing, host, size);
         std::array<u32_le, IPC::COMMAND_BUFFER_LENGTH> words{};
         IPC::CommandHeader header{};
         header.type.Assign(IPC::CommandType::Request);
         header.enable_handle_descriptor.Assign(1);
-        header.num_buf_a_descriptors.Assign(1);
-        header.data_size.Assign(9);
+        header.num_buf_a_descriptors.Assign(hints.empty() ? 1 : 3);
+        header.num_buf_b_descriptors.Assign(hints.empty() ? 0 : 1);
+        header.data_size.Assign(hints.empty() ? 9 : 11);
         std::memcpy(words.data(), &header, sizeof(header));
         IPC::HandleDescriptorHeader handles{};
         handles.send_current_pid.Assign(1);
         std::memcpy(words.data() + 2, &handles, sizeof(handles));
         IPC::BufferDescriptorABW input{};
-        input.size_bits_0_31 = sizeof(host);
+        input.size_bits_0_31 = size;
         input.address_bits_0_31 = SysmixTests::Context::Base;
         std::memcpy(words.data() + 5, &input, sizeof(input));
-        words[8] = 0x49434653;
-        words[10] = command;
+        if (!hints.empty()) {
+            std::memcpy(context.backing + 0x40, hints.data(), hints.size_bytes());
+            input.address_bits_0_31 = SysmixTests::Context::Base + 0x40;
+            input.size_bits_0_31 = hints.size_bytes();
+            std::memcpy(words.data() + 11, &input, sizeof(input));
+            input.address_bits_0_31 = SysmixTests::Context::Base + 0x100;
+            input.size_bits_0_31 = 256;
+            std::memcpy(words.data() + 14, &input, sizeof(input));
+        }
+        const size_t start = hints.empty() ? 8 : 20;
+        words[start] = 0x49434653;
+        words[start + 2] = command;
         Service::HLERequestContext request{kernel, context.Memory(), nullptr, &client};
         request.SetSessionRequestManager(manager);
         REQUIRE(request.PopulateFromIncomingCommandBuffer(words.data()).IsSuccess());
@@ -327,6 +379,19 @@ TEST_CASE("Offline resolver and local wireless fail before host I/O", "[network]
     CHECK(call(resolver, 10) == std::array<u32, 4>{0, 0, try_again, 0});
     CHECK(call(resolver, 6) == std::array<u32, 4>{0, 0, try_again, 0});
     CHECK(call(resolver, 12) == std::array<u32, 4>{0, 0, try_again, try_again});
+    for (const u32 family : {2, 28}) {
+        for (const auto& [type, protocol] : {std::pair{2u, 0u}, std::pair{0u, 17u}}) {
+            const std::array<u32_be, 5> hints{0xbeefcafe, 0, family, type, protocol};
+            REQUIRE(call(resolver, 6, hints)[2] == 0);
+            std::array<u32_be, 5> entry{};
+            std::memcpy(entry.data(), context.backing + 0x100, sizeof(entry));
+            CHECK(entry[2] == family);
+            CHECK(entry[3] == 2u);
+            CHECK(entry[4] == 17u);
+        }
+        const std::array<u32_be, 5> conflicting{0xbeefcafe, 0, family, 1, 17};
+        CHECK(call(resolver, 6, conflicting)[2] == 12u);
+    }
     using namespace Service::LDN;
     IUserLocalCommunicationService ldn{context.system};
     CHECK(call(ldn, 400)[0] == ResultAirplaneModeEnabled.raw);

@@ -2237,7 +2237,7 @@ Errno BSD_USA::BindImpl(s32 fd, std::span<const u8> addr) {
         return Errno::INVAL;
     }
     auto host_addr = Translate(addr_in);
-    if (LoopbackOnly(descriptor->is_connection_based) &&
+    if (!Network::LocalRedirect::Isolated() && LoopbackOnly(descriptor->is_connection_based) &&
         !Network::LocalRedirect::IsLoopback(host_addr)) {
         // The wildcard names every interface the console has, which is loopback alone.
         const bool inet6 = host_addr.family == Network::Domain::INET6;
@@ -2324,7 +2324,7 @@ Errno BSD_USA::ListenImpl(s32 fd, s32 backlog) {
     if (!descriptor) {
         return Errno::BADF;
     }
-    if (LoopbackOnly(descriptor->is_connection_based)) {
+    if (!Network::LocalRedirect::Isolated() && LoopbackOnly(descriptor->is_connection_based)) {
         // The host would bind an unbound listener to the wildcard address.
         const auto [name, name_errno] = descriptor->socket->GetSockName();
         if (name_errno != Network::Errno::SUCCESS || name.portno == 0) {
