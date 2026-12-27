@@ -37,6 +37,8 @@ class CheckScopeTest(unittest.TestCase):
 
     def test_a_document_in_the_program_builds(self) -> None:
         self.assertEqual(needed("docs/nx2/bug-report-privacy.md"), {"build"})
+        self.assertEqual(needed("vtx-hle/CREDITS.md"), {"build"})
+        self.assertEqual(needed("vtx-hle/README.md"), {"build"})
 
     def test_lsfg4_notices_ship_with_the_program(self) -> None:
         for notice in ("NOTICE.md", "README.md", "third_party/dxbc/LICENSE.md"):
@@ -70,8 +72,9 @@ class CheckScopeTest(unittest.TestCase):
              ":(glob)src/**/*.qrc", "externals/CMakeLists.txt", "CMakeModules",
              ":(glob)tools/*/CMakeLists.txt"],
             cwd=ROOT, capture_output=True, text=True, check=False).stdout.splitlines()
-        used = [line.split("../")[-1] for line in found]
-        self.assertEqual(used, ["docs/nx2/bug-report-privacy.md"])
+        used = [line.split("../")[-1].split("${PROJECT_SOURCE_DIR}/")[-1] for line in found]
+        self.assertEqual(sorted(used), ["docs/nx2/bug-report-privacy.md", "vtx-hle/CREDITS.md",
+                                        "vtx-hle/README.md"])
 
 
 if __name__ == "__main__":
