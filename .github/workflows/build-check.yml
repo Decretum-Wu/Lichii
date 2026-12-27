@@ -849,7 +849,18 @@ jobs:
           key: ${{ steps.renhdrum-cache.outputs.cache-primary-key }}
 
       - name: Run tests
+        env:
+          QT_FORCE_STDERR_LOGGING: 1
         run: ctest --test-dir build --output-on-failure --no-tests=error --parallel "$(( NUMBER_OF_PROCESSORS * 2 ))"
+
+      - name: Report Qt settings assertions after failure
+        if: failure()
+        working-directory: build/qt_settings_tests
+        run: |
+          status=0
+          ../bin/qt_settings_tests.exe -platform offscreen -v1 -o settings-results.txt,txt || status=$?
+          grep -E 'FAIL|PASS|SKIP|Totals:|Loc:|QFATAL|entering' settings-results.txt || true
+          exit "$status"
 
       - name: Delete superseded caches
         if: github.ref == 'refs/heads/nx2' && !cancelled()
