@@ -108,6 +108,12 @@ void nvnCommandBufferCallCommands(Call& c) {
     c.rec.CallCommands(cmd, count, c.args.NextPointer());
 }
 
+void nvnCommandBufferCopyCommands(Call& c) {
+    const u64 cmd = c.args.NextPointer();
+    const s32 count = c.args.NextS32();
+    c.rec.CopyCommands(cmd, count, c.args.NextPointer());
+}
+
 
 void nvnCommandBufferClearTexture(Call& c) {
     const u64 cmd = c.args.NextPointer();
@@ -545,7 +551,7 @@ void RegisterCommandBufferFunctions(Registry& registry) {
     NVN_HLE(registry, nvnCommandBufferIsRecording);
     registry.Add<&nvnCommandBufferCallCommands>("nvnCommandBufferCallCommands",
         &Registry::Record<VideoCommon::Nvn::ScalarCommand::CallCommands>);
-    registry.Add<&nvnCommandBufferCallCommands>("nvnCommandBufferCopyCommands");
+    NVN_HLE(registry, nvnCommandBufferCopyCommands);
 
     NVN_HLE(registry, nvnCommandBufferClearTexture);
     registry.Add<&nvnCommandBufferClearTextureInteger>("nvnCommandBufferClearTexturei");
