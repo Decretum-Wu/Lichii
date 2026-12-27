@@ -141,6 +141,13 @@ void VisitUsages(Info& info, IR::Inst& inst) {
     case IR::Opcode::LoadGlobal32:
     case IR::Opcode::LoadGlobal64:
     case IR::Opcode::LoadGlobal128:
+    case IR::Opcode::WriteGlobalU8:
+    case IR::Opcode::WriteGlobalS8:
+    case IR::Opcode::WriteGlobalU16:
+    case IR::Opcode::WriteGlobalS16:
+    case IR::Opcode::WriteGlobal32:
+    case IR::Opcode::WriteGlobal64:
+    case IR::Opcode::WriteGlobal128:
     case IR::Opcode::LoadStorageU8:
     case IR::Opcode::LoadStorageS8:
     case IR::Opcode::LoadStorageU16:
@@ -148,6 +155,13 @@ void VisitUsages(Info& info, IR::Inst& inst) {
     case IR::Opcode::LoadStorage32:
     case IR::Opcode::LoadStorage64:
     case IR::Opcode::LoadStorage128:
+    case IR::Opcode::WriteStorageU8:
+    case IR::Opcode::WriteStorageS8:
+    case IR::Opcode::WriteStorageU16:
+    case IR::Opcode::WriteStorageS16:
+    case IR::Opcode::WriteStorage32:
+    case IR::Opcode::WriteStorage64:
+    case IR::Opcode::WriteStorage128:
         info.requires_coherent_global_memory |= inst.Flags<bool>();
         break;
     default:

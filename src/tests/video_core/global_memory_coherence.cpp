@@ -11,6 +11,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include "shader_recompiler/backend/spirv/emit_spirv.h"
+#include "shader_recompiler/frontend/ampere/lower_to_maxwell.h"
 #include "shader_recompiler/frontend/ir/ir_emitter.h"
 #include "shader_recompiler/frontend/maxwell/translate/impl/impl.h"
 #include "shader_recompiler/frontend/maxwell/translate_program.h"
@@ -178,6 +179,135 @@ TEST_CASE("Native LDG cache policy reaches every global load width", "[video_cor
                 Optimization::CollectShaderInfoPass(env, fixture.program);
                 CHECK(fixture.program.info.requires_coherent_global_memory ==
                       (native && cache == 1));
+            }
+        }
+    }
+}
+
+TEST_CASE("Native STG cache policy reaches every global store width", "[video_core][coherence]") {
+    for (const bool native : {false, true}) {
+        for (u32 cache = 0; cache < 4; ++cache) {
+            for (u32 size = 0; size < 7; ++size) {
+                TestEnvironment env{native};
+                Program fixture;
+                Maxwell::TranslatorVisitor visitor{env, fixture.block};
+                visitor.STG((u64{cache} << 46) | (u64{size} << 48));
+                const auto& instructions = fixture.block.Instructions();
+                const auto store = std::ranges::find_if(instructions, [](const IR::Inst& inst) {
+                    return inst.GetOpcode() >= IR::Opcode::WriteGlobalU8 &&
+                           inst.GetOpcode() <= IR::Opcode::WriteGlobal128;
+                });
+                REQUIRE(store != instructions.end());
+                CHECK(store->Flags<bool>() == (native && cache == 1));
+                Optimization::CollectShaderInfoPass(env, fixture.program);
+                CHECK(fixture.program.info.requires_coherent_global_memory ==
+                      (native && cache == 1));
+            }
+        }
+    }
+}
+
+TEST_CASE("Store-only Ampere STG.E.STRONG.GPU shader emits Coherent storage in SPIR-V",
+          "[video_core][coherence][ampere]") {
+    constexpr Ampere::Instruction EXIT{{0x0000794d, 0, 0x03800000, 0}};
+    const auto stg = [](u32 order) {
+        return Ampere::Instruction{{0x386U | (7U << 12) | (6U << 24), 255U | (0x10U << 8),
+                                    0x00100100U | (4U << 9) | (order << 13), 0}};
+    };
+    for (const u32 order : {5U, 7U}) {
+        CAPTURE(order);
+        const auto lowered = Ampere::LowerToMaxwell(std::array{stg(order), EXIT});
+        INFO(lowered.error);
+        REQUIRE(static_cast<bool>(lowered));
+        auto maxwell = lowered.instructions;
+        // LDC.64 R6, c[0][0x168] so STG routes to a storage buffer descriptor with no LDG present.
+        maxwell.insert(maxwell.begin(),
+                       0xef90000000070000ULL | 6 | (u64{255} << 8) | (u64{0x168} << 20) |
+                           (u64{5} << 48));
+
+        TestEnvironment env{true, maxwell};
+        ObjectPool<Maxwell::Flow::Block> flow_pool;
+        Maxwell::Flow::CFG cfg{env, flow_pool, Maxwell::Location{0x50}};
+        ObjectPool<IR::Inst> inst_pool;
+        ObjectPool<IR::Block> block_pool;
+        HostTranslateInfo host{};
+        host.min_ssbo_alignment = 16;
+        host.support_int64 = true;
+        auto program = Maxwell::TranslateProgram(inst_pool, block_pool, env, cfg, host);
+
+        const bool expect_coherent = order == 7U;
+        CHECK(program.info.requires_coherent_global_memory == expect_coherent);
+        REQUIRE(program.info.storage_buffers_descriptors.size() == 1);
+        CHECK(program.info.storage_buffers_descriptors.front().is_written);
+
+        Profile profile{};
+        profile.supported_spirv = 0x00010300;
+        profile.min_ssbo_alignment = 16;
+        profile.support_int64 = true;
+        const auto code = Backend::SPIRV::EmitSPIRV(profile, program);
+        std::set<u32> coherent_members, storage_structs;
+        std::map<u32, u32> pointers;
+        for (const auto& op : Instructions(code, 72)) {
+            if (op.size() >= 3 && op[1] == 0 && op[2] == 23) {
+                coherent_members.insert(op[0]);
+            }
+        }
+        for (const auto& op : Instructions(code, 32)) {
+            if (op.size() >= 3 && op[1] == 12) {
+                pointers[op[0]] = op[2];
+            }
+        }
+        for (const auto& op : Instructions(code, 59)) {
+            if (op.size() >= 3 && op[2] == 12) {
+                REQUIRE(pointers.contains(op[0]));
+                storage_structs.insert(pointers.at(op[0]));
+            }
+        }
+        REQUIRE_FALSE(storage_structs.empty());
+        for (const u32 type : storage_structs) {
+            CHECK(coherent_members.contains(type) == expect_coherent);
+        }
+    }
+}
+
+TEST_CASE("Global store coherency survives storage buffer tracking", "[video_core][coherence]") {
+    for (const bool tracked : {false, true}) {
+        for (const bool coherent : {false, true}) {
+            for (u32 size = 0; size < 7; ++size) {
+                TestEnvironment env;
+                Program fixture;
+                IR::IREmitter ir{fixture.block};
+                const auto low = tracked ? ir.GetCbuf(ir.Imm32(0), ir.Imm32(0x310))
+                                         : ir.LocalInvocationIdX();
+                const auto address = ir.PackUint2x32(ir.CompositeConstruct(low, ir.Imm32(0)));
+                const auto v32 = ir.Imm32(0);
+                const auto v64 = ir.CompositeConstruct(v32, v32);
+                const auto v128 = ir.CompositeConstruct(v32, v32, v32, v32);
+                switch (size) {
+                case 0: ir.WriteGlobalU8(address, v32, coherent); break;
+                case 1: ir.WriteGlobalS8(address, v32, coherent); break;
+                case 2: ir.WriteGlobalU16(address, v32, coherent); break;
+                case 3: ir.WriteGlobalS16(address, v32, coherent); break;
+                case 4: ir.WriteGlobal32(address, v32, coherent); break;
+                case 5: ir.WriteGlobal64(address, v64, coherent); break;
+                case 6: ir.WriteGlobal128(address, v128, coherent); break;
+                }
+                HostTranslateInfo host{};
+                host.min_ssbo_alignment = 16;
+                Optimization::GlobalMemoryToStorageBufferPass(env, fixture.program, host);
+                const auto expected = static_cast<IR::Opcode>(
+                    static_cast<u32>(tracked ? IR::Opcode::WriteStorageU8
+                                             : IR::Opcode::WriteGlobalU8) +
+                    size);
+                const auto& instructions = fixture.block.Instructions();
+                const auto store =
+                    std::ranges::find_if(instructions, [expected](const IR::Inst& inst) {
+                        return inst.GetOpcode() == expected;
+                    });
+                REQUIRE(store != instructions.end());
+                CHECK(store->Flags<bool>() == coherent);
+                Optimization::CollectShaderInfoPass(env, fixture.program);
+                CHECK(fixture.program.info.requires_coherent_global_memory == coherent);
             }
         }
     }

@@ -1477,3 +1477,139 @@ TEST_CASE("Ampere LEA constant-buffer carry-out uses R250 even when Rd is RZ",
     // r6 = 0x08000000, cbuf = 0x80000000 -> (0 + carry=1) -> LEA.HI.X = 1
     CHECK(evaluate(0x08000000U, 0x80000000U) == 1U);
 }
+
+TEST_CASE("Ampere LDG.E.STRONG.GPU with a register address loads coherently",
+          "[video_core][ampere]") {
+    // Synthetic LDG.E.32 [R2.64+0x18] into R6: order in bits 77-80 (4 weak, 5 CTA, 7 GPU),
+    // optional reverse-encoded load predicate in bits 64-67.
+    const auto ldg = [](u32 guard, u32 order, u32 load_pred = 0) {
+        return Instruction{{0x381U | (guard << 12) | (6U << 16) | (2U << 24), 0x18U << 8,
+                            0x001e0100U | (4U << 9) | (order << 13) | load_pred, 0}};
+    };
+
+    const auto strong = LowerToMaxwell(std::array{ldg(2, 7), EXIT});
+    INFO(strong.error);
+    REQUIRE(static_cast<bool>(strong));
+    REQUIRE(strong.instructions.size() == 2);
+    const u64 word = strong.instructions.front();
+    CHECK(Shader::Maxwell::Decode(word) == Shader::Maxwell::Opcode::LDG);
+    CHECK((word & 0xff) == 6);
+    CHECK(((word >> 8) & 0xff) == 2);
+    CHECK(((word >> 16) & 0xf) == 2);
+    CHECK(((word >> 20) & 0xffffff) == 0x18);
+    CHECK(((word >> 45) & 1) == 1);
+    CHECK(((word >> 46) & 3) == 1); // LoadCache::CG
+    CHECK(((word >> 48) & 7) == 4); // B32
+
+    for (const u32 order : {4U, 5U}) {
+        const auto plain = LowerToMaxwell(std::array{ldg(7, order), EXIT});
+        INFO(plain.error);
+        REQUIRE(static_cast<bool>(plain));
+        CHECK(((plain.instructions.front() >> 46) & 3) == 0); // LoadCache::CA
+    }
+
+    // Predicated load path (load predicate 1 -> P6) preserves LoadCache::CG for order 7 only.
+    const auto pred_strong = LowerToMaxwell(std::array{ldg(7, 7, 1), EXIT});
+    INFO(pred_strong.error);
+    REQUIRE(static_cast<bool>(pred_strong));
+    const u64 pred_word = FindMaxwell(pred_strong, 0xeed, 52);
+    REQUIRE(pred_word != 0);
+    CHECK(Shader::Maxwell::Decode(pred_word) == Shader::Maxwell::Opcode::LDG);
+    CHECK((pred_word & 0xff) == 248);
+    CHECK(((pred_word >> 16) & 0xf) == 6);
+    CHECK(((pred_word >> 46) & 3) == 1);
+
+    const auto pred_plain = LowerToMaxwell(std::array{ldg(7, 4, 1), EXIT});
+    INFO(pred_plain.error);
+    REQUIRE(static_cast<bool>(pred_plain));
+    const u64 pred_plain_word = FindMaxwell(pred_plain, 0xeed, 52);
+    REQUIRE(pred_plain_word != 0);
+    CHECK(((pred_plain_word >> 46) & 3) == 0);
+
+    // Order 6 is invalid and must stay rejected on both paths.
+    CHECK_FALSE(static_cast<bool>(LowerToMaxwell(std::array{ldg(7, 6), EXIT})));
+    CHECK_FALSE(static_cast<bool>(LowerToMaxwell(std::array{ldg(7, 6, 1), EXIT})));
+}
+
+TEST_CASE("Ampere STG.E.STRONG.GPU with a register address encodes StoreCache::CG",
+          "[video_core][ampere]") {
+    // Synthetic STG.E.32 [R6.64+0x10], R12: order in bits 77-80 (5 CTA, 7 GPU).
+    const auto stg = [](u32 order) {
+        return Instruction{{0x386U | (7U << 12) | (6U << 24), 12U | (0x10U << 8),
+                            0x00100100U | (4U << 9) | (order << 13), 0}};
+    };
+
+    const auto strong = LowerToMaxwell(std::array{stg(7), EXIT});
+    INFO(strong.error);
+    REQUIRE(static_cast<bool>(strong));
+    REQUIRE(strong.instructions.size() == 2);
+    const u64 word = strong.instructions.front();
+    CHECK(Shader::Maxwell::Decode(word) == Shader::Maxwell::Opcode::STG);
+    CHECK((word & 0xff) == 12);
+    CHECK(((word >> 8) & 0xff) == 6);
+    CHECK(((word >> 20) & 0xffffff) == 0x10);
+    CHECK(((word >> 45) & 1) == 1);
+    CHECK(((word >> 46) & 3) == 1); // StoreCache::CG
+    CHECK(((word >> 48) & 7) == 4); // B32
+
+    const auto cta = LowerToMaxwell(std::array{stg(5), EXIT});
+    INFO(cta.error);
+    REQUIRE(static_cast<bool>(cta));
+    CHECK(Shader::Maxwell::Decode(cta.instructions.front()) == Shader::Maxwell::Opcode::STG);
+    CHECK(((cta.instructions.front() >> 46) & 3) == 0); // StoreCache::WB
+
+    // Unsupported orders stay rejected.
+    CHECK_FALSE(static_cast<bool>(LowerToMaxwell(std::array{stg(6), EXIT})));
+    CHECK_FALSE(static_cast<bool>(LowerToMaxwell(std::array{stg(4), EXIT})));
+}
+
+TEST_CASE("Ampere ATOMS scales its shared address by its stride", "[video_core][ampere]") {
+    // Synthetic ATOMS.ADD.U32 RZ, [Ra.Xn+offset], R1: stride in bits 78-79 (0: x1, 1: x4, 2: x8,
+    // 3: x16).
+    const auto atoms = [](u32 guard, u32 address, u32 offset, u32 stride, u32 extra_w2 = 0) {
+        return Instruction{{0x38cU | (guard << 12) | (255U << 16) | (address << 24),
+                            1U | (offset << 8), (stride << 14) | extra_w2, 0}};
+    };
+
+    for (const u32 stride : {1U, 2U, 3U}) {
+        const auto lowered = LowerToMaxwell(std::array{atoms(1, 9, 8, stride), EXIT});
+        INFO(lowered.error);
+        REQUIRE(static_cast<bool>(lowered));
+        REQUIRE(lowered.instructions.size() == 3);
+        const u64 shl = lowered.instructions[0];
+        const u64 op = lowered.instructions[1];
+        CHECK(Shader::Maxwell::Decode(shl) == Shader::Maxwell::Opcode::SHL_imm);
+        CHECK((shl & 0xff) == 252);
+        CHECK(((shl >> 8) & 0xff) == 9);
+        CHECK(((shl >> 16) & 0xf) == 1);
+        CHECK(((shl >> 20) & 0x7ffff) == stride + 1);
+        CHECK(Shader::Maxwell::Decode(op) == Shader::Maxwell::Opcode::ATOMS);
+        CHECK((op & 0xff) == 255);
+        CHECK(((op >> 8) & 0xff) == 252);
+        CHECK(((op >> 16) & 0xf) == 1);
+        CHECK(((op >> 20) & 0xff) == 1);
+        CHECK(((op >> 28) & 3) == 0);
+        CHECK(((op >> 30) & 0x3fffff) == 2);
+        CHECK(((op >> 52) & 0xf) == 0);
+    }
+
+    // Stride 0 and RZ address emit ATOMS directly without a preceding SHL.
+    const auto unscaled = LowerToMaxwell(std::array{atoms(7, 9, 8, 0), EXIT});
+    INFO(unscaled.error);
+    REQUIRE(static_cast<bool>(unscaled));
+    REQUIRE(unscaled.instructions.size() == 2);
+    CHECK(Shader::Maxwell::Decode(unscaled.instructions[0]) == Shader::Maxwell::Opcode::ATOMS);
+    CHECK(((unscaled.instructions[0] >> 8) & 0xff) == 9);
+
+    const auto rz_addr = LowerToMaxwell(std::array{atoms(7, 255, 8, 1), EXIT});
+    INFO(rz_addr.error);
+    REQUIRE(static_cast<bool>(rz_addr));
+    REQUIRE(rz_addr.instructions.size() == 2);
+    CHECK(Shader::Maxwell::Decode(rz_addr.instructions[0]) == Shader::Maxwell::Opcode::ATOMS);
+    CHECK(((rz_addr.instructions[0] >> 8) & 0xff) == 255);
+
+    // 64-bit size (bit 74), unaligned offset, and out-of-range operation stay rejected.
+    CHECK_FALSE(static_cast<bool>(LowerToMaxwell(std::array{atoms(7, 9, 0, 1, 0x400U), EXIT})));
+    CHECK_FALSE(static_cast<bool>(LowerToMaxwell(std::array{atoms(7, 9, 2, 1), EXIT})));
+    CHECK_FALSE(static_cast<bool>(LowerToMaxwell(std::array{atoms(7, 9, 0, 1, 9U << 23), EXIT})));
+}

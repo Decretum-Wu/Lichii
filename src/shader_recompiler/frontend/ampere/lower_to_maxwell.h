@@ -1719,11 +1719,17 @@ inline LoweredProgram LowerToMaxwellWith(std::span<const Instruction> code, u32 
         }
         case 0x38c: { // ATOMS (ADD/MIN/MAX/INC/DEC/AND/OR/XOR/EXCH, U32 or S32), aligned byte offset.
             // The operation (bits 87-90) is numbered as in Maxwell ATOMS (52-55); bit 73 is S32.
-            const u32 offset = insn.Bits(40, 24), operation = insn.Bits(87, 4);
-            if ((insn.words[2] & ~0x07800200U) || operation > 8 || (offset & 3))
+            const u32 stride = insn.Bits(78, 2), offset = insn.Bits(40, 24), operation = insn.Bits(87, 4);
+            if ((insn.words[2] & ~0x0780c200U) || operation > 8 || (offset & 3))
                 return fail(index, "native shared atomic mode");
+            u32 address = insn.Bits(24, 8);
+            if (stride && address != 255) {
+                emit(0x3848000000000000ULL | predicate | 252 | (u64{address} << 8) |
+                    (u64{stride + 1} << 20));
+                address = 252;
+            }
             emit(0xec00000000000000ULL | predicate | dest |
-                (u64{insn.Bits(24, 8)} << 8) | (u64{insn.Bits(32, 8)} << 20) |
+                (u64{address} << 8) | (u64{insn.Bits(32, 8)} << 20) |
                 (u64{insn.Bits(73, 1)} << 28) | (u64{offset >> 2} << 30) | (u64{operation} << 52));
             break;
         }
@@ -2376,15 +2382,16 @@ inline LoweredProgram LowerToMaxwellWith(std::span<const Instruction> code, u32 
             const bool scoped_descriptor = opcode == 0x981 &&
                 insn.words[2] == 0x0c1ebd00;
             // Memory order 7 in bits 77-80 (Mesa NAK, SM80+) is .STRONG.GPU: a coherent load, as LDG.CG.
-            const bool strong_gpu = opcode == 0x981 && insn.Bits(77, 4) == 7;
+            const bool strong_gpu = insn.Bits(77, 4) == 7;
             u32 address = insn.Bits(24, 8);
             if (size > 6 || (opcode == 0x381 && insn.Bits(32, 8)) ||
                 (size == 5 && (dest & 1)) || (size == 6 && (dest & 3)))
                 return fail(index, "native global load mode");
             if (opcode == 0x381) {
-                // Bit 77 (strong/scoped ordering) needs nothing extra from a Maxwell LDG.
+                // Bit 77 (CTA ordering) needs nothing extra; .STRONG.GPU sets LDG.CG below.
                 // Bits 64-67 are the load predicate, handled below.
-                if ((insn.words[2] & ~0x2e0fU) != 0x001e8100 || (address & 1) || address >= 246)
+                if ((insn.words[2] & ~(0x2e0fU | (strong_gpu ? 0x4000U : 0U))) != 0x001e8100 ||
+                    (address & 1) || address >= 246)
                     return fail(index, "native global load mode");
             } else {
                 // The uniform base sits where a register source would (bits 32-37).
@@ -2428,7 +2435,7 @@ inline LoweredProgram LowerToMaxwellWith(std::span<const Instruction> code, u32 
                 for (u32 i = 0; i < components; ++i) mov_imm(248 + i, 0);
                 emit(0xeed0000000000000ULL | (u64{load_predicate} << 16) | 248 |
                      (u64{address} << 8) | (u64{insn.Bits(40, 24)} << 20) |
-                     (u64{1} << 45) | (u64{size} << 48));
+                     (u64{1} << 45) | (u64{strong_gpu} << 46) | (u64{size} << 48));
                 for (u32 i = 0; i < components; ++i) {
                     if (dest != 255)
                         emit(0x5c98000000000000ULL | predicate | (dest + i) |
@@ -2495,6 +2502,8 @@ inline LoweredProgram LowerToMaxwellWith(std::span<const Instruction> code, u32 
             }
             u32 address = insn.Bits(24, 8);
             bool extended = insn.Bits(72, 1) != 0;
+            // Memory order 7 in bits 77-80 (Mesa NAK, SM80+) is .STRONG.GPU, encoded as STG.CG.
+            const bool strong_gpu = opcode == 0x386 && insn.Bits(77, 4) == 7;
             if (opcode == 0x986) {
                 const u32 uniform_address = uniform_register(insn.Bits(64, 6));
                 // desc[URn][Ra.64]: the uniform pair is a memory (cache policy) descriptor and
@@ -2517,12 +2526,12 @@ inline LoweredProgram LowerToMaxwellWith(std::span<const Instruction> code, u32 
                         (u64{insn.Bits(90, 1) ? address + 1 : 255} << 20) | (u64{1} << 43));
                     address = address_temp;
                 }
-            } else if ((insn.words[2] & ~0xe00U) != 0x0010a100) {
+            } else if ((insn.words[2] & ~(0xe00U | (strong_gpu ? 0x4000U : 0U))) != 0x0010a100) {
                 return fail(index, "native global store register addressing mode");
             }
             emit(0xeed8000000000000ULL | predicate | data |
                 (u64{address} << 8) | (u64{insn.Bits(40, 24)} << 20) |
-                (u64{extended} << 45) | (u64{size} << 48));
+                (u64{extended} << 45) | (u64{strong_gpu} << 46) | (u64{size} << 48));
             break;
         }
         case 0x95b: // Fragment discard; execution predicate is preserved.
