@@ -27,11 +27,22 @@ constexpr u64 MONITOR_MAX_ENTRY_BYTES = u64{32} << 20;
 
 }
 
+bool DrawContext::NeedsRawSnapshot(const DrawPlan& plan, const Pool& pool) const {
+    return plan.raw_global_writes &&
+           !(plan.raw_stores_written_through && pool.vram_mirror->written_through) &&
+           FindShadow(pool, 0, pool.size) == shadows.size();
+}
+
 DrawContext::ShadowDecision DrawContext::ClassifyShadows(DrawPlan& plan) {
     plan.classified_revision = shadow_revision;
     ShadowDecision decision;
     decision.any =
         plan.shadow_candidates || (plan.raw_global && impl.try_storage_vram);
+    if (pass_open && plan.raw_global && impl.pool_mirror_mode != 0) {
+        decision.need_outside_pass = std::ranges::any_of(impl.vram_storage_mirrored, [&](Pool* pool) {
+            return !impl.MirrorCurrent(*pool, 0, pool->size) || NeedsRawSnapshot(plan, *pool);
+        });
+    }
     if (shadows.empty()) {
         return decision;
     }
@@ -190,7 +201,7 @@ void DrawContext::ApplyMirrors(DrawPlan& plan, bool allow_create) {
         use.redirected = true;
         ++served_bindings;
     };
-    if (plan.raw_global) {
+    if (allow_create && plan.raw_global) {
         for (Pool* const pool : impl.vram_storage_mirrored) {
             PoolMirror* const mirror = pool->vram_mirror.get();
             mirror_runs.clear();
@@ -198,10 +209,7 @@ void DrawContext::ApplyMirrors(DrawPlan& plan, bool allow_create) {
             for (const auto& [begin, end] : mirror_runs) {
                 mirror_copies.push_back({pool, begin, end});
             }
-            if (!plan.raw_global_writes || FindShadow(*pool, 0, pool->size) != shadows.size()) {
-                continue;
-            }
-            if (plan.raw_stores_written_through && mirror->written_through) {
+            if (!NeedsRawSnapshot(plan, *pool)) {
                 continue;
             }
             if (shadows.size() >= MAX_LIVE_SHADOWS) {

@@ -1,10 +1,15 @@
 // SPDX-FileCopyrightText: Copyright 2026 Eglantine Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include <array>
+#include <bit>
+#include <cmath>
 #include <limits>
 
 #include <catch2/catch_test_macros.hpp>
 
+#include "tests/nvn/ampere_exec.h"
+#include "video_core/nvn/nvn_types.h"
 #include "video_core/renderer_vulkan/nvn/nvn_sampler_aniso.h"
 
 namespace {
@@ -126,4 +131,61 @@ TEST_CASE("Anisotropic views exclude single-level, non-2D and listed formats",
     CHECK_FALSE(ViewSupportsAnisotropy(VK_FORMAT_BC5_UNORM_BLOCK, VK_IMAGE_VIEW_TYPE_2D, 4));
     CHECK_FALSE(ViewSupportsAnisotropy(VK_FORMAT_D32_SFLOAT, VK_IMAGE_VIEW_TYPE_2D, 4));
     CHECK_FALSE(ViewSupportsAnisotropy(VK_FORMAT_R32_UINT, VK_IMAGE_VIEW_TYPE_2D_ARRAY, 4));
+}
+
+TEST_CASE("NVN combined samplers filter normalized views but not integer views",
+          "[nvn][sampler-view]") {
+    using namespace AmpereExec;
+    using VC::NVNformat;
+    auto rig = Rig::Create();
+    constexpr std::array sample_lod{Inst{{0x08107b60, 0x2380040a, 0x019e01ff, Sched}}};
+    constexpr std::array<Words, 1> inputs{{{std::bit_cast<u32>(3.75f / 8.0f),
+                                          std::bit_cast<u32>(0.5f), std::bit_cast<u32>(0.25f)}}};
+    Rig::SampledTexture sampled{};
+    sampled.uniform_slot = 11;
+    sampled.uniform_offset = 0x4000;
+    SECTION("the same trilinear sampler is used for all three views") {
+        sampled.sampler.serial = 201;
+        sampled.sampler.min_filter = static_cast<u8>(VC::NVNminFilter::LINEAR_MIPMAP_LINEAR);
+        sampled.sampler.mag_filter = static_cast<u8>(VC::NVNmagFilter::LINEAR);
+        sampled.sampler.lod_max = 1.0f;
+        sampled.sampler.max_anisotropy = 1.0f;
+    }
+    SECTION("the sampler pool entry is missing") {
+        sampled.sampler.serial = 0;
+    }
+    sampled.texture.target = static_cast<s32>(VC::NVNtextureTarget::TARGET_2D);
+    sampled.texture.width = sampled.texture.height = 8;
+    sampled.texture.depth = 1;
+    sampled.texture.levels = 2;
+    sampled.texture.pool_serial = 1;
+    sampled.texture.serial = 300;
+    for (const auto format : {NVNformat::R8, NVNformat::R8UI, NVNformat::R8}) {
+        const bool integer = format == NVNformat::R8UI;
+        sampled.texture.format = static_cast<s32>(format);
+        ++sampled.texture.serial;
+        sampled.texture.pool_offset += 0x20000;
+        sampled.setup.clear();
+        const auto fill = [&](u32 level, s32 x, u32 value) {
+            VC::ClearTexturePayload clear{};
+            clear.texture = {.serial = sampled.texture.serial, .level = level};
+            clear.region = {x, 0, 0, 4, 8 >> level, 1};
+            clear.layer_count = 1;
+            clear.is_integer = integer;
+            clear.color[0] = integer ? value : std::bit_cast<u32>(value / 255.0f);
+            PushRecord(sampled.setup, VC::Op::ClearTexture, clear, {}, 0xF);
+        };
+        fill(0, 0, 16);
+        fill(0, 4, 240);
+        fill(1, 0, 200);
+        const auto result = rig->Run(sample_lod, inputs, &sampled);
+        REQUIRE(result.error.empty());
+        const u32 red = result.outputs[0][0];
+        if (integer) {
+            CHECK(red == 16);
+        } else {
+            constexpr float expected = std::lerp(std::lerp(16.0f, 240.0f, 0.25f), 200.0f, 0.25f);
+            CHECK(std::abs(std::bit_cast<float>(red) * 255.0f - expected) <= 1.0f);
+        }
+    }
 }

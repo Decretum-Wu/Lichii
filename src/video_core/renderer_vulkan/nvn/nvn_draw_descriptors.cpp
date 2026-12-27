@@ -266,17 +266,19 @@ u64 DrawContext::SamplerSerialOfId(u32 id) const {
     return submission->sampler_pool_snapshot[id];
 }
 
-VkSampler DrawContext::SamplerOf(u32 id, u64 serial, bool boosted) {
+VkSampler DrawContext::SamplerOf(u32 id, u64 serial, bool boosted, VkFormat format) {
     SamplerSlot& slot = sampler_slots[id % sampler_slots.size()];
-    if (slot.id != id || slot.serial != serial || slot.epoch != resources.samplers_epoch) {
-        slot = {id, serial, resources.samplers_epoch, VK_NULL_HANDLE, VK_NULL_HANDLE};
+    if (slot.id != id || slot.format != format || slot.serial != serial ||
+        slot.epoch != resources.samplers_epoch) {
+        slot = {id, format, serial, resources.samplers_epoch};
     }
     VkSampler& cached = boosted ? slot.boosted : slot.plain;
     if (cached != VK_NULL_HANDLE) {
         return cached;
     }
-    const VkSampler sampler = resources.GetSampler(serial, boosted);
-    if (sampler != *resources.fallback_sampler) {
+    const VkSampler sampler = resources.GetSampler(serial, boosted, format);
+    if (serial == 0 || (sampler != *resources.fallback_sampler &&
+                        sampler != *resources.nearest_fallback_sampler)) {
         cached = sampler;
     }
     return sampler;
@@ -1100,7 +1102,6 @@ bool DrawContext::BuildDescriptors(PipelineBase& pipe, DrawPlan& plan, bool grap
         }
     }
     VkImageView dummy_2d = VK_NULL_HANDLE;
-    const VkSampler fallback_sampler = *resources.fallback_sampler;
 
     const auto note = [&](DescReason reason) { NoteFallback(graphics, reason); };
     struct SinkSite {
@@ -1640,10 +1641,10 @@ bool DrawContext::BuildDescriptors(PipelineBase& pipe, DrawPlan& plan, bool grap
                                             is_image && binding.is_written);
                 }
                 const std::shared_ptr<Texture>& texture = twin ? twin : game_texture;
-                VkDescriptorImageInfo info{fallback_sampler, VK_NULL_HANDLE,
-                                           VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+                VkDescriptorImageInfo info{};
                 bool bound = false;
                 bool view_anisotropy = false;
+                VkFormat view_format = VK_FORMAT_UNDEFINED;
                 const bool pair_type_mismatch =
                     word_pair && !is_image && texture &&
                     binding.is_integer !=
@@ -1654,6 +1655,7 @@ bool DrawContext::BuildDescriptors(PipelineBase& pipe, DrawPlan& plan, bool grap
                     const DescriptorView& desc = ViewOf(*texture, s, binding.type, is_image);
                     const ViewKey& key = desc.key;
                     view_anisotropy = desc.anisotropy;
+                    view_format = key.format;
                     if (desc.compatible) {
                         const bool depth = s.host.depth || s.host.stencil;
                         VkImageLayout wanted =
@@ -1667,18 +1669,21 @@ bool DrawContext::BuildDescriptors(PipelineBase& pipe, DrawPlan& plan, bool grap
                         }
                         Texture* view_texture = texture.get();
                         bool scratch = false;
+                        const bool copy_slices = s.type == VK_IMAGE_TYPE_3D &&
+                                                 key.type != VK_IMAGE_VIEW_TYPE_3D;
                         u32 use_index{};
                         bound = true;
-                        if (&s == depth_attachment && !is_image && key.format == s.host.format &&
+                        if (!copy_slices && &s == depth_attachment && !is_image &&
+                            key.format == s.host.format &&
                             key.aspect == VK_IMAGE_ASPECT_DEPTH_BIT &&
                             wanted == VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL &&
                             (plan.read_only_depth || can_read_depth())) {
                             plan.read_only_depth = true;
                             use_index = plan.UseImage(texture->storage, wanted, true, false, false,
                                                       false, key.format);
-                        } else if (graphics && IsBoundTarget(&s)) {
+                        } else if (copy_slices || (graphics && IsBoundTarget(&s))) {
                             bound = false;
-                            {
+                            if (!copy_slices) {
                                 const bool real = TargetOverlapsView(s, key);
                                 ++(real ? counters.feedback_overlapping : counters.feedback_disjoint);
                                 if (Debug::Get().feedback_log && feedback_logged++ < 40) {
@@ -1712,16 +1717,25 @@ bool DrawContext::BuildDescriptors(PipelineBase& pipe, DrawPlan& plan, bool grap
                                                                  : "multisampled texture"));
                             } else {
                                 DrawPlan::FeedbackCopy* entry = nullptr;
+                                const auto scratch_type = copy_slices ? VK_IMAGE_TYPE_2D : s.type;
                                 for (DrawPlan::FeedbackCopy& existing : plan.feedback) {
-                                    if (existing.source == texture->storage &&
-                                        existing.retype_layers == 0 && !existing.retype_row) {
-                                        entry = &existing;
-                                        break;
+                                    if (existing.source != texture->storage ||
+                                        existing.scratch->type != scratch_type ||
+                                        existing.retype_layers != 0 || existing.retype_row) {
+                                        continue;
                                     }
+                                    if (copy_slices && (existing.level != key.base_level ||
+                                                        existing.layer != key.base_layer ||
+                                                        existing.layers != key.layers)) {
+                                        continue;
+                                    }
+                                    entry = &existing;
+                                    break;
                                 }
                                 if (!entry) {
                                     DrawResources::Scratch* made = resources.GetScratch(
-                                        s, static_cast<u32>(plan.feedback.size()));
+                                        s, static_cast<u32>(plan.feedback.size()),
+                                        copy_slices ? &key : nullptr);
                                     if (made) {
                                         plan.feedback.push_back({texture->storage, made->storage,
                                                                  made->texture, key.base_level,
@@ -1729,7 +1743,7 @@ bool DrawContext::BuildDescriptors(PipelineBase& pipe, DrawPlan& plan, bool grap
                                                                  key.layers});
                                         entry = &plan.feedback.back();
                                     }
-                                } else {
+                                } else if (!copy_slices) {
                                     const u32 level_end = (std::max)(entry->level + entry->levels,
                                                                      key.base_level + key.levels);
                                     const u32 layer_end = (std::max)(entry->layer + entry->layers,
@@ -1779,6 +1793,11 @@ bool DrawContext::BuildDescriptors(PipelineBase& pipe, DrawPlan& plan, bool grap
                             plan.BindImage(static_cast<u32>(scratch_images.size()), use_index,
                                            view_texture, key, DummyViewType(binding.type), is_image,
                                            scratch);
+                            if (copy_slices) {
+                                ViewKey& copied = plan.bindings.back().key;
+                                copied.base_level = 0;
+                                copied.base_layer = 0;
+                            }
                         }
                     } else {
                         const bool row = binding.type == VtxShader::TextureType::Color1D &&
@@ -1938,10 +1957,8 @@ bool DrawContext::BuildDescriptors(PipelineBase& pipe, DrawPlan& plan, bool grap
                                                  : texture_word)) >> 20;
                     const u64 serial = SamplerSerialOfId(sampler_id);
                     noted_sampler = serial;
-                    info.sampler = serial != 0 ? SamplerOf(sampler_id, serial, view_anisotropy)
-                                               : fallback_sampler;
-                } else {
-                    info.sampler = VK_NULL_HANDLE;
+                    info.sampler = SamplerOf(sampler_id, serial, view_anisotropy,
+                                             bound ? view_format : VK_FORMAT_UNDEFINED);
                 }
                 if (diag_bindings && !plan.bindings.empty() &&
                     plan.bindings.back().index == scratch_images.size()) {
@@ -2495,7 +2512,7 @@ void DrawContext::RecordFeedbackCopies(DrawPlan& plan) {
                 .baseArrayLayer = is_3d ? 0u : copy.layer,
                 .layerCount = is_3d ? 1u : copy.layers,
             };
-            const VkImageCopy region{
+            VkImageCopy region{
                 .srcSubresource = subresource,
                 .srcOffset = {0, 0, 0},
                 .dstSubresource = subresource,
@@ -2504,6 +2521,11 @@ void DrawContext::RecordFeedbackCopies(DrawPlan& plan) {
                            (std::max)(source.extent.height >> level, 1u),
                            is_3d ? (std::max)(source.extent.depth >> level, 1u) : 1u},
             };
+            if (is_3d && scratch.type == VK_IMAGE_TYPE_2D) {
+                region.srcOffset.z = static_cast<s32>(copy.layer);
+                region.dstSubresource = {.aspectMask = scratch.aspect, .layerCount = copy.layers};
+                region.extent.depth = copy.layers;
+            }
             host->HostCmd().CopyImage(*source.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
                                       *scratch.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, region);
         }
@@ -2740,9 +2762,11 @@ bool DrawContext::PrepareOutsidePass(DrawPlan& plan) {
         need = true;
     }
     ShadowDecision shadow;
-    if ((!pass_open || need) && (plan.shadow_candidates || !shadows.empty())) {
+    const bool check_shadows = plan.shadow_candidates || !shadows.empty() ||
+                               (plan.raw_global && !impl.vram_storage_mirrored.empty());
+    if ((!pass_open || need) && check_shadows) {
         shadow.any = true;
-    } else if (plan.shadow_candidates || !shadows.empty()) {
+    } else if (check_shadows) {
         shadow = ClassifyShadows(plan);
         if (shadow.flush_needed || shadow.need_outside_pass) {
             if (!need) {

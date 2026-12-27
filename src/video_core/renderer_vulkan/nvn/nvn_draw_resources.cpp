@@ -96,6 +96,14 @@ VkSamplerCreateInfo SamplerInfoOf(const VC::SamplerDesc& d, s32 steps, f32 max_l
     };
 }
 
+void ForceNearest(VkSamplerCreateInfo& info) {
+    info.magFilter = VK_FILTER_NEAREST;
+    info.minFilter = VK_FILTER_NEAREST;
+    info.mipmapMode = VK_SAMPLER_MIPMAP_MODE_NEAREST;
+    info.anisotropyEnable = VK_FALSE;
+    info.maxAnisotropy = 1.0f;
+}
+
 VkFormat DummyFormat() {
     return VK_FORMAT_R8G8B8A8_UNORM;
 }
@@ -117,7 +125,7 @@ DrawResources::DrawResources(Context::Impl& impl_)
         impl.CreateHostBuffer(SINK_SLICE_SIZE * SINK_SLICES, ARENA_USAGE, MemoryUsage::Upload);
     std::memset(sink_buffer.Mapped().data(), 0, SINK_SLICE_SIZE * SINK_SLICES);
     sink_buffer.Flush();
-    fallback_sampler = impl.device.GetLogical().CreateSampler({
+    VkSamplerCreateInfo fallback_info{
         .sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO,
         .pNext = nullptr,
         .flags = 0,
@@ -136,7 +144,10 @@ DrawResources::DrawResources(Context::Impl& impl_)
         .maxLod = VK_LOD_CLAMP_NONE,
         .borderColor = VK_BORDER_COLOR_FLOAT_TRANSPARENT_BLACK,
         .unnormalizedCoordinates = VK_FALSE,
-    });
+    };
+    fallback_sampler = impl.device.GetLogical().CreateSampler(fallback_info);
+    ForceNearest(fallback_info);
+    nearest_fallback_sampler = impl.device.GetLogical().CreateSampler(fallback_info);
     max_sampler_anisotropy =
         (std::max)(1.0f, impl.device.GetPhysical().GetProperties().limits.maxSamplerAnisotropy);
     anisotropy_steps = CurrentAnisotropyBoostSteps();
@@ -408,16 +419,31 @@ VkBorderColor BuiltinBorderColor(const VC::SamplerDesc& d) {
 
 }
 
-VkSampler DrawResources::GetSampler(u64 serial, bool boosted) {
+VkSampler DrawResources::GetSampler(u64 serial, bool boosted, VkFormat format) {
+    const auto supports = [&](VkFormatFeatureFlags feature) {
+        return format == VK_FORMAT_UNDEFINED ||
+               impl.device.IsFormatSupported(format, feature, FormatType::Optimal);
+    };
+    const bool linear = supports(VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT);
+    const VkSampler fallback = linear ? *fallback_sampler : *nearest_fallback_sampler;
+    if (serial == 0) {
+        return fallback;
+    }
     const auto desc_it = impl.samplers.find(serial);
     if (desc_it == impl.samplers.end()) {
-        return *fallback_sampler;
+        return fallback;
     }
     const VC::SamplerDesc& d = desc_it->second;
-    const s32 steps = SamplerStepsKey(d, boosted ? anisotropy_steps : 0, max_sampler_anisotropy);
+    const bool minmax = (d.reduction == 1 || d.reduction == 2) && d.compare_mode != 1 &&
+                        impl.device.IsExtSamplerFilterMinmaxSupported();
+    const bool filterable = minmax ? supports(VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_MINMAX_BIT)
+                                   : linear;
+    const bool nearest = d.compare_mode != 1 && !filterable;
+    const s32 steps = SamplerStepsKey(d, boosted && !nearest ? anisotropy_steps : 0,
+                                      max_sampler_anisotropy);
     if (const auto it = samplers.find(serial); it != samplers.end()) {
         for (const SamplerVariant& variant : it->second) {
-            if (variant.steps == steps) {
+            if (variant.steps == steps && variant.nearest == nearest) {
                 return *variant.sampler;
             }
         }
@@ -427,6 +453,9 @@ VkSampler DrawResources::GetSampler(u64 serial, bool boosted) {
                                                             info.mipmapMode, info.maxAnisotropy);
     forced |= VideoCore::SamplerOverrides::ApplyLod(info.minLod, info.maxLod);
     info.anisotropyEnable = static_cast<VkBool32>(info.maxAnisotropy > 1.0f);
+    if (nearest) {
+        ForceNearest(info);
+    }
     if (VideoCore::SamplerOverrides::ShouldLog()) {
         LOG_INFO(
             Render_Vulkan,
@@ -442,8 +471,7 @@ VkSampler DrawResources::GetSampler(u64 serial, bool boosted) {
                          : d.reduction == 2 ? VK_SAMPLER_REDUCTION_MODE_MAX
                                             : VK_SAMPLER_REDUCTION_MODE_WEIGHTED_AVERAGE,
     };
-    if (d.reduction != 0 && info.compareEnable == VK_FALSE &&
-        impl.device.IsExtSamplerFilterMinmaxSupported()) {
+    if (minmax) {
         info.pNext = &reduction;
     }
     VkSamplerCustomBorderColorCreateInfoEXT custom_border{
@@ -465,12 +493,12 @@ VkSampler DrawResources::GetSampler(u64 serial, bool boosted) {
     }
     try {
         auto& variants = samplers[serial];
-        variants.push_back({steps, impl.device.GetLogical().CreateSampler(info)});
+        variants.push_back({steps, nearest, impl.device.GetLogical().CreateSampler(info)});
         return *variants.back().sampler;
     } catch (const vk::Exception& exception) {
         LOG_ERROR(Render_Vulkan, "[nvn] sampler {:#x} creation failed: {}", serial,
                   exception.what());
-        return *fallback_sampler;
+        return fallback;
     }
 }
 
@@ -642,14 +670,22 @@ DrawResources::Scratch* DrawResources::FindScratch(const Storage& storage) {
     return nullptr;
 }
 
-DrawResources::Scratch* DrawResources::GetScratch(const Storage& source, u32 slot) {
+DrawResources::Scratch* DrawResources::GetScratch(const Storage& source, u32 slot,
+                                                 const ViewKey* slices) {
+    const VkImageType type = slices ? VK_IMAGE_TYPE_2D : source.type;
+    const VkExtent3D extent =
+        slices ? VkExtent3D{(std::max)(source.extent.width >> slices->base_level, 1u),
+                            (std::max)(source.extent.height >> slices->base_level, 1u), 1}
+               : source.extent;
+    const u32 levels = slices ? 1u : source.levels;
+    const u32 layers = slices ? slices->layers : source.layers;
     const VkImageCreateFlags cube_flag = source.create_flags & VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT;
     for (Scratch& scratch : scratch_images) {
         const Storage& s = *scratch.storage;
-        if (scratch.slot == slot && s.host.format == source.host.format && s.type == source.type &&
-            s.extent.width == source.extent.width && s.extent.height == source.extent.height &&
-            s.extent.depth == source.extent.depth && s.levels == source.levels &&
-            s.layers == source.layers && s.aspect == source.aspect &&
+        if (scratch.slot == slot && s.host.format == source.host.format && s.type == type &&
+            s.extent.width == extent.width && s.extent.height == extent.height &&
+            s.extent.depth == extent.depth && s.levels == levels && s.layers == layers &&
+            s.aspect == source.aspect &&
             (s.create_flags & cube_flag) == cube_flag) {
             scratch.storage->last_used_present = impl.stats.presents.load(std::memory_order_relaxed);
             return &scratch;
@@ -657,15 +693,15 @@ DrawResources::Scratch* DrawResources::GetScratch(const Storage& source, u32 slo
     }
     auto storage = std::make_shared<Storage>();
     storage->host = source.host;
-    storage->type = source.type;
-    storage->extent = source.extent;
-    storage->levels = source.levels;
-    storage->layers = source.layers;
+    storage->type = type;
+    storage->extent = extent;
+    storage->levels = levels;
+    storage->layers = layers;
     storage->aspect = source.aspect;
     storage->samples = VK_SAMPLE_COUNT_1_BIT;
     storage->create_flags =
         VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT |
-        (source.type == VK_IMAGE_TYPE_3D
+        (type == VK_IMAGE_TYPE_3D
              ? static_cast<VkImageCreateFlags>(VK_IMAGE_CREATE_2D_ARRAY_COMPATIBLE_BIT)
              : 0u);
     storage->create_flags |= cube_flag;

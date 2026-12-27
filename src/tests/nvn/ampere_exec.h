@@ -146,11 +146,12 @@ public:
     struct Result {
         std::string error;
         std::vector<std::array<u32, OutputWords>> outputs;
+        u64 feedback_copies{};
     };
     struct SampledTexture {
         VC::TextureDesc texture;
         VC::SamplerDesc sampler;
-        std::vector<VC::ClearTexturePayload> clears;
+        std::vector<u64> setup;
         u32 uniform_slot;
         u64 uniform_offset;
     };
@@ -205,9 +206,7 @@ public:
 
         std::vector<u64> list;
         if (sampled_texture) {
-            for (const VC::ClearTexturePayload& clear : sampled_texture->clears) {
-                PushRecord(list, VC::Op::ClearTexture, clear, {}, 0xF);
-            }
+            list = sampled_texture->setup;
         }
         PushRecord(list, VC::Op::BindProgram,
                    VC::BindProgramPayload{.program_serial = serial, .stages = 1u << 5});
@@ -256,12 +255,14 @@ public:
             return u64{0};
         };
         const u64 skipped_before = stat_count("dispatches_skipped");
+        const u64 copies_before = stat_count("feedback_copy");
         context->Submit(std::move(submission));
         if (!context->Wait(next_seq, 120s)) {
             result.error = "GPU wait timed out";
             return result;
         }
         const auto after = context->Stats();
+        result.feedback_copies = stat_count("feedback_copy") - copies_before;
         if (after.ops_failed != before.ops_failed ||
             after.ops_unsupported != before.ops_unsupported ||
             stat_count("dispatches_skipped") != skipped_before) {

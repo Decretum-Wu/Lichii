@@ -13,6 +13,7 @@
 #include <vector>
 
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 #include <fmt/format.h>
 
 #include "ampere_exec.h"
@@ -236,7 +237,7 @@ constexpr u32 TextureMarker(u32 x, u32 y) {
     return 16 + x + 8 * y;
 }
 
-AmpereExec::Rig::SampledTexture MakePositionTexture() {
+AmpereExec::Rig::SampledTexture MakeSampledTexture() {
     constexpr u32 size = 8;
     AmpereExec::Rig::SampledTexture result{};
     result.texture.target = 1;
@@ -256,8 +257,13 @@ AmpereExec::Rig::SampledTexture MakePositionTexture() {
     result.sampler.serial = 201;
     result.uniform_slot = 14 - 3;
     result.uniform_offset = 0x4000;
-    for (u32 y = 0; y < size; ++y) {
-        for (u32 x = 0; x < size; ++x) {
+    return result;
+}
+
+AmpereExec::Rig::SampledTexture MakePositionTexture() {
+    auto result = MakeSampledTexture();
+    for (u32 y = 0; y < result.texture.height; ++y) {
+        for (u32 x = 0; x < result.texture.width; ++x) {
             const float red = static_cast<float>(TextureMarker(x, y)) / 255.0f;
             VC::ClearTexturePayload clear{};
             clear.texture = {.serial = result.texture.serial, .level = 0, .layer = 0};
@@ -265,7 +271,7 @@ AmpereExec::Rig::SampledTexture MakePositionTexture() {
             clear.layer_count = 1;
             clear.color[0] = std::bit_cast<u32>(red);
             clear.color[3] = std::bit_cast<u32>(1.0f);
-            result.clears.push_back(clear);
+            PushRecord(result.setup, VC::Op::ClearTexture, clear, {}, 0xF);
         }
     }
     return result;
@@ -310,6 +316,7 @@ TEST_CASE("Ampere TLD4 per-tap offsets gather the four offset texels", "[nvn][am
     const auto texture = MakePositionTexture();
     const auto result = rig->Run(body, inputs, &texture);
     REQUIRE(result.error.empty());
+    CHECK(result.feedback_copies == 0);
 
     constexpr std::array<u32, 4> expected_markers{
         TextureMarker(0, 0), TextureMarker(2, 4), TextureMarker(3, 2), TextureMarker(4, 3),
@@ -319,6 +326,47 @@ TEST_CASE("Ampere TLD4 per-tap offsets gather the four offset texels", "[nvn][am
         const float actual = AsFloat(result.outputs[0][tap]);
         INFO("tap " << tap << " expected " << expected << " got " << actual);
         CHECK(std::abs(actual - expected) < 1e-6f);
+    }
+}
+
+TEST_CASE("Ampere TLD4 samples volume slices through a 2D copy", "[nvn][ampere_exec][tld4]") {
+    const bool array = GENERATE(false, true);
+    CAPTURE(array);
+    auto rig = Rig::Create();
+    const u32 dimension = array ? 5u : 1u;
+    const u32 coordinates = array ? 3u : 2u;
+    const Inst gather{{0x00007b63 | (FirstOutputRegister << 16) | (FirstInputRegister << 24),
+                       (dimension << 29) | 0x13800400 | (FirstInputRegister + coordinates),
+                       0x041e2fff, Sched}};
+    const Words inputs = array ? Words{1, AsBits(0.5f), AsBits(0.5f)}
+                               : Words{AsBits(0.5f), AsBits(0.5f)};
+    auto texture = MakeSampledTexture();
+    texture.texture.target = 2;
+    texture.texture.depth = 8;
+    texture.texture.levels = 2;
+    texture.texture.view = {.set_levels = 1, .set_layers = 1, .set_target = 1, .target = 1,
+                            .base_level = 1, .nlevels = 1, .min_layer = 1, .nlayers = 1};
+    if (array) {
+        texture.texture.view.target = 4;
+        texture.texture.view.nlayers = 2;
+    }
+    VC::ClearTexturePayload clear{};
+    clear.texture = {.serial = texture.texture.serial, .level = 1};
+    PushRecord(texture.setup, VC::Op::ClearTexture, clear, {}, 0xF);
+    const u16 slice = array ? 2 : 1;
+    const VC::RenderTargetRef target{
+        .texture = {.serial = texture.texture.serial, .level = 1, .layer = slice},
+        .view = {.set_layers = 1, .min_layer = slice, .nlayers = 1},
+    };
+    PushRecord(texture.setup, VC::Op::SetRenderTargets, VC::SetRenderTargetsPayload{1, 0},
+               {reinterpret_cast<const u8*>(&target), sizeof(target)});
+    PushRecord(texture.setup, VC::Op::ClearColor,
+               VC::ClearColorPayload{.mask = 0xF, .color = {AsBits(1.0f)}});
+    const auto result = rig->Run(std::array{gather}, std::array<Words, 1>{inputs}, &texture);
+    REQUIRE(result.error.empty());
+    CHECK(result.feedback_copies == 1);
+    for (u32 tap = 0; tap < 4; ++tap) {
+        CHECK(AsFloat(result.outputs[0][tap]) == 1.0f);
     }
 }
 

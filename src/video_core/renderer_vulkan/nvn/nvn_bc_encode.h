@@ -4,8 +4,10 @@
 
 #pragma once
 
+#include <algorithm>
 #include <array>
 #include <memory>
+#include <optional>
 #include <span>
 #include <vector>
 
@@ -145,6 +147,33 @@ struct BcChunk {
                                              u32 level_height) {
     return x % 4 == 0 && y % 4 == 0 && (width % 4 == 0 || x + width == level_width) &&
            (height % 4 == 0 || y + height == level_height);
+}
+
+struct StagedBcCopy {
+    VkBufferImageCopy src;
+    VkBufferImageCopy dst;
+    u64 bytes;
+};
+
+[[nodiscard]] constexpr std::optional<StagedBcCopy> PlanStagedBcCopy(
+    const VkImageCopy& copy, VkExtent2D src_level, VkExtent2D dst_level, u32 block_bytes) {
+    const auto [width, height, depth] = copy.extent;
+    const auto region = [&](VkImageSubresourceLayers sub, VkOffset3D offset, VkExtent2D level) {
+        return VkBufferImageCopy{
+            .imageSubresource = sub,
+            .imageOffset = offset,
+            .imageExtent = {(std::min)((width + 3) / 4 * 4, level.width - offset.x),
+                            (std::min)((height + 3) / 4 * 4, level.height - offset.y), depth},
+        };
+    };
+    const auto src = region(copy.srcSubresource, copy.srcOffset, src_level);
+    const auto dst = region(copy.dstSubresource, copy.dstOffset, dst_level);
+    if (src.imageExtent.width == width && dst.imageExtent.width == width &&
+        src.imageExtent.height == height && dst.imageExtent.height == height) {
+        return std::nullopt;
+    }
+    const u64 bytes = BcBlocksSize(width, height, copy.srcSubresource.layerCount, block_bytes);
+    return StagedBcCopy{src, dst, bytes * depth};
 }
 
 }

@@ -1002,6 +1002,7 @@ if (LICHII_ENABLE_VTX_HLE)
         nvn/ampere_exec.h
         nvn/astc_gpu.cpp
         nvn/barrier_track.cpp
+        nvn/bc_copy.cpp
         nvn/binding_repeats.cpp
         nvn/bridge.cpp
         nvn/command_stream.cpp

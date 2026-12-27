@@ -910,6 +910,9 @@ private:
     bool TransferOverlapBytes(Storage& source, Storage& destination, const char*& why);
     bool TransferOverlapBytesBatch(std::span<Storage* const> sources, Storage& destination,
                                    const char*& why);
+    void CopyImageViaBuffer(const Storage& source, const Storage& destination, VkBuffer scratch,
+                            bool needs_reuse_barrier, vk::Span<VkBufferImageCopy> src_regions,
+                            vk::Span<VkBufferImageCopy> dst_regions);
     VkBuffer AcquireAliasScratch(u64 total, bool& needs_reuse_barrier);
     VkBuffer AcquireUntileScratch(u64 total);
     bool DecodeBufferToTexture(Storage& s, u32 level, u32 layer,
@@ -5424,6 +5427,23 @@ bool Recorder::TransferOverlap(Storage& source, Storage& destination) {
     PrepareImages({{&source, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL},
                    {&destination, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL}});
     track_writes = saved;
+    std::vector<VkBufferImageCopy> src_regions;
+    std::vector<VkBufferImageCopy> dst_regions;
+    src_regions.reserve(plan.buffer_levels.size());
+    dst_regions.reserve(plan.buffer_levels.size());
+    for (const OverlapCopyPlan::BufferLevel& lvl : plan.buffer_levels) {
+        src_regions.push_back(lvl.src_region);
+        dst_regions.push_back(lvl.dst_region);
+    }
+    CopyImageViaBuffer(source, destination, scratch, needs_reuse_barrier, src_regions, dst_regions);
+    MarkWritten(VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT);
+    impl.stats.alias_transfers.fetch_add(1, std::memory_order_relaxed);
+    return true;
+}
+
+void Recorder::CopyImageViaBuffer(const Storage& source, const Storage& destination, VkBuffer scratch,
+                                  bool needs_reuse_barrier, vk::Span<VkBufferImageCopy> src_regions,
+                                  vk::Span<VkBufferImageCopy> dst_regions) {
     vk::CommandBuffer cmd = Cmd();
     if (needs_reuse_barrier) {
         const VkMemoryBarrier reuse_barrier{
@@ -5435,16 +5455,7 @@ bool Recorder::TransferOverlap(Storage& source, Storage& destination) {
         cmd.PipelineBarrier(VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0,
                             reuse_barrier);
     }
-    std::vector<VkBufferImageCopy> src_regions;
-    std::vector<VkBufferImageCopy> dst_regions;
-    src_regions.reserve(plan.buffer_levels.size());
-    dst_regions.reserve(plan.buffer_levels.size());
-    for (const OverlapCopyPlan::BufferLevel& lvl : plan.buffer_levels) {
-        src_regions.push_back(lvl.src_region);
-        dst_regions.push_back(lvl.dst_region);
-    }
-    cmd.CopyImageToBuffer(*source.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, scratch,
-                          src_regions);
+    cmd.CopyImageToBuffer(*source.image, source.current_layout, scratch, src_regions);
     const VkMemoryBarrier xfer_barrier{
         .sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER,
         .pNext = nullptr,
@@ -5453,11 +5464,7 @@ bool Recorder::TransferOverlap(Storage& source, Storage& destination) {
     };
     cmd.PipelineBarrier(VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0,
                         xfer_barrier);
-    cmd.CopyBufferToImage(scratch, *destination.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-                          dst_regions);
-    MarkWritten(VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT);
-    impl.stats.alias_transfers.fetch_add(1, std::memory_order_relaxed);
-    return true;
+    cmd.CopyBufferToImage(scratch, *destination.image, destination.current_layout, dst_regions);
 }
 
 namespace {
@@ -6766,14 +6773,6 @@ void Recorder::CopyTextureToTexture(const VC::CopyTextureToTexturePayload& p) {
         MarkWritten(VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT);
         return;
     }
-    if (same) {
-        PrepareImages({{src, VK_IMAGE_LAYOUT_GENERAL}});
-    } else {
-        write_level = dst_level;
-        PrepareImages({{src, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL},
-                       {dst, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL}});
-        write_level.reset();
-    }
     const VkImageLayout src_layout =
         same ? VK_IMAGE_LAYOUT_GENERAL : VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
     const VkImageLayout dst_layout =
@@ -6790,6 +6789,39 @@ void Recorder::CopyTextureToTexture(const VC::CopyTextureToTexturePayload& p) {
         .baseArrayLayer = dst_3d ? 0u : dst_first,
         .layerCount = layers,
     };
+    const VkImageCopy direct{
+        .srcSubresource = src_sub,
+        .srcOffset = {static_cast<s32>(sx), static_cast<s32>(sy), static_cast<s32>(src_3d ? sz : 0)},
+        .dstSubresource = dst_sub,
+        .dstOffset = {static_cast<s32>(dx), static_cast<s32>(dy), static_cast<s32>(dst_3d ? dz : 0)},
+        .extent = {width, height, depth},
+    };
+    std::optional<StagedBcCopy> staged;
+    VkBuffer scratch{};
+    bool needs_reuse_barrier{};
+    if (!mirror && !resolve && !resized && !src->host.needs_transcode &&
+        VideoCore::Surface::IsPixelFormatBCn(src->host.pixel_format)) {
+        if (sx % 4 || sy % 4 || dx % 4 || dy % 4) {
+            Unsupported("CopyTextureToTexture", "native BC copy offset is not block aligned");
+            return;
+        }
+        staged = PlanStagedBcCopy(direct, {src_extent.width, src_extent.height},
+                                  {dst_extent.width, dst_extent.height}, src_block.bytes);
+        if (staged) {
+            scratch = AcquireAliasScratch(staged->bytes, needs_reuse_barrier);
+            if (scratch == VK_NULL_HANDLE) {
+                Failed("CopyTextureToTexture", "could not stage native BC blocks");
+                return;
+            }
+        }
+    }
+    if (same) {
+        PrepareImages({{src, VK_IMAGE_LAYOUT_GENERAL}});
+    } else {
+        write_level = dst_level;
+        PrepareImages({{src, src_layout}, {dst, dst_layout}});
+        write_level.reset();
+    }
     if (mirror) {
         const VkImageBlit region{
             .srcSubresource = src_sub,
@@ -6836,17 +6868,10 @@ void Recorder::CopyTextureToTexture(const VC::CopyTextureToTexturePayload& p) {
         };
         Cmd().BlitImage(*src->image, src_layout, *dst->image, dst_layout, region,
                         filtered ? VK_FILTER_LINEAR : VK_FILTER_NEAREST);
+    } else if (staged) {
+        CopyImageViaBuffer(*src, *dst, scratch, needs_reuse_barrier, staged->src, staged->dst);
     } else {
-        const VkImageCopy region{
-            .srcSubresource = src_sub,
-            .srcOffset = {static_cast<s32>(sx), static_cast<s32>(sy),
-                          static_cast<s32>(src_3d ? sz : 0)},
-            .dstSubresource = dst_sub,
-            .dstOffset = {static_cast<s32>(dx), static_cast<s32>(dy),
-                          static_cast<s32>(dst_3d ? dz : 0)},
-            .extent = {width, height, depth},
-        };
-        Cmd().CopyImage(*src->image, src_layout, *dst->image, dst_layout, region);
+        Cmd().CopyImage(*src->image, src_layout, *dst->image, dst_layout, direct);
     }
     MarkWritten(VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT);
 }

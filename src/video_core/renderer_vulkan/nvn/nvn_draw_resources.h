@@ -351,14 +351,16 @@ struct DrawResources {
 
     struct SamplerVariant {
         s32 steps;
+        bool nearest;
         vk::Sampler sampler;
     };
     std::unordered_map<u64, std::vector<SamplerVariant>> samplers;
     vk::Sampler fallback_sampler;
+    vk::Sampler nearest_fallback_sampler;
     s32 anisotropy_steps{0};
     f32 max_sampler_anisotropy{16.0f};
     void RefreshSamplerSetting();
-    VkSampler GetSampler(u64 serial, bool boosted);
+    VkSampler GetSampler(u64 serial, bool boosted, VkFormat format = VK_FORMAT_UNDEFINED);
     [[nodiscard]] std::optional<VideoCommon::PathDiff::Sampler> DescribeSampler(u64 serial) const;
     void ReleaseSampler(u64 serial, u64 after_seq);
 
@@ -376,7 +378,7 @@ struct DrawResources {
     };
     std::vector<Scratch> scratch_images;
     u64 next_scratch_serial{0x8000'0000'0000'0000ull};
-    Scratch* GetScratch(const Storage& source, u32 slot);
+    Scratch* GetScratch(const Storage& source, u32 slot, const ViewKey* slices);
     Scratch* FindScratch(const Storage& storage);
     enum class RetypeTarget { Volume, Cube, Row };
     Scratch* GetRetypedScratch(const Storage& source, u32 slot, RetypeTarget target);

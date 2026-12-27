@@ -16,6 +16,8 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include "common/literals.h"
+#include "common/scope_exit.h"
+#include "common/settings.h"
 #include "shader_recompiler/vtx/shader_info.h"
 #include "video_core/nvn/guest_memory.h"
 #include "video_core/nvn/record.h"
@@ -28,6 +30,7 @@
 #include "video_core/renderer_vulkan/nvn/nvn_viewport.h"
 #include "video_core/vulkan_common/vulkan_device.h"
 #include "video_core/vulkan_common/vulkan_wrapper.h"
+#include "tests/nvn/ampere_exec.h"
 #include "tests/nvn/vulkan_fixture.h"
 
 namespace {
@@ -69,6 +72,10 @@ public:
     u8* Pointer(u64 va) override {
         return Find(va, 1);
     }
+    u64 Track(u64 va, u64) override {
+        return track_writes ? va : 0;
+    }
+    bool track_writes{};
 
 private:
     struct Region {
@@ -274,6 +281,80 @@ TEST_CASE("NVN draw: a mipmapped 2D texture can be bound through a typed placeho
     source->layers = 1;
     source->host.depth = true;
     CHECK_FALSE(Vulkan::Nvn::CanBindAsTypedPlaceholder(*source, T::ColorCube, false, true));
+}
+
+TEST_CASE("NVN draw: raw memory mirror uploads leave a live render pass", "[nvn][draw][mirror]") {
+    using namespace AmpereExec;
+    const auto switch2 = Settings::CurrentProgramIsSwitch2();
+    const auto fallback = Settings::GetNvnFallbackReason();
+    const auto path = Settings::values.graphics_path.GetValue();
+    SCOPE_EXIT {
+        Settings::SetCurrentProgramIsSwitch2(switch2);
+        Settings::SetNvnFallbackReason(fallback);
+        Settings::values.graphics_path.SetValue(path);
+    };
+    Settings::SetCurrentProgramIsSwitch2(true);
+    Settings::SetNvnFallbackReason({});
+    Settings::values.graphics_path.SetValue(Settings::GraphicsPath::Hle);
+    auto vulkan = std::make_unique<HeadlessVulkan>();
+    const auto& device = *vulkan->device;
+    if (!device.IsExtExternalMemoryHostSupported() || !device.IsBufferDeviceAddressSupported() ||
+        !device.IsShaderInt64Supported() || !device.IsDescriptorAliasingSupported()) {
+        SKIP("Requires host imports and raw global memory");
+    }
+    ::Rig rig{*vulkan, {.background_backing = false, .barrier_merge = 1}};
+    rig.memory.track_writes = true;
+    rig.context.CreateTexture(MakeTexture(10, 0x25, 0));
+    constexpr u32 value = 0x12345678;
+    constexpr u32 storage = VC::StorageBufferBase(VC::ShaderStage::Vertex);
+    const std::array program{
+        Inst{{0x00047802, BUFFER_POOL_VA, 0x00000f00, Sched}},
+        Inst{{0x00057802, 0, 0x00000f00, Sched}}, Ldg(6, 4, 0),
+        MovC0(2, storage), MovC0(3, storage + 4), Stg(2, 0, 6), Exit};
+    VC::ProgramDesc vertex{.serial = 11, .stage_mask = 1};
+    vertex.control[0].resize(0x100);
+    vertex.code[0].resize(0x100);
+    const auto put = [&](u32 offset, u32 word) {
+        std::memcpy(vertex.control[0].data() + offset, &word, sizeof(word));
+    };
+    put(0, VC::ControlMagic);
+    put(4, VC::ControlVersion);
+    put(0x38, VC::GraphicsHeaderBytes + sizeof(program));
+    put(0x40, 0x100);
+    put(0x44, 0x100);
+    vertex.control[0][0x4c] = 12;
+    vertex.code[0][1] = 4;
+    std::memcpy(vertex.code[0].data() + VC::GraphicsHeaderBytes, program.data(), sizeof(program));
+    rig.context.CreateProgram(vertex);
+
+    std::vector<u64> list;
+    Push(list, VC::Op::ClearBuffer, VC::ClearBufferPayload{BUFFER_POOL_VA, 4, value});
+    SetTargets(list, {Target(10)});
+    Push(list, VC::Op::SetScissors, VC::SetScissorsPayload{0, 1},
+         Bytes(VC::ScissorRect{0, 0, 16, 16}));
+    ClearColor(list, {1.0f, 0.0f, 0.0f, 1.0f});
+    Push(list, VC::Op::BindProgram, VC::BindProgramPayload{vertex.serial, vertex.stage_mask});
+    Push(list, VC::Op::BindStorageBuffers, VC::BindBuffersPayload{.stage = 0, .count = 1},
+         Bytes(VC::BufferRange{BUFFER_POOL_VA + 4096, 16}));
+    for (u32 i = 0; i < 2; ++i) {
+        Push(list, VC::Op::Draw, VC::DrawPayload{.mode = 0, .count = 1, .instance_count = 1});
+    }
+    rig.Run(std::move(list), {2, 10, 11});
+    const auto stats = rig.context.Stats();
+    std::vector<VC::SinkStat> rows;
+    rig.context.CollectStats(rows);
+    CHECK(stats.ops_failed == 0);
+    CHECK(stats.ops_unsupported == 0);
+    CHECK(stats.pools_imported == 1);
+    CHECK(stats.raw_global_draws == 2);
+    CHECK(stats.vram_mirrors == 1);
+    CHECK(stats.vram_copy_in_bytes == 1_MiB);
+    u32 stored{};
+    std::memcpy(&stored, rig.readback + 4096, sizeof(stored));
+    CHECK(stored == value);
+    const auto passes = std::ranges::find(rows, "render_pass_begins", &VC::SinkStat::reason);
+    REQUIRE(passes != rows.end());
+    CHECK(passes->count == 2);
 }
 
 TEST_CASE("NVN draw: a render target pass clears with a scissor", "[nvn]") {

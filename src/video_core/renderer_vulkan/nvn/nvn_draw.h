@@ -463,6 +463,7 @@ private:
         bool any{false};
     };
     [[nodiscard]] ShadowDecision ClassifyShadows(DrawPlan& plan);
+    [[nodiscard]] bool NeedsRawSnapshot(const DrawPlan& plan, const Pool& pool) const;
     void ApplyShadows(DrawPlan& plan, bool allow_create);
     [[nodiscard]] size_t FindShadow(const Pool& pool, u64 begin, u64 end) const;
     [[nodiscard]] bool ShadowIsAloneIn(const DrawPlan& plan,
@@ -1033,13 +1034,14 @@ private:
                                                 VtxShader::TextureType type, bool is_image);
     struct SamplerSlot {
         u32 id{~0u};
+        VkFormat format{};
         u64 serial{};
         u64 epoch{};
         VkSampler plain{};
         VkSampler boosted{};
     };
     std::array<SamplerSlot, 256> sampler_slots{};
-    [[nodiscard]] VkSampler SamplerOf(u32 id, u64 serial, bool boosted);
+    [[nodiscard]] VkSampler SamplerOf(u32 id, u64 serial, bool boosted, VkFormat format);
     struct PipelineMemo {
         std::array<u64, GRAPHICS_STAGE_COUNT> programs{};
         GraphicsFixedState state{};
