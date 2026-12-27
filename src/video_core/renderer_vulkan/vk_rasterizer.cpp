@@ -1,4 +1,5 @@
 // SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
+// SPDX-FileCopyrightText: Copyright 2026 the ScarletNX contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 // SPDX-License-Identifier: GPL-2.0-or-later
@@ -3097,8 +3098,41 @@ void RasterizerVulkan::DrawTexture() {
         }
         return;
     }
+    // Adapted from ScarletNX src/nx/gpu/vk/render.c at e1ceb819bd2b48d11322bafc7852584c6c0a5c84
+    const auto& regs = maxwell3d->regs;
+    DrawTextureState state;
+    if (regs.scissor_test[0].enable || dst_region.start.x < 0 || dst_region.start.y < 0) {
+        const auto& scale = Settings::values.resolution_info;
+        const auto bounds = GetScissorState(regs, 0, dst_rescaling ? scale.up_scale : 1,
+                                             dst_rescaling ? scale.down_shift : 0);
+        if (!state.Clip(dst_region, bounds)) {
+            return;
+        }
+    }
+    if (regs.alpha_test_enabled) {
+        state.alpha_compare = MaxwellToVK::ComparisonOp(regs.alpha_test_func);
+        state.alpha_reference = regs.alpha_test_ref;
+    }
+    FixedPipelineState::BlendingAttachment blend;
+    blend.Refresh(regs, regs.rt_control.Map(0));
+    if (blend.enable) {
+        using Factor = Maxwell::Blend::Factor;
+        constexpr auto add = Maxwell::Blend::Equation::Add_D3D;
+        const bool copy = blend.EquationRGB() == add && blend.EquationAlpha() == add &&
+                          blend.SourceRGBFactor() == Factor::One_D3D &&
+                          blend.SourceAlphaFactor() == Factor::One_D3D &&
+                          blend.DestRGBFactor() == Factor::Zero_D3D &&
+                          blend.DestAlphaFactor() == Factor::Zero_D3D;
+        if (copy || IsPixelFormatInteger(framebuffer->RenderPassKeyBase().color_formats[0])) {
+            blend.raw &= 0xf;
+        } else {
+            const auto& c = regs.blend_color;
+            state.blend_constants = {c.r, c.g, c.b, c.a};
+        }
+    }
+    state.blend_attachment = blend.raw;
     blit_image.BlitColor(framebuffer, texture.RenderTarget(), texture.ImageHandle(),
-                         sampler->Handle(), dst_region, src_region, src_size);
+                         sampler->Handle(), dst_region, src_region, src_size, state);
 }
 
 // A 1-layer depth target bound with a 3D color target limits the framebuffer to one layer, so

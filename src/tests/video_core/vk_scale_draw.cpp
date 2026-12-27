@@ -343,6 +343,28 @@ TEST_CASE("Nothing is recorded for the scaled image of stencil alone, which is n
     CHECK(h.watch.BarrierImages() == images);
 }
 
+TEST_CASE("DrawTexture clips the scissor without changing its sampling rectangle",
+          "[video_core][vulkan][scale_draw][draw_texture]") {
+    Vulkan::DrawTextureState state;
+    const VideoCommon::Region2D dst{{24, 24}, {40, 40}};
+    REQUIRE(state.Clip(dst, {{29, 28}, {7, 8}}));
+    REQUIRE(state.scissor);
+    CHECK(state.scissor->offset.x == 29);
+    CHECK(state.scissor->offset.y == 28);
+    CHECK(state.scissor->extent.width == 7);
+    CHECK(state.scissor->extent.height == 8);
+    REQUIRE(state.Clip(dst, {{0, 0}, {64, 64}}));
+    CHECK_FALSE(state.scissor);
+    CHECK_FALSE(state.Clip(dst, {{0, 0}, {24, 40}}));
+    CHECK_FALSE(state.Clip(dst, {{25, 25}, {1, 0}}));
+    REQUIRE(state.Clip({{32, 32}, {-4, -8}}, {{0, 4}, {64, 64}}));
+    REQUIRE(state.scissor);
+    CHECK(state.scissor->offset.x == 0);
+    CHECK(state.scissor->offset.y == 4);
+    CHECK(state.scissor->extent.width == 32);
+    CHECK(state.scissor->extent.height == 28);
+}
+
 TEST_CASE("Images are scaled into framebuffers of their size", "[video_core][vulkan][scale_draw]") {
     const PixelFormat format = GENERATE(PixelFormat::A8B8G8R8_UNORM, PixelFormat::D32_FLOAT);
     // The size in pixels of the scaled image
