@@ -2660,7 +2660,7 @@ void ReplaceWrite(IR::Block& block, IR::Inst& inst, const IR::U32& storage_index
                   const IR::U32& offset) {
     const IR::Opcode new_opcode{GlobalToStorage(inst.GetOpcode())};
     const auto it{IR::Block::InstructionList::s_iterator_to(inst)};
-    block.PrependNewInst(it, new_opcode, {storage_index, offset, inst.Arg(1)});
+    block.PrependNewInst(it, new_opcode, {storage_index, offset, inst.Arg(1)}, inst.Flags<u32>());
     inst.Invalidate();
 }
 
