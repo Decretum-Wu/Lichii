@@ -28,6 +28,23 @@ public:
     using Clock = std::chrono::steady_clock;
     using Stages = std::array<StageProgram, STAGE_COUNT>;
 
+    struct WorkerLimits {
+        size_t play;
+        size_t light;
+        size_t loading;
+        bool nvidia;
+
+        [[nodiscard]] size_t ForFrame(bool is_loading, bool light_frames, bool cache_only) const {
+            if (nvidia && cache_only) {
+                return 0;
+            }
+            if (is_loading) {
+                return loading;
+            }
+            return light_frames ? light : (nvidia ? 0 : play);
+        }
+    };
+
     struct Recipe {
         GraphicsFixedState state;
         RenderPassKey targets;

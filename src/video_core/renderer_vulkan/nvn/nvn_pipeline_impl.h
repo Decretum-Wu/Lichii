@@ -876,9 +876,7 @@ struct PipelineCache::Impl {
     size_t prompt_running{};
     size_t prompt_threads{};
     std::unique_ptr<Common::ThreadWorker> prompt_workers;
-    size_t warm_worker_limit{};
-    size_t light_warm_worker_limit{};
-    size_t loading_warm_worker_limit{};
+    ProgramWarmup::WorkerLimits warm_limits{};
     std::unique_ptr<Common::ThreadWorker> prepare_workers;
 
     std::jthread loader;
