@@ -74,6 +74,16 @@ TEST_CASE("NVN disk cache accepts compatible builds and rejects stale translatio
     CHECK(rejected.compute.empty());
 }
 
+TEST_CASE("NVN reloads the same pipeline libraries it built on NVIDIA", "[nvn][gpl-preload]") {
+    using Vulkan::Nvn::ShouldLinkPreload;
+    const auto driver = GENERATE(VK_DRIVER_ID_NVIDIA_PROPRIETARY, VK_DRIVER_ID_MESA_RADV,
+                                 VK_DRIVER_ID_INTEL_OPEN_SOURCE_MESA);
+    CHECK(ShouldLinkPreload(driver, false, 30));
+    CHECK(ShouldLinkPreload(driver, true, 30) == (driver == VK_DRIVER_ID_NVIDIA_PROPRIETARY));
+    CHECK_FALSE(ShouldLinkPreload(driver, true, 0));
+    CHECK_FALSE(ShouldLinkPreload(driver, false, 0));
+}
+
 TEST_CASE("GPL: a busy worker cannot delay caller-completed parts or retry a failure", "[nvn]") {
     using namespace std::chrono_literals;
     const bool fail = GENERATE(false, true);
