@@ -1,12 +1,8 @@
 // SPDX-FileCopyrightText: Copyright 2026 Lichii contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-#include <algorithm>
 #include <optional>
-#include <string_view>
 #include <unordered_map>
-#include <unordered_set>
-#include <utility>
 #include <vector>
 
 #include "shader_recompiler/frontend/ir/basic_block.h"
@@ -27,52 +23,6 @@
 
 namespace Shader::Optimization {
 namespace {
-enum class SharedAccess {
-    None,
-    Load,
-    Change, ///< Another value may be read after it
-};
-
-SharedAccess AccessOf(IR::Opcode opcode) {
-    switch (opcode) {
-    case IR::Opcode::LoadSharedU8:
-    case IR::Opcode::LoadSharedS8:
-    case IR::Opcode::LoadSharedU16:
-    case IR::Opcode::LoadSharedS16:
-    case IR::Opcode::LoadSharedU32:
-    case IR::Opcode::LoadSharedU64:
-    case IR::Opcode::LoadSharedU128:
-        return SharedAccess::Load;
-    case IR::Opcode::WriteSharedU8:
-    case IR::Opcode::WriteSharedU16:
-    case IR::Opcode::WriteSharedU32:
-    case IR::Opcode::WriteSharedU64:
-    case IR::Opcode::WriteSharedU128:
-    case IR::Opcode::Barrier:
-    case IR::Opcode::WorkgroupMemoryBarrier:
-    case IR::Opcode::DeviceMemoryBarrier:
-    case IR::Opcode::WarpSharedMemoryBarrier:
-    case IR::Opcode::BarrierVoteInit:
-    case IR::Opcode::BarrierVote:
-    case IR::Opcode::VotedBarrier:
-        return SharedAccess::Change;
-    default:
-        return std::string_view{IR::NameOf(opcode)}.starts_with("SharedAtomic")
-                   ? SharedAccess::Change
-                   : SharedAccess::None;
-    }
-}
-
-/// A shared memory load whose value still stands
-struct SharedRead {
-    IR::Opcode opcode;
-    IR::Value offset;
-    IR::Value value;
-
-    bool operator==(const SharedRead&) const = default;
-};
-using SharedReads = std::vector<SharedRead>;
-
 /// The condition of an if: `inst`, or its opposite
 struct Condition {
     const IR::Inst* inst{};
@@ -216,63 +166,6 @@ private:
     std::unordered_map<const IR::Inst*, IR::Inst*> copies;
 };
 } // Anonymous namespace
-
-// A shared memory load takes the value of an earlier load of the same address when every way there
-// passes that load and nothing after it can have changed the word: no shared write, no shared
-// atomic and no barrier. The lanes of a warp run the same path in step, so a write by another lane
-// lies on that path too. The exception is the end of a loop, where a lane that left early waits for
-// lanes that went on: nothing is kept there.
-void SharedReadReusePass(IR::Program& program) {
-    std::unordered_set<const IR::Block*> loop_ends;
-    for (const IR::AbstractSyntaxNode& node : program.syntax_list) {
-        if (node.type == IR::AbstractSyntaxNode::Type::Loop) {
-            loop_ends.insert(node.data.loop.merge);
-        }
-    }
-    std::unordered_map<const IR::Block*, SharedReads> reads_out;
-    for (IR::Block* const block : program.blocks) {
-        SharedReads reads;
-        bool first{true};
-        for (const IR::Block* const pred : block->ImmPredecessors()) {
-            const auto it{reads_out.find(pred)};
-            if (it == reads_out.end() || loop_ends.contains(block)) {
-                // The way back of a loop, or its end
-                reads.clear();
-                break;
-            }
-            if (std::exchange(first, false)) {
-                reads = it->second;
-            } else {
-                std::erase_if(reads, [&](const SharedRead& read) {
-                    return std::ranges::find(it->second, read) == it->second.end();
-                });
-            }
-        }
-        for (IR::Inst& inst : block->Instructions()) {
-            switch (AccessOf(inst.GetOpcode())) {
-            case SharedAccess::None:
-                break;
-            case SharedAccess::Change:
-                reads.clear();
-                break;
-            case SharedAccess::Load: {
-                const IR::Opcode opcode{inst.GetOpcode()};
-                const IR::Value offset{inst.Arg(0).Resolve()};
-                const auto it{std::ranges::find_if(reads, [&](const SharedRead& read) {
-                    return read.opcode == opcode && read.offset == offset;
-                })};
-                if (it != reads.end()) {
-                    inst.ReplaceUsesWith(it->value);
-                } else {
-                    reads.push_back({opcode, offset, IR::Value{&inst}});
-                }
-                break;
-            }
-            }
-        }
-        reads_out.insert_or_assign(block, std::move(reads));
-    }
-}
 
 // Where a merge takes the value of an earlier merge over the same condition, only one operand of
 // the earlier one can be meant. A value from before both ifs is named directly; a value the earlier

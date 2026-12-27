@@ -9,13 +9,14 @@
 #include "shader_recompiler/frontend/ir/ir_emitter.h"
 #include "shader_recompiler/frontend/ir/program.h"
 #include "shader_recompiler/ir_opt/passes.h"
+#include "video_core/renderer_vulkan/vk_pipeline_cache.h"
 
 namespace {
 namespace IR = Shader::IR;
 using NodeType = IR::AbstractSyntaxNode::Type;
 
 // Compute shader 7c4af840205ee35e of Kirby Air Riders, cut down to the reads of one register:
-//   R1 = leftover; R0 = [28]; P0 = [32] != -1; [store to 28;] @!P0 R1 = [28]; @P0 R1 = R0;
+//   R1 = leftover; R0 = [28]; P0 = [32] != -1; @!P0 R1 = [28]; @P0 R1 = R0;
 struct Reload {
     Shader::ObjectPool<IR::Inst> pool{64};
     std::deque<IR::Block> blocks;
@@ -43,7 +44,7 @@ struct Reload {
         return phi;
     }
 
-    explicit Reload(bool store_between = false, bool same_side = false) {
+    explicit Reload(bool same_side = false) {
         IR::Block& entry{Block()};
         IR::Block& reload{Block()};
         IR::Block& inner_merge{Block()};
@@ -61,9 +62,6 @@ struct Reload {
         const IR::U32 next{ir.LoadShared(32, false, ir.Imm32(28))};
         const IR::U32 prev{ir.LoadShared(32, false, ir.Imm32(32))};
         const IR::U1 cond{ir.INotEqual(prev, ir.Imm32(0xffffffff))};
-        if (store_between) {
-            ir.WriteShared(32, ir.Imm32(28), old);
-        }
         const IR::U1 inner_cond{ir.ConditionRef(same_side ? cond : IR::U1{ir.LogicalNot(cond)})};
 
         IR::IREmitter in_reload{reload};
@@ -99,19 +97,6 @@ struct Reload {
 };
 } // Anonymous namespace
 
-TEST_CASE("Merge leftovers: a repeated shared read takes the first value", "[video_core]") {
-    Reload test;
-    Shader::Optimization::SharedReadReusePass(test.program);
-    REQUIRE(test.inner->Arg(1).Resolve() == test.first_read);
-}
-
-TEST_CASE("Merge leftovers: a shared read after a store stays", "[video_core]") {
-    Reload test{true};
-    Shader::Optimization::SharedReadReusePass(test.program);
-    REQUIRE(test.second_read->GetOpcode() == IR::Opcode::LoadSharedU32);
-    REQUIRE(test.inner->Arg(1).Resolve() == IR::Value{test.second_read});
-}
-
 TEST_CASE("Merge leftovers: the value a condition rules out is gone", "[video_core]") {
     Reload test;
     Shader::Optimization::MergeLeftoverPass(test.program);
@@ -143,7 +128,7 @@ TEST_CASE("Merge leftovers: of the constants only zero stays", "[video_core]") {
 }
 
 TEST_CASE("Merge leftovers: two ifs over the same side", "[video_core]") {
-    Reload test{false, true};
+    Reload test{true};
     Shader::Optimization::MergeLeftoverPass(test.program);
     REQUIRE(test.outer->Arg(0) == test.leftover);
     const IR::Inst* const copy{test.swapped->Arg(1).InstRecursive()};
@@ -160,4 +145,16 @@ TEST_CASE("Merge leftovers: a way in from outside the if is left alone", "[video
     Shader::Optimization::MergeLeftoverPass(test.program);
     REQUIRE(odd->Arg(0) == IR::Value{test.inner});
     REQUIRE(odd->Arg(1) == test.first_read);
+}
+
+TEST_CASE("Merge leftovers: only Kirby Air Riders on NVIDIA's driver", "[video_core]") {
+    using Vulkan::NeedsMergeLeftoverRemoval;
+    constexpr u64 AirRiders = 0x040077201BE50000ULL;
+    STATIC_REQUIRE(NeedsMergeLeftoverRemoval(VK_DRIVER_ID_NVIDIA_PROPRIETARY, AirRiders));
+    STATIC_REQUIRE_FALSE(NeedsMergeLeftoverRemoval(VK_DRIVER_ID_MESA_RADV, AirRiders));
+    STATIC_REQUIRE_FALSE(NeedsMergeLeftoverRemoval(VK_DRIVER_ID_MESA_NVK, AirRiders));
+    for (const u64 other : {0ULL, 0x0400486024DEC000ULL, 0x0400C3F00006E000ULL,
+                            0x040074A01BF12000ULL, 0x04004D300C5AE001ULL}) {
+        REQUIRE_FALSE(NeedsMergeLeftoverRemoval(VK_DRIVER_ID_NVIDIA_PROPRIETARY, other));
+    }
 }

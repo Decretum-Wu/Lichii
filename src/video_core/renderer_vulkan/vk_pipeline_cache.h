@@ -24,6 +24,7 @@
 #include <vector>
 
 #include "common/common_types.h"
+#include "common/game_presets.h"
 #include "common/thread_worker.h"
 #include "shader_recompiler/frontend/ir/basic_block.h"
 #include "shader_recompiler/frontend/ir/value.h"
@@ -68,6 +69,13 @@ struct ProgramRecord;
 namespace Vulkan {
 
 using Maxwell = Tegra::Engines::Maxwell3D::Regs;
+
+/// Titles translated with MergeLeftoverPass on NVIDIA's proprietary driver. It changes most programs
+/// of a game, and with them the driver's cache, so only titles known to need it have it.
+[[nodiscard]] constexpr bool NeedsMergeLeftoverRemoval(VkDriverId driver_id, u64 program_id) {
+    return driver_id == VK_DRIVER_ID_NVIDIA_PROPRIETARY &&
+           program_id == Settings::KirbyAirRidersProgramId;
+}
 
 struct ComputePipelineCacheKey {
     u64 unique_hash;
