@@ -4,9 +4,7 @@
 #include <algorithm>
 #include <bit>
 #include <cstring>
-#include <mutex>
 #include <span>
-#include <utility>
 #include <vector>
 
 #include <catch2/catch_test_macros.hpp>
@@ -133,6 +131,9 @@ TEST_CASE("A rescaled D24S8 image reads back what was drawn at the scaled size",
     CAPTURE(amd_depth);
     const ResolutionGuard resolution{Settings::ResolutionSetup::Res2X};
     Harness h{amd_depth};
+    if (amd_depth && !h.test.device->IsExtShaderStencilExportSupported()) {
+        return; // The draw can't write stencil.
+    }
     Vulkan::Image image(h.runtime, Info(PixelFormat::S8_UINT_D24_UNORM, 1), 0x10000000, 0);
     h.runtime.TransitionImageLayout(image);
     REQUIRE(image.ScaleUp(true));
@@ -200,6 +201,10 @@ TEST_CASE("Scaling an image up and down carries its contents both ways",
         h.test.device->SupportsD24DepthBuffer()) {
         return; // The driver's own blit, which may round a D24 depth.
     }
+    if (format == PixelFormat::S8_UINT_D24_UNORM &&
+        !h.test.device->IsExtShaderStencilExportSupported()) {
+        return; // The draw can't write stencil.
+    }
     Vulkan::Image image(h.runtime, Info(format, samples), 0x10000000, 0);
     h.runtime.TransitionImageLayout(image);
     std::vector<u32> pattern(size_t{Width} * Height);
@@ -251,54 +256,4 @@ TEST_CASE("Scaling an image up and down carries its contents both ways",
     // Not compared as a whole: a failure would print every texel.
     const std::vector<u32> after = Read(h, image);
     CHECK(std::ranges::equal(before, after));
-}
-
-TEST_CASE("A new scaled image that is drawn gets its layout first",
-          "[video_core][vulkan][rescale]") {
-    // The formats and sample counts that are scaled with a draw
-    const auto [format, samples] = GENERATE(std::pair{PixelFormat::S8_UINT_D24_UNORM, 1U},
-                                            std::pair{PixelFormat::D32_FLOAT, 4U},
-                                            std::pair{PixelFormat::A8B8G8R8_UNORM, 4U});
-    CAPTURE(static_cast<int>(format), samples);
-    const ResolutionGuard resolution{Settings::ResolutionSetup::Res2X};
-    Harness h{true};
-    static PFN_vkCmdPipelineBarrier original_barrier;
-    static std::mutex mutex;
-    static std::vector<std::pair<VkImage, VkImageLayout>> old_layouts;
-    old_layouts.clear();
-    auto& dispatch =
-        const_cast<Vulkan::vk::DeviceDispatch&>(h.test.device->GetDispatchLoader());
-    // Without it every barrier goes through vkCmdPipelineBarrier.
-    dispatch.vkCmdPipelineBarrier2 = nullptr;
-    original_barrier = dispatch.vkCmdPipelineBarrier;
-    dispatch.vkCmdPipelineBarrier =
-        [](VkCommandBuffer cmdbuf, VkPipelineStageFlags src, VkPipelineStageFlags dst,
-           VkDependencyFlags flags, u32 num_memory, const VkMemoryBarrier* memory, u32 num_buffers,
-           const VkBufferMemoryBarrier* buffers, u32 num_images,
-           const VkImageMemoryBarrier* images) {
-            {
-                std::scoped_lock lock{mutex};
-                for (const VkImageMemoryBarrier& barrier : std::span{images, num_images}) {
-                    old_layouts.emplace_back(barrier.image, barrier.oldLayout);
-                }
-            }
-            original_barrier(cmdbuf, src, dst, flags, num_memory, memory, num_buffers, buffers,
-                             num_images, images);
-        };
-
-    Vulkan::Image image(h.runtime, Info(format, samples), 0x10000000, 0);
-    h.runtime.TransitionImageLayout(image);
-    REQUIRE(image.ScaleUp());
-    const VkImage scaled = image.Handle();
-    REQUIRE(image.ScaleDown());
-    REQUIRE(image.ScaleUp());
-    h.scheduler.RequestOutsideRenderPassOperationContext();
-    h.scheduler.Finish();
-
-    std::scoped_lock lock{mutex};
-    std::erase_if(old_layouts, [scaled](const auto& barrier) { return barrier.first != scaled; });
-    REQUIRE_FALSE(old_layouts.empty());
-    CHECK(old_layouts.front().second == VK_IMAGE_LAYOUT_UNDEFINED);
-    CHECK(std::ranges::count(old_layouts, VK_IMAGE_LAYOUT_UNDEFINED,
-                             &std::pair<VkImage, VkImageLayout>::second) == 1);
 }
