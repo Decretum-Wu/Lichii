@@ -94,12 +94,23 @@ TEST_CASE("PageTracker: fastmem access traps survive a rasterizer cache cycle",
     REQUIRE(tracker.AnyDirty(id, base, page_size));
     REQUIRE(memory.TryReadNormalPage(base, &value, sizeof(value)));
     REQUIRE(value == 456);
+    const auto require_unmapped = [&] {
+        REQUIRE_FALSE(memory.IsValidVirtualAddress(base));
+#ifdef _WIN32
+        // Unmapping returns a reserved placeholder, not a committed PAGE_NOACCESS view.
+        MEMORY_BASIC_INFORMATION info{};
+        REQUIRE(VirtualQuery(fastmem, &info, sizeof(info)) == sizeof(info));
+        REQUIRE(info.State == MEM_RESERVE);
+#else
+        REQUIRE_FALSE(IsHostReadable(fastmem));
+#endif
+    };
     memory.UnmapRegion(table, base, page_size, false);
-    REQUIRE_FALSE(IsHostReadable(fastmem));
+    require_unmapped();
     tracker.Arm(id, base, page_size);
-    REQUIRE_FALSE(IsHostReadable(fastmem));
+    require_unmapped();
     tracker.Unregister(id);
-    REQUIRE_FALSE(IsHostReadable(fastmem));
+    require_unmapped();
 }
 #endif
 
