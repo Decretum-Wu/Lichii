@@ -951,7 +951,6 @@ jobs:
           mkdir -p AppDir/usr/bin AppDir/usr/share/licenses
           if [ "$arch" = x86_64 ]; then
             cp -r build/release/bin/licenses/vtx-hle AppDir/usr/share/licenses/
-            cp vtx-hle/{README,CREDITS}.md AppDir/usr/share/licenses/vtx-hle/
           fi
           if [ -f build/release/bin/librenhdrum.so ]; then
             cp build/release/bin/librenhdrum.so AppDir/usr/bin/
@@ -1022,7 +1021,6 @@ jobs:
         if: startsWith(matrix.platform, 'windows')
         shell: pwsh
         run: |
-          Copy-Item vtx-hle/README.md,vtx-hle/CREDITS.md build/release/bin/licenses/vtx-hle/
           if (-not (Test-Path build/release/bin/licenses/vtx-hle/NOTICE -PathType Leaf)) {
             throw 'The VTX-HLE notice is missing'
           }
@@ -1196,6 +1194,9 @@ jobs:
           esac
           if command -v python >/dev/null 2>&1 && python --version >/dev/null 2>&1; then py=python; else py=python3; fi
           id=$("$py" tools/nx2/symbolize.py --match build/release/symbols "$shipped")
+          if [[ '${{ matrix.platform }}' == windows* ]]; then
+            cp "$shipped"/licenses/vtx-hle/{NOTICE,LICENSE.txt,CREDITS.md,README.md} build/release/symbols/
+          fi
           echo "id=${id//[^0-9a-f]/}" >> "$GITHUB_OUTPUT"
           ls -la build/release/symbols
 
