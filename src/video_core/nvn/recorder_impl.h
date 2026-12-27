@@ -383,7 +383,6 @@ struct ExpandUnit {
     u32 depth = 0;
     bool prologue = false;
     u32 worker = 0;
-    u32 claimed = 0;
     size_t out_begin = 0;
     size_t out_end = 0;
     size_t actions_begin = 0;

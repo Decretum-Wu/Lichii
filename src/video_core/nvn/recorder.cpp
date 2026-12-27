@@ -1042,24 +1042,7 @@ bool Recorder::Impl::ExpandParallelLocked(const List& root, ExpandState& state, 
     const size_t count = expand_units.size();
     std::atomic<size_t> next_unit{0};
     std::atomic<size_t> expanded{0};
-    std::atomic<size_t> copied{0};
     std::atomic<u64*> target{nullptr};
-    const auto copy_unit = [&](ExpandUnit& unit, u64* words) {
-#if defined(__cpp_lib_atomic_ref)
-        const u32 claimed = std::atomic_ref{unit.claimed}.exchange(1, std::memory_order_relaxed);
-#else
-        const u32 claimed = __atomic_exchange_n(&unit.claimed, 1u, __ATOMIC_RELAXED);
-#endif
-        if (claimed != 0) {
-            return;
-        }
-        if (unit.out_end > unit.out_begin) {
-            std::memcpy(words + unit.offset,
-                        expand_workers[unit.worker].state.out.data() + unit.out_begin,
-                        (unit.out_end - unit.out_begin) * sizeof(u64));
-        }
-        copied.fetch_add(1, std::memory_order_release);
-    };
     expand_team->Run([&](size_t index) {
         ExpandState& local = expand_workers[index].state;
         for (size_t i; (i = next_unit.fetch_add(1, std::memory_order_relaxed)) < count;) {
@@ -1097,16 +1080,11 @@ bool Recorder::Impl::ExpandParallelLocked(const List& root, ExpandState& state, 
             Common::SpinUntil([&] { return target.load(std::memory_order_acquire) != nullptr; });
         }
         u64* const words = target.load(std::memory_order_acquire);
-        for (ExpandUnit& unit : expand_units) {
-            if (unit.worker == index) {
-                copy_unit(unit, words);
+        for (const ExpandUnit& unit : expand_units) {
+            if (unit.worker == index && unit.out_end > unit.out_begin) {
+                std::memcpy(words + unit.offset, local.out.data() + unit.out_begin,
+                            (unit.out_end - unit.out_begin) * sizeof(u64));
             }
-        }
-        for (ExpandUnit& unit : expand_units) {
-            copy_unit(unit, words);
-        }
-        if (index == 0) {
-            Common::SpinUntil([&] { return copied.load(std::memory_order_acquire) == count; });
         }
     });
 
