@@ -455,8 +455,9 @@ private slots:
         QFile file(temp.filePath(QStringLiteral("Lossless.dll")));
         const auto path = QFileInfo(file).filesystemFilePath();
         std::vector<u8> bytes;
-        LosslessModels models{true, true, true, true};
+        LosslessModels models{true, true, true, true, true};
         QCOMPARE(ReadLosslessModels(path, bytes, models), LosslessStatus::NotInstalled);
+        QVERIFY(!models.needs_translation_without_fp16);
         QVERIFY(!models.classic && !models.lsfg4 && !models.native_fp16 && !models.fp16_only);
         QCOMPARE(ReadLsfg4Model(path, bytes), LosslessStatus::NotInstalled);
         QVERIFY(file.open(QIODevice::WriteOnly));
@@ -464,6 +465,7 @@ private slots:
         file.close();
         QCOMPARE(ReadLsfg4Model(path, bytes), LosslessStatus::MissingShaders);
         QCOMPARE(ReadLosslessModels(path, bytes, models), LosslessStatus::MissingShaders);
+        QVERIFY(!models.needs_translation_without_fp16);
         QVERIFY(!models.classic && !models.lsfg4 && !models.native_fp16 && !models.fp16_only);
         QVERIFY(file.resize(129 * 1024 * 1024));
         QCOMPARE(ReadLsfg4Model(path, bytes), LosslessStatus::FileTooLarge);
@@ -507,6 +509,15 @@ private slots:
                         QStringLiteral("An import failed. Please try again. ").repeated(12));
                     const int needed = label->heightForWidth(label->width());
                     QTRY_VERIFY_WITH_TIMEOUT(label->height() >= needed, 250);
+                    dialog->setMaximumHeight(350);
+                    auto* scroll = dialog->findChild<QScrollArea*>();
+                    QVERIFY(scroll);
+                    QTRY_VERIFY(scroll->verticalScrollBar()->maximum() > 0);
+                    QTRY_VERIFY(label->height() >= label->heightForWidth(label->width()));
+                    auto* close = FindButton(*dialog, QStringLiteral("Close"));
+                    QVERIFY(close && close->isVisible() && !scroll->isAncestorOf(close));
+                    const auto center = close->mapTo(dialog, close->rect().center());
+                    QVERIFY(dialog->rect().contains(center));
                     return;
                 }
             }
@@ -585,11 +596,14 @@ private slots:
             });
         };
         QVERIFY(message(QStringLiteral("Import once to use either model")));
+        QCOMPARE(message(QStringLiteral("SPIR-V 1.4")), per_game);
         QLockFile other_import(destination + QStringLiteral(".lock"));
         QVERIFY(other_import.tryLock(0));
         steam->click();
         QVERIFY(!QFile::exists(destination));
         QVERIFY(message(QStringLiteral("Another import is in progress")));
+        QVERIFY(message(QStringLiteral("Lossless.dll.lock")));
+        QVERIFY(message(QStringLiteral("any computer")));
         QVERIFY(!steam->isEnabled() && !browse->isEnabled());
         other_import.unlock();
         QTRY_VERIFY(steam->isEnabled() && browse->isEnabled());
@@ -600,6 +614,7 @@ private slots:
         std::vector<u8> bytes;
         QCOMPARE(ReadLsfg4Model(GetLosslessDllPath(), bytes), LosslessStatus::Ok);
         QVERIFY(message(QStringLiteral("LSFG 3.1 and 4.0 detected")));
+        QCOMPARE(message(QStringLiteral("SPIR-V 1.4")), per_game);
         LosslessModels models;
         std::vector<u8> inspected;
         QCOMPARE(ReadLosslessModels(GetLosslessDllPath(), inspected, models), LosslessStatus::Ok);
@@ -610,6 +625,7 @@ private slots:
         QCOMPARE(LoadShaderModules(variant, modules), LosslessStatus::Ok);
         QCOMPARE(variant, ShaderVariant::ClassicDxbc);
         QVERIFY(!models.native_fp16 && !models.fp16_only);
+        QVERIFY(models.needs_translation_without_fp16);
         QCOMPARE(modules.size(), 25U);
         ShaderModules cached;
         variant = ShaderVariant::NativeFp32;
@@ -718,6 +734,7 @@ private slots:
         QTRY_VERIFY(steam->isEnabled());
         bool locked_during_confirmation = false;
         bool warned_unknown = false;
+        bool warned_translation = false;
         QTimer::singleShot(0, &page, [&] {
             locked_during_confirmation = !other_import.tryLock(0) &&
                                          other_import.error() == QLockFile::LockFailedError;
@@ -726,11 +743,16 @@ private slots:
             warned_unknown = std::ranges::any_of(dialog->findChildren<QLabel*>(), [](auto* label) {
                 return label->text().contains(QStringLiteral("could not verify"));
             });
+            warned_translation =
+                std::ranges::any_of(dialog->findChildren<QLabel*>(), [](auto* label) {
+                    return label->text().contains(QStringLiteral("SPIR-V 1.4"));
+                });
             QTest::keyClick(dialog, Qt::Key_Escape);
         });
         steam->click();
         QVERIFY(locked_during_confirmation);
         QVERIFY(warned_unknown);
+        QVERIFY(warned_translation);
         QCOMPARE(QFileInfo(destination).size(), 3);
         QVERIFY(!QFile::exists(backup));
         QVERIFY(other_import.tryLock(0));

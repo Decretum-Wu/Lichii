@@ -503,6 +503,11 @@ if (ENABLE_LSFG4)
         renderer_vulkan/present/lsfg4_frame_gen.h
     )
     target_link_libraries(video_core PRIVATE LSFG4::Vulkan)
+    if (MINGW AND (ARCHITECTURE_x86 OR ARCHITECTURE_x86_64))
+        # The DXBC headers reject AVX on MinGW due to stack alignment. Classic uses them too.
+        target_compile_options(lsfg4 PRIVATE -mno-avx)
+        set_property(SOURCE frame_gen/lsfg_translate.cpp APPEND PROPERTY COMPILE_OPTIONS -mno-avx)
+    endif()
     if (LICHII_ENABLE_VTX_HLE)
         target_compile_definitions(lsfg4 PRIVATE LICHII_ENABLE_VTX_HLE=1)
     endif()

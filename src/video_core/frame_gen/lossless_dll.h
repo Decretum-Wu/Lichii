@@ -56,6 +56,8 @@ struct LosslessModels {
     // Older builds require the native FP16 set even before looking up the shader cache.
     bool native_fp16{};
     bool fp16_only{};
+    // Without native FP32, non-FP16 GPUs may require the translated shader path.
+    bool needs_translation_without_fp16{};
 };
 
 /// Detect both model sets in the exact bytes the importer will save.

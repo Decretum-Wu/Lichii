@@ -526,8 +526,11 @@ LosslessStatus ReadLosslessModels(const std::filesystem::path& path, std::vector
     models.classic = ParseShaderSpans(image, spans, &variant) == LosslessStatus::Ok;
     models.native_fp16 = models.classic && variant == ShaderVariant::NativeFp16;
     // A GPU without FP16 requests native FP32 and can fall back to verified DXBC.
-    models.fp16_only = models.native_fp16 &&
-                       !HasNativeShaders(spans, ShaderVariant::NativeFp32) && !HasClassicDxbc(spans);
+    if (models.classic && !HasNativeShaders(spans, ShaderVariant::NativeFp32)) {
+        models.needs_translation_without_fp16 =
+            variant == ShaderVariant::ClassicDxbc || HasClassicDxbc(spans);
+        models.fp16_only = models.native_fp16 && !models.needs_translation_without_fp16;
+    }
     models.lsfg4 = image.size() <= ff4::maxFileBytes && ff4::accepts(image);
     if (!models.classic && image.size() > ff4::maxFileBytes) {
         return LosslessStatus::FileTooLarge;

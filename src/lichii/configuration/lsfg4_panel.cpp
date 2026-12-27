@@ -15,6 +15,7 @@
 #include <QLockFile>
 #include <QSaveFile>
 #include <QScreen>
+#include <QScrollArea>
 #include <QTimer>
 #include <QtConcurrent/QtConcurrentRun>
 
@@ -24,6 +25,7 @@
 #include "lichii/configuration/lsfg4_steam.h"
 #include "lichii/configuration/shared_widget.h"
 #include "lichii/spotlight/confirm.h"
+#include "lichii/spotlight/dialog.h"
 #include "lichii/spotlight/settings_page.h"
 #include "qt_common/abstract/file_picker.h"
 #include "video_core/frame_gen/lossless_dll.h"
@@ -35,6 +37,36 @@ using Settings::FrameGenType;
 using VideoCore::FrameGen::LosslessModels;
 using VideoCore::FrameGen::LosslessStatus;
 using VideoCore::FrameGen::ReadLosslessModels;
+
+// The dialog can run out of vertical space on small or scaled displays.
+// Keep its footer outside the scroll area and size to the wrapped notices when possible.
+class ModelScrollArea final : public QScrollArea {
+public:
+    explicit ModelScrollArea(QWidget* panel) {
+        setFrameShape(QFrame::NoFrame);
+        setWidgetResizable(true);
+        setFocusPolicy(Qt::NoFocus);
+        setWidget(panel);
+        viewport()->setAutoFillBackground(false);
+        panel->setAutoFillBackground(false);
+    }
+
+    bool hasHeightForWidth() const override {
+        return true;
+    }
+
+    int heightForWidth(int available) const override {
+        return widget()->heightForWidth(available);
+    }
+
+protected:
+    bool eventFilter(QObject* watched, QEvent* event) override {
+        if (watched == widget() && event->type() == QEvent::LayoutRequest) {
+            updateGeometry();
+        }
+        return QScrollArea::eventFilter(watched, event);
+    }
+};
 
 class ModelDialog final : public QDialog {
 public:
@@ -56,6 +88,17 @@ protected:
 
 bool Supports(LosslessModels models, FrameGenType type) {
     return type == FrameGenType::Lsfg4 ? models.lsfg4 : models.classic;
+}
+
+QString TranslationRequirement(const LosslessModels& models) {
+    if (!models.needs_translation_without_fp16) {
+        return {};
+    }
+    return models.native_fp16
+               ? Lsfg4Panel::tr("On GPUs without FP16, LSFG 3.1 with this file needs Vulkan 1.2 "
+                                "or both shader float controls and SPIR-V 1.4.")
+               : Lsfg4Panel::tr("LSFG 3.1 with this file needs Vulkan 1.2 or both shader float "
+                                "controls and SPIR-V 1.4.");
 }
 
 auto ModelStamp(const QString& path) {
@@ -219,7 +262,11 @@ bool Lsfg4Panel::ImportInProgress() const {
 }
 
 void Lsfg4Panel::WaitForImport() {
-    status->SetMessage(tr("Another import is in progress. This panel will refresh automatically."));
+    status->SetMessage(
+        tr("Another import is in progress. This panel refreshes automatically. If it stays "
+           "locked, remove Lossless.dll.lock from the model folder only after confirming "
+           "no import is active on any computer."),
+        Tone::Info, QDir::toNativeSeparators(destination + QStringLiteral(".lock")));
     scanning = true;
     steam->setEnabled(false);
     browse->setEnabled(false);
@@ -271,6 +318,12 @@ void Lsfg4Panel::Scan() {
         if (result.models.fp16_only && selected == FrameGenType::Lsfg) {
             status->SetMessage(tr("LSFG 3.1 detected. This file requires a GPU with FP16 support."),
                                Tone::Warning, destination);
+        } else if (selected == FrameGenType::Lsfg &&
+                   result.models.needs_translation_without_fp16) {
+            const auto summary = result.models.lsfg4 ? tr("LSFG 3.1 and 4.0 detected.")
+                                                     : tr("Only LSFG 3.1 detected.");
+            status->SetMessage(summary + QLatin1Char(' ') + TranslationRequirement(result.models),
+                               Tone::Info, destination);
         } else if (result.models.classic && result.models.lsfg4) {
             status->SetMessage(tr("LSFG 3.1 and 4.0 detected. No further import needed."),
                                Tone::Ready, destination);
@@ -282,11 +335,14 @@ void Lsfg4Panel::Scan() {
             status->SetMessage(tr("The Steam file requires a GPU with FP16 support for LSFG 3.1."),
                                Tone::Warning, steam_path);
         } else if (!steam_path.isEmpty()) {
-            status->SetMessage(
+            QString summary =
                 result.available.classic && result.available.lsfg4
                     ? tr("Found LSFG 3.1 and 4.0 in Steam. Import once to use either model.")
-                    : tr("Found a compatible Lossless.dll in Steam for the selected model."),
-                Tone::Info, steam_path);
+                    : tr("Found Lossless.dll in Steam for the selected model.");
+            if (selected == FrameGenType::Lsfg && result.available.needs_translation_without_fp16) {
+                summary += QLatin1Char(' ') + TranslationRequirement(result.available);
+            }
+            status->SetMessage(summary, Tone::Info, steam_path);
         } else if (result.installed == LosslessStatus::FileTooLarge || result.too_large) {
             status->SetMessage(tr("File exceeds the import size limit. See the Graphics guide "
                                   "for manual LSFG 3.1 setup."), Tone::Warning);
@@ -390,6 +446,10 @@ void Lsfg4Panel::Import(const QString& path) {
         if (models.fp16_only && !previous.fp16_only) {
             details += tr(" With this file, LSFG 3.1 requires a GPU with FP16 support.");
         }
+        const auto requirement = TranslationRequirement(models);
+        if (!requirement.isEmpty()) {
+            details += QLatin1Char(' ') + requirement;
+        }
         if (previous.lsfg4 && !models.lsfg4) {
             details += tr(" The replacement removes LSFG 4.0 support.");
         }
@@ -462,12 +522,13 @@ void Lsfg4Panel::AddToSettings(Spotlight::SettingsPage* page, int category, QWid
 
 void Lsfg4Panel::OpenDialog(QWidget* parent) {
     ModelDialog dialog(parent);
+    dialog.setProperty(Spotlight::ScrollableBodyProperty, true);
     auto* root = GraphicsPanel::DialogLayout(&dialog, tr("Frame generation"), 520);
     auto* panel = new Lsfg4Panel(&dialog);
     panel->SetRequirements(Settings::values.frame_gen_type.GetValue(),
                            Settings::values.renderer_backend.GetValue(),
                            Settings::values.hdr_mode.GetValue(), false);
-    root->addWidget(panel);
+    root->addWidget(new ModelScrollArea(panel));
     GraphicsPanel::DialogButtons(root, &dialog, tr("Close"), {});
     dialog.exec();
 }
