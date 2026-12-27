@@ -123,6 +123,7 @@ add_library(shader_recompiler STATIC
     frontend/maxwell/translate/impl/integer_floating_point_conversion.cpp
     frontend/maxwell/translate/impl/integer_funnel_shift.cpp
     frontend/maxwell/translate/impl/integer_minimum_maximum.cpp
+    frontend/maxwell/translate/impl/integer_multiply.cpp
     frontend/maxwell/translate/impl/integer_popcount.cpp
     frontend/maxwell/translate/impl/integer_scaled_add.cpp
     frontend/maxwell/translate/impl/integer_set_predicate.cpp
@@ -205,6 +206,10 @@ add_library(shader_recompiler STATIC
     varying_state.h)
 
 target_link_libraries(shader_recompiler PUBLIC common fmt::fmt sirit::sirit)
+
+if (LICHII_ENABLE_VTX_HLE)
+    add_subdirectory(vtx)
+endif()
 
 if (MSVC)
     target_compile_options(shader_recompiler PRIVATE
