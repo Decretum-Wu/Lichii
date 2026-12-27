@@ -466,9 +466,15 @@ void Recorder::CopyCommands(u64 cmd_va, s32 count, u64 handles_va) {
         const size_t base = cb->words.size();
         RecordReader reader{source->words.data(), source->words.size()};
         while (const RecordHeader* header = reader.Next()) {
-            u64* copy = impl->AllocRecord(*cb, RecordOp(header), header->flags,
-                                          RecordPayloadSize(header), COMMAND_RESERVE);
-            std::memcpy(copy + 1, header + 1, RecordPayloadSize(header));
+            const Op op = RecordOp(header);
+            const u32 size = RecordPayloadSize(header);
+            u64* copy = impl->AllocRecord(*cb, op, header->flags, size, COMMAND_RESERVE);
+            std::memcpy(copy + 1, header + 1, size);
+            if ((op == Op::SetTexturePool || op == Op::SetSamplerPool) &&
+                size >= sizeof(SetPoolPayload)) {
+                const auto* pool = RecordPayload<SetPoolPayload>(header);
+                (op == Op::SetTexturePool ? cb->tex_base : cb->samp_base) = pool->base;
+            }
         }
         for (Action action : source->actions) {
             action.word += static_cast<u32>(base);
