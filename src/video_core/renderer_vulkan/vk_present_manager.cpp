@@ -274,9 +274,11 @@ Frame* PresentManager::GetRenderFrame() {
     Frame* frame = free_queue.front();
 
     // Wait for the presentation to be finished so all frame resources are free
-    if (frame->present_done.Wait() == VK_ERROR_DEVICE_LOST) {
+    const VkResult status = frame->present_done.Wait();
+    if (status == VK_ERROR_DEVICE_LOST) {
         device.ReportLoss();
     }
+    vk::Check(status);
     blocked_time.fetch_add((std::chrono::steady_clock::now() - waiting).count(),
                            std::memory_order_relaxed);
     Common::Nx2Activity::NoteDisplayWait(Common::Nx2Activity::DisplayWait::FreeFrame, waiting);

@@ -519,7 +519,7 @@ struct InFlight {
     bool is_present{};
     bool queue_finish_marker{};
     bool queue_finish_observed{};
-    bool queue_finish_wait_error{};
+    bool wait_error_reported{};
     VkSemaphore semaphore{VK_NULL_HANDLE};
     u64 value{};
     u64 gpu_submitted_value{0};
@@ -1550,6 +1550,9 @@ struct Context::Impl {
     void WaitFlight(u64 seq);
     void WaitPreviousFlights(u64 seq);
     void WaitTimelines(std::span<const VkSemaphore> semaphores, std::span<const u64> values);
+    VkResult WaitSubmittedTimeline(InFlight& flight, VkSemaphore semaphore, u64 value,
+                                   bool poll_once = false);
+    [[nodiscard]] VkResult WaitSubmittedFence(const vk::Fence& fence);
 
     void Enqueue(Command&& command, std::shared_ptr<InFlight> flight);
     void ReplayMain();

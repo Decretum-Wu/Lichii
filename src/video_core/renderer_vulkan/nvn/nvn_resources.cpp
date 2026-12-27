@@ -296,7 +296,7 @@ void Context::Impl::ImmediateSubmit(const std::function<void(vk::CommandBuffer)>
         }
         vk::Check(queue.Submit(submit_info, *fence));
     }
-    vk::Check(fence.Wait());
+    vk::Check(WaitSubmittedFence(fence));
     std::scoped_lock lock{free_commands_mutex};
     free_command_buffers.push_back(raw);
 }

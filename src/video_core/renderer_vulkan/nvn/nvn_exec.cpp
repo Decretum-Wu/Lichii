@@ -1182,17 +1182,7 @@ void Recorder::Abort() {
     std::erase_if(impl.submit_batch.marks,
                   [&](const Context::Impl::SubmitBatch::Mark& m) { return m.flight == &flight; });
     if (flight.gpu_submitted_value != 0) {
-        const VkSemaphore semaphore = *queue.timeline;
-        const u64 value = flight.gpu_submitted_value;
-        const VkSemaphoreWaitInfo wait_info{
-            .sType = VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO,
-            .pNext = nullptr,
-            .flags = 0,
-            .semaphoreCount = 1,
-            .pSemaphores = &semaphore,
-            .pValues = &value,
-        };
-        void(impl.dld.vkWaitSemaphores(impl.logical, &wait_info, 5'000'000'000ull));
+        impl.WaitSubmittedTimeline(flight, *queue.timeline, flight.gpu_submitted_value);
     }
     for (const auto& storage : flight.touched) {
         storage->current_layout = VK_IMAGE_LAYOUT_UNDEFINED;
@@ -8667,23 +8657,7 @@ u64 Recorder::SubmitForWait() {
 }
 
 void Recorder::WaitForSegment(u64 value) {
-    const VkSemaphore semaphore = *queue.timeline;
-    const VkSemaphoreWaitInfo wait_info{
-        .sType = VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO,
-        .pNext = nullptr,
-        .flags = 0,
-        .semaphoreCount = 1,
-        .pSemaphores = &semaphore,
-        .pValues = &value,
-    };
-    for (;;) {
-        const VkResult result = impl.dld.vkWaitSemaphores(impl.logical, &wait_info, 20'000'000);
-        if (result == VK_TIMEOUT) {
-            continue;
-        }
-        vk::Check(result);
-        break;
-    }
+    vk::Check(impl.WaitSubmittedTimeline(flight, *queue.timeline, value));
 }
 
 void Recorder::MaybeSubmitEarly() {
@@ -9143,17 +9117,8 @@ void Context::Impl::FailSubmitJob(SubmitJob& job) {
         if (!mark.flight) {
             continue;
         }
-        if (mark.flight->gpu_submitted_value != 0 &&
-            !device_lost.load(std::memory_order_acquire)) {
-            const VkSemaphoreWaitInfo wait_info{
-                .sType = VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO,
-                .pNext = nullptr,
-                .flags = 0,
-                .semaphoreCount = 1,
-                .pSemaphores = &mark.semaphore,
-                .pValues = &mark.flight->gpu_submitted_value,
-            };
-            void(dld.vkWaitSemaphores(logical, &wait_info, 5'000'000'000ull));
+        if (mark.flight->gpu_submitted_value != 0) {
+            WaitSubmittedTimeline(*mark.flight, mark.semaphore, mark.flight->gpu_submitted_value);
         }
         FailFlight(*mark.flight);
     }

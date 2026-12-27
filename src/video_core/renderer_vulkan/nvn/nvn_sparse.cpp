@@ -1134,15 +1134,11 @@ VkResult Context::Impl::SubmitSparseBind(VkBindSparseInfo info,
     }
     if (result == VK_SUCCESS && !queued) {
         const auto begin = std::chrono::steady_clock::now();
-        result = fence.Wait();
+        result = WaitSubmittedFence(fence);
         const auto wait = std::chrono::steady_clock::now() - begin;
         if (wait >= std::chrono::milliseconds{20}) {
             LOG_INFO(Render_Vulkan, "[nvn] sparse residency fence: {:.1f} ms, {} image binds",
                      std::chrono::duration<double, std::milli>(wait).count(), image_binds);
-        }
-        if (result != VK_SUCCESS && result != VK_ERROR_DEVICE_LOST) {
-            std::scoped_lock lock{submit_mutex};
-            result = device.GetLogical().WaitIdle();
         }
     }
     if (result == VK_ERROR_DEVICE_LOST) {

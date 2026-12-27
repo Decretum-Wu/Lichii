@@ -125,6 +125,18 @@ TEST_CASE("Externally submitted frames retire on the presentation fence",
     REQUIRE(capacity > 0);
     REQUIRE_FALSE(presenter.UsesPresentThread());
 
+    SECTION("A failed blocking fence wait never resets or takes the frame") {
+        const auto wait = dld.vkWaitForFences;
+        SCOPE_EXIT {
+            dld.vkWaitForFences = wait;
+        };
+        dld.vkWaitForFences = [](VkDevice, u32, const VkFence*, VkBool32, u64) {
+            return VK_ERROR_OUT_OF_HOST_MEMORY;
+        };
+        REQUIRE_THROWS_AS(presenter.GetRenderFrame(), vk::Exception);
+        CHECK(presenter.FreeFrames() == capacity);
+    }
+
     SECTION("Blocking acquisition retains every frame when resetting its fence fails") {
         {
             const auto reset = dld.vkResetFences;
@@ -175,6 +187,7 @@ TEST_CASE("Externally submitted frames retire on the presentation fence",
         REQUIRE(frame->present_done.Wait(2'000'000'000) == VK_SUCCESS);
         presenter.EnablePresentThread();
         REQUIRE(presenter.UsesPresentThread());
+        presenter.DrainForResize();
     }
 #endif
 

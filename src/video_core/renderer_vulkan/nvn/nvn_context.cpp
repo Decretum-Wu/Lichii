@@ -760,9 +760,26 @@ Context::Impl::~Impl() {
     if (present_target) {
         present_target->Drain();
     }
-    {
-        std::scoped_lock lock{submit_mutex};
-        void(device.GetLogical().WaitIdle());
+    bool reported_idle_error = false;
+    for (;;) {
+        VkResult result;
+        {
+            std::scoped_lock lock{submit_mutex};
+            result = device.GetLogical().WaitIdle();
+        }
+        if (result == VK_SUCCESS) {
+            break;
+        }
+        if (result == VK_ERROR_DEVICE_LOST) {
+            NoteDeviceLost("waiting for replay shutdown");
+            break;
+        }
+        if (!reported_idle_error) {
+            LOG_ERROR(Render_Vulkan, "[nvn] shutdown wait failed: {}; retrying",
+                      static_cast<int>(result));
+            reported_idle_error = true;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds{2});
     }
     RetireSparseBinds(true);
     complete_cv.notify_all();
@@ -1668,6 +1685,70 @@ void Context::Impl::ReleaseFlight(InFlight& flight, bool gpu_complete) {
     }
 }
 
+VkResult Context::Impl::WaitSubmittedTimeline(InFlight& flight, VkSemaphore semaphore, u64 value,
+                                              bool poll_once) {
+    const VkSemaphoreWaitInfo wait_info{
+        .sType = VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO,
+        .semaphoreCount = 1,
+        .pSemaphores = &semaphore,
+        .pValues = &value,
+    };
+    while (!device_lost.load(std::memory_order_acquire)) {
+        const VkResult result = dld.vkWaitSemaphores(logical, &wait_info, 20'000'000);
+        if (result == VK_SUCCESS) {
+            return result;
+        }
+        if (result == VK_ERROR_DEVICE_LOST) {
+            NoteDeviceLost("waiting for a submission to complete");
+            break;
+        }
+        if (result != VK_TIMEOUT) {
+            u64 reached{};
+            const VkResult status = dld.vkGetSemaphoreCounterValue(logical, semaphore, &reached);
+            if (status == VK_SUCCESS && reached >= value) {
+                return VK_SUCCESS;
+            }
+            if (status == VK_ERROR_DEVICE_LOST) {
+                NoteDeviceLost("checking a submission after a failed wait");
+                break;
+            }
+            if (!flight.wait_error_reported) {
+                LOG_ERROR(Render_Vulkan, "[nvn] wait for seq {} failed: {}; retrying", flight.seq,
+                          static_cast<int>(result));
+                flight.wait_error_reported = true;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds{2});
+        }
+        if (poll_once) {
+            return VK_TIMEOUT;
+        }
+    }
+    return VK_ERROR_DEVICE_LOST;
+}
+
+VkResult Context::Impl::WaitSubmittedFence(const vk::Fence& fence) {
+    bool reported = false;
+    for (;;) {
+        const VkResult result = fence.Wait(20'000'000);
+        if (result == VK_SUCCESS || result == VK_ERROR_DEVICE_LOST) {
+            return result;
+        }
+        if (result == VK_TIMEOUT) {
+            continue;
+        }
+        const VkResult status = fence.GetStatus();
+        if (status == VK_SUCCESS || status == VK_ERROR_DEVICE_LOST) {
+            return status;
+        }
+        if (!reported) {
+            LOG_ERROR(Render_Vulkan, "[nvn] fence wait failed: {}; retrying",
+                      static_cast<int>(result));
+            reported = true;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds{2});
+    }
+}
+
 void Context::Impl::CompleteMain() {
     VC::FrameReportClock report_clock;
     for (;;) {
@@ -1712,44 +1793,10 @@ void Context::Impl::CompleteMain() {
                 break;
             }
         }
-        bool gpu_complete = false;
-        if (flight->semaphore != VK_NULL_HANDLE) {
-            const VkSemaphore semaphore = flight->semaphore;
-            const u64 value = flight->value;
-            const VkSemaphoreWaitInfo wait_info{
-                .sType = VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO,
-                .pNext = nullptr,
-                .flags = 0,
-                .semaphoreCount = 1,
-                .pSemaphores = &semaphore,
-                .pValues = &value,
-            };
-            while (!device_lost.load(std::memory_order_acquire)) {
-                const VkResult result = dld.vkWaitSemaphores(logical, &wait_info, 20'000'000);
-                if (queue_finish_only && result != VK_SUCCESS && result != VK_ERROR_DEVICE_LOST) {
-                    if (result != VK_TIMEOUT) {
-                        if (!flight->queue_finish_wait_error) {
-                            LOG_ERROR(Render_Vulkan, "[nvn] queue finish wait for seq {} failed: {}",
-                                      flight->seq, static_cast<int>(result));
-                            flight->queue_finish_wait_error = true;
-                        }
-                        std::this_thread::sleep_for(std::chrono::milliseconds{2});
-                    }
-                    break;
-                }
-                if (result == VK_TIMEOUT) {
-                    continue;
-                }
-                if (result == VK_ERROR_DEVICE_LOST) {
-                    NoteDeviceLost("waiting for a submission to complete");
-                } else if (result != VK_SUCCESS) {
-                    LOG_ERROR(Render_Vulkan, "[nvn] waiting for seq {} failed: {}", flight->seq,
-                              static_cast<int>(result));
-                }
-                gpu_complete = result == VK_SUCCESS;
-                break;
-            }
-        }
+        const bool gpu_complete =
+            flight->semaphore != VK_NULL_HANDLE &&
+            WaitSubmittedTimeline(*flight, flight->semaphore, flight->value, queue_finish_only) ==
+                VK_SUCCESS;
         if (queue_finish_only) {
             if (!gpu_complete && !device_lost.load(std::memory_order_acquire)) {
                 continue;
