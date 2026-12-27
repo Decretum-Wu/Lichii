@@ -92,6 +92,9 @@ public:
     u8* Pointer(u64 va) override {
         return stopped.load(std::memory_order_relaxed) ? nullptr : memory.GetPointerSilent(va);
     }
+    u8* GetSpan(u64 va, size_t size) override {
+        return stopped.load(std::memory_order_relaxed) ? nullptr : memory.GetSpan(va, size);
+    }
     Common::HostMemory* HostMemoryBacking() override {
         return &host_memory;
     }

@@ -98,6 +98,9 @@ public:
     u8* Pointer(u64 va) override {
         return Find(va, 1);
     }
+    u8* GetSpan(u64 va, size_t size) override {
+        return Find(va, size);
+    }
 
 private:
     struct Region {

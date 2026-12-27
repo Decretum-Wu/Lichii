@@ -105,14 +105,7 @@ const u8* Context::Impl::GuestPointer(u64 address, u64 size) const {
     if (!memory || size == 0) {
         return nullptr;
     }
-    const u8* pointer = memory->Pointer(address);
-    if (!pointer) {
-        return nullptr;
-    }
-    if (size > 1 && memory->Pointer(address + size - 1) != pointer + (size - 1)) {
-        return nullptr;
-    }
-    return pointer;
+    return memory->GetSpan(address, size);
 }
 
 void Context::Impl::CountHostRuns(u64 address, u64 size, u64& runs, u64& first_break) const {
@@ -410,9 +403,12 @@ std::optional<Context::Impl::ChunkWindow> Context::Impl::ImportWindow(u64 addres
     u8* const base = host - (address - pool_begin);
     const auto mapped_like_base = [&](u64 page) {
         const auto delta = static_cast<std::ptrdiff_t>(page - pool_begin);
-        return memory->Pointer(page) == base + delta &&
-               memory->Pointer(page + align - 1) == base + delta + align - 1;
+        return memory->GetSpan(page, align) == base + delta;
     };
+    if ((pool_begin != address && !mapped_like_base(pool_begin)) ||
+        (pool_end != address + size && !mapped_like_base(pool_end - align))) {
+        return std::nullopt;
+    }
     u64 low = pool_begin;
     while (low > window_begin && mapped_like_base(low - align)) {
         low -= align;

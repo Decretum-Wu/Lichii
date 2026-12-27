@@ -25,6 +25,9 @@ public:
     virtual bool Read(u64 va, void* dst, size_t size) = 0;
     virtual bool Write(u64 va, const void* src, size_t size) = 0;
     virtual u8* Pointer(u64 va) = 0;
+    [[nodiscard]] virtual u8* GetSpan(u64, size_t) {
+        return nullptr;
+    }
 
     [[nodiscard]] virtual Common::HostMemory* HostMemoryBacking() {
         return nullptr;

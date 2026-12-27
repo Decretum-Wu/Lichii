@@ -72,6 +72,9 @@ public:
     u8* Pointer(u64 va) override {
         return Find(va, 1);
     }
+    u8* GetSpan(u64 va, size_t size) override {
+        return Find(va, size);
+    }
     u64 Track(u64 va, u64) override {
         return track_writes ? va : 0;
     }
@@ -224,6 +227,58 @@ bool Near(u8 value, int expected) {
     return std::abs(int(value) - expected) <= 1;
 }
 
+}
+
+TEST_CASE("NVN pool uploads follow remapped middle pages", "[nvn][guest-span]") {
+    constexpr size_t page = 4096;
+    struct SplitMemory final : VC::GuestMemory {
+        std::array<u8, 4 * page> bytes{};
+
+        u8* Pointer(u64 va) override {
+            constexpr std::array order{0, 2, 1, 3};
+            const u64 offset = va - BUFFER_POOL_VA;
+            return offset < bytes.size() ? bytes.data() + order[offset / page] * page + offset % page
+                                         : nullptr;
+        }
+        bool Read(u64 va, void* dst, size_t size) override {
+            for (size_t i = 0; i < size; ++i) {
+                const u8* src = Pointer(va + i);
+                if (!src) {
+                    return false;
+                }
+                static_cast<u8*>(dst)[i] = *src;
+            }
+            return true;
+        }
+        bool Write(u64, const void*, size_t) override {
+            return false;
+        }
+    } memory;
+    for (size_t i = 0; i < 4; ++i) {
+        memory.bytes[i * page] = static_cast<u8>(10 + i);
+    }
+
+    auto vulkan = std::make_unique<HeadlessVulkan>();
+    FakeMemory linear;
+    u8* const host = linear.Add(BUFFER_POOL_VA, memory.bytes.size());
+    using Impl = Vulkan::Nvn::Context::Impl;
+    auto impl = std::make_unique<Impl>(*vulkan->device, vulkan->submit_mutex, nullptr,
+                                       Vulkan::Nvn::ContextOptions{});
+    impl->guest = &linear;
+    CHECK(impl->GuestPointer(BUFFER_POOL_VA + 1, memory.bytes.size() - 1) == host + 1);
+    CHECK(impl->GuestPointer(BUFFER_POOL_VA, 0) == nullptr);
+    impl->guest = &memory;
+    Vulkan::Nvn::Pool pool;
+    pool.address = BUFFER_POOL_VA;
+    pool.size = memory.bytes.size();
+    pool.buffer = impl->CreateHostBuffer(pool.size, VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+                                         Vulkan::MemoryUsage::Download);
+    const Impl::PoolUpload ranges[] = {{&pool, 0, pool.size}};
+    REQUIRE(impl->UploadPoolRanges(ranges, false));
+    pool.buffer.Invalidate();
+    const auto out = pool.buffer.Mapped();
+    CHECK(std::array{out[0], out[page], out[2 * page], out[3 * page]} ==
+          std::array<u8, 4>{10, 12, 11, 13});
 }
 
 TEST_CASE("NVN cubemap views cover six faces whatever layer count they name", "[nvn][draw]") {
