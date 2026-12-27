@@ -27,11 +27,12 @@ inline void KeepKnownRouting(Shader::IR::Program& program, u64 shader_hash) {
 }
 
 /// The stages whose accesses with one possible buffer go straight to it on NVIDIA. Searching every
-/// bound buffer at each access took its driver 9 to 13 s per Ocarina tree pipeline, against 2 s.
-/// The other graphics stages call one shared search instead.
+/// bound buffer at each access took its driver 9 to 13 s per Ocarina tree pipeline, against 2 s,
+/// and up to 4.5 s per vertex and fragment pipeline, against 1 s.
 [[nodiscard]] constexpr bool RoutesSingleCandidates(Shader::Stage stage) noexcept {
     return stage == Shader::Stage::Compute || stage == Shader::Stage::Task ||
-           stage == Shader::Stage::Mesh;
+           stage == Shader::Stage::Mesh || stage == Shader::Stage::VertexB ||
+           stage == Shader::Stage::Fragment;
 }
 
 inline std::vector<u32> EmitPipelineShader(const Shader::Profile& profile,

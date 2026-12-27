@@ -131,6 +131,13 @@ void BufferCache<P>::TickFrame() {
         return;
     }
     runtime.TickFrame(slot_buffers);
+    for (const DAddr addr : deferred_cuts) {
+        if (const BufferId id = page_table[addr >> CACHING_PAGEBITS]) {
+            DownloadBufferMemory(slot_buffers[id]);
+            DeleteBuffer(id);
+        }
+    }
+    deferred_cuts.clear();
     frame_created_buffers.clear();
     ResetNativeUniformUploadHistory();
     static const bool mem_trace = std::getenv("EDEN_NX2_MEM_TRACE") != nullptr;
@@ -253,7 +260,7 @@ bool BufferCache<P>::NeedsFullFrameTick() const noexcept {
     if (!channel_state) {
         return false;
     }
-    return buffer_bytes >= 1_GiB || (frame_tick % 600 == 0);
+    return !deferred_cuts.empty() || buffer_bytes >= 1_GiB || (frame_tick % 600 == 0);
 }
 
 template <class P>
@@ -5417,9 +5424,15 @@ typename BufferCache<P>::OverlapResult BufferCache<P>::ResolveOverlaps(DAddr dev
             const DAddr shared_end =
                 (std::min)(overlap_device_addr + overlap.SizeBytes(), wanted_end);
             if (shared_end <= shared_begin + CACHING_PAGESIZE) {
-                overlap.Pick();
-                cut_ids.push_back(overlap_id);
-                continue;
+                if (!VideoCommon::GpuSplit::LendsToRender() ||
+                    !IsRegionGpuModified(overlap_device_addr, overlap.SizeBytes())) {
+                    overlap.Pick();
+                    cut_ids.push_back(overlap_id);
+                    continue;
+                }
+                // GPUBack holds the cache lock and the copy would be in its unfinished packet.
+                // Join on the GPU instead; GPURender downloads and cuts the result at TickFrame.
+                deferred_cuts.push_back(overlap_device_addr);
             }
         }
         overlap_ids.push_back(overlap_id);
@@ -5473,7 +5486,7 @@ void BufferCache<P>::JoinOverlap(BufferId new_buffer_id, BufferId overlap_id,
     new_buffer.MarkUsage(copies[0].dst_offset, copies[0].size);
     runtime.CopyBuffer(new_buffer, overlap, copies, true);
 #ifdef LICHII_LEGACY
-    if (immediately_free)
+    if (immediately_free && !VideoCommon::GpuSplit::LendsToRender())
         runtime.Finish();
 #endif
     DeleteBuffer(overlap_id, true);
@@ -6226,7 +6239,7 @@ void BufferCache<P>::DeleteBuffer(BufferId buffer_id, bool do_not_mark) {
         }
     }
 #ifdef LICHII_LEGACY
-    if (!do_not_mark || !immediately_free)
+    if (!do_not_mark || !immediately_free || VideoCommon::GpuSplit::LendsToRender())
 #endif
         delayed_destruction_ring.Push(std::move(slot_buffers[buffer_id]));
 
