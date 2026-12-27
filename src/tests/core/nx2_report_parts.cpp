@@ -46,6 +46,7 @@
 #include "video_core/renderer_base.h"
 #ifdef LICHII_ENABLE_VTX_HLE
 #include "video_core/renderer_vulkan/vtx_device_requirements.h"
+#undef small
 #endif
 
 using namespace std::chrono_literals;
