@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include <bit>
 #include <memory>
 #include <thread>
 #include <utility>
@@ -8,6 +9,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include "common/scope_exit.h"
+#include "common/settings.h"
 #include "core/core.h"
 #include "core/device_memory.h"
 #include "tests/core/system_test_context.h"
@@ -17,6 +19,7 @@
 #include "video_core/memory_manager.h"
 #include "video_core/nx2_fast_draw.h"
 #include "video_core/rasterizer_interface.h"
+#include "video_core/renderer_vulkan/fixed_pipeline_state.h"
 
 namespace {
 
@@ -136,6 +139,44 @@ struct FastDrawFixture {
 };
 
 } // namespace
+
+TEST_CASE("Maxwell alpha comparisons keep exact Switch 1 High thresholds",
+          "[video_core][vulkan][alpha_reference]") {
+    using Op = Maxwell3D::Regs::ComparisonOp;
+    FastDrawFixture f;
+    const auto accuracy = Settings::values.current_gpu_accuracy;
+    const bool switch2 = Settings::CurrentProgramIsSwitch2();
+    SCOPE_EXIT {
+        Settings::values.current_gpu_accuracy = accuracy;
+        Settings::SetCurrentProgramIsSwitch2(switch2);
+    };
+    Settings::values.current_gpu_accuracy = Settings::GpuAccuracy::High;
+    Settings::SetCurrentProgramIsSwitch2(false);
+    Vulkan::FixedPipelineState state{};
+    Vulkan::DynamicFeatures features{};
+    auto& regs = f.maxwell3d.regs;
+    const auto reference = [&](Op op) {
+        regs.alpha_test_func = op;
+        state.Refresh(f.maxwell3d, features);
+        return state.alpha_test_ref;
+    };
+    regs.alpha_test_ref = 0.5f;
+    regs.alpha_test_enabled = 0;
+    CHECK(reference(Op::Equal_GL) == 0);
+    regs.alpha_test_enabled = 1;
+    CHECK(reference(Op::Always_GL) == 0);
+    CHECK(reference(Op::Never_D3D) == 0);
+    CHECK(reference(Op::Equal_GL) == 0x3f000000);
+    regs.alpha_test_ref = std::bit_cast<f32>(0x3f000001u);
+    CHECK(reference(Op::Less_D3D) == 0x3f000001);
+
+    constexpr u32 rounded = std::bit_cast<u32>(128.0f / 255.0f);
+    Settings::SetCurrentProgramIsSwitch2(true);
+    CHECK(reference(Op::Equal_GL) == rounded);
+    Settings::SetCurrentProgramIsSwitch2(false);
+    Settings::values.current_gpu_accuracy = Settings::GpuAccuracy::Low;
+    CHECK(reference(Op::Equal_GL) == rounded);
+}
 
 TEST_CASE("Fast draw keeps the serial across draws that change only draw parameters",
           "[fast_draw]") {
