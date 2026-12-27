@@ -13,6 +13,10 @@ namespace Service::News {
 
 void EnsureBuiltinNewsLoaded();
 
+/// Ends a refresh that is still running and waits for it. The next EnsureBuiltinNewsLoaded starts
+/// it again if it had not finished.
+void StopBuiltinNewsRefresh();
+
     std::vector<u8> BuildMsgpack(std::string_view title, std::string_view body,
                                  std::string_view topic_name,
                                  u64 published_at,

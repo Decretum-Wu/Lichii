@@ -22,6 +22,7 @@
 #include "common/httplib.h"
 
 #include "common/net/ca_store.h"
+#include "common/net/stoppable_send.h"
 
 namespace Common::Net {
 
@@ -287,12 +288,15 @@ std::vector<Release> Release::ListFromJson(const std::string_view& json, const s
     return {};
 }
 
-RequestResult Fetch(const std::string& url, const std::string& path) {
+RequestResult Fetch(const std::string& url, const std::string& path, std::stop_token stop) {
     try {
         constexpr std::size_t timeout_seconds = 15;
+        // A stop can't end the connecting, so whoever may ask for one waits less for it.
+        constexpr std::size_t stoppable_connection_seconds = 2;
 
         std::unique_ptr<httplib::Client> client = std::make_unique<httplib::Client>(url);
-        client->set_connection_timeout(timeout_seconds);
+        client->set_connection_timeout(stop.stop_possible() ? stoppable_connection_seconds
+                                                            : timeout_seconds);
         client->set_read_timeout(timeout_seconds);
         client->set_write_timeout(timeout_seconds);
 
@@ -310,8 +314,11 @@ RequestResult Fetch(const std::string& url, const std::string& path) {
         };
 
         client->set_follow_location(true);
-        httplib::Result result = client->send(request);
+        httplib::Result result = StoppableSend(*client, std::move(request), stop);
 
+        if (stop.stop_requested()) {
+            return {};
+        }
         if (!result) {
             LOG_ERROR(Common, "GET to {}{} failed: {}", url, path,
                       httplib::to_string(result.error()));
@@ -370,11 +377,11 @@ ReleaseResult GetRelease(std::string_view tag) {
     return {.release = std::move(release), .ok = true, .status = response.status};
 }
 
-std::optional<std::string> GetReleasesBody() {
+std::optional<std::string> GetReleasesBody(std::stop_token stop) {
     const auto releases_path = Common::g_build_auto_update_api_path;
     const auto url = fmt::format("https://{}", Common::g_build_auto_update_stable_api);
 
-    return MakeRequest(url, releases_path);
+    return Fetch(url, releases_path, std::move(stop)).body;
 }
 
 } // namespace Common::Net

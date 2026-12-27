@@ -10,6 +10,8 @@
 #include "common/fs/file.h"
 #include "common/fs/path_util.h"
 #include "common/logging.h"
+#include "common/net/stoppable_send.h"
+#include "common/polyfill_thread.h"
 
 #include <boost/algorithm/string/replace.hpp>
 #include <boost/regex.hpp>
@@ -19,6 +21,8 @@
 
 #include "common/httplib.h"
 
+#include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cstring>
 #include <filesystem>
@@ -78,7 +82,8 @@ std::vector<u8> TryLoadFromDisk(const std::filesystem::path& path) {
 }
 
 // TODO(crueter): Migrate to use Common::Net
-std::vector<u8> DownloadImage(const std::string& url_path, const std::filesystem::path& cache_path) {
+std::vector<u8> DownloadImage(const std::string& url_path, const std::filesystem::path& cache_path,
+                              const std::stop_token& stop) {
     LOG_DEBUG(Service_BCAT, "Downloading image: https://eden-emu.dev{}", url_path);
     try {
         httplib::Client cli("https://eden-emu.dev");
@@ -88,7 +93,10 @@ std::vector<u8> DownloadImage(const std::string& url_path, const std::filesystem
 
         Common::Net::ConfigureCaStore(cli);
 
-        if (auto res = cli.Get(url_path); res && res->status == 200 && !res->body.empty()) {
+        httplib::Request request;
+        request.method = "GET";
+        request.path = url_path;
+        if (auto res = Common::Net::StoppableSend(cli, std::move(request), stop); res && res->status == 200 && !res->body.empty()) {
             std::vector<u8> data(res->body.begin(), res->body.end());
 
             std::error_code ec;
@@ -111,7 +119,7 @@ std::vector<u8> LoadDefaultLogo(bool large) {
     auto data = TryLoadFromDisk(path);
     if (!data.empty()) return data;
 
-    return DownloadImage(url, path);
+    return DownloadImage(url, path, {});
 }
 
 void LoadDefaultLogos() {
@@ -122,7 +130,7 @@ void LoadDefaultLogos() {
     default_logo_large = LoadDefaultLogo(true);
 }
 
-std::vector<u8> GetNewsImage(std::string_view news_id, bool large) {
+std::vector<u8> GetNewsImage(std::string_view news_id, bool large, const std::stop_token& stop = {}) {
     const std::string id_str{news_id};
 
     {
@@ -138,7 +146,10 @@ std::vector<u8> GetNewsImage(std::string_view news_id, bool large) {
 
     if (data.empty()) {
         const std::string url = fmt::format("/news/{}_{}.jpg", id_str, large ? "large" : "small");
-        data = DownloadImage(url, cache_path);
+        data = DownloadImage(url, cache_path, stop);
+        if (stop.stop_requested()) {
+            return data;
+        }
     }
 
     if (data.empty()) {
@@ -154,9 +165,9 @@ std::vector<u8> GetNewsImage(std::string_view news_id, bool large) {
     return data;
 }
 
-void PreloadNewsImages(const std::vector<u32>& news_ids) {
-    std::vector<std::future<void>> futures;
-    futures.reserve(news_ids.size() * 2);
+void PreloadNewsImages(const std::vector<u32>& news_ids, const std::stop_token& stop) {
+    std::vector<std::pair<std::string, bool>> images;
+    images.reserve(news_ids.size() * 2);
 
     for (const u32 id : news_ids) {
         const std::string id_str = fmt::format("{}", id);
@@ -174,11 +185,20 @@ void PreloadNewsImages(const std::vector<u32>& news_ids) {
             continue;
         }
 
-        futures.push_back(std::async(std::launch::async, [id_str]() {
-            GetNewsImage(id_str, false);
-        }));
-        futures.push_back(std::async(std::launch::async, [id_str]() {
-            GetNewsImage(id_str, true);
+        images.emplace_back(id_str, false);
+        images.emplace_back(id_str, true);
+    }
+
+    // A stop waits for the downloads that are still connecting, so only a few run at once.
+    constexpr std::size_t max_downloads = 8;
+    std::atomic<std::size_t> next{};
+    std::vector<std::future<void>> futures;
+    for (std::size_t i = 0; i < (std::min)(max_downloads, images.size()); ++i) {
+        futures.push_back(std::async(std::launch::async, [&] {
+            for (std::size_t image = next++; image < images.size() && !stop.stop_requested();
+                 image = next++) {
+                GetNewsImage(images[image].first, images[image].second, stop);
+            }
         }));
     }
 
@@ -288,16 +308,21 @@ std::string FormatBody(std::string body, const std::string_view &title) {
     return body;
 }
 
-void ImportReleases(const std::vector<Common::Net::Release> &releases) {
+void ImportReleases(const std::vector<Common::Net::Release> &releases,
+                    const std::stop_token& stop = {}) {
     std::vector<u32> news_ids;
     for (const auto& rel : releases) {
         const u32 news_id = u32(rel.id & 0x7FFFFFFF);
         news_ids.push_back(news_id);
     }
 
-    PreloadNewsImages(news_ids);
+    PreloadNewsImages(news_ids, stop);
 
     for (const auto& rel : releases) {
+        if (stop.stop_requested()) {
+            return;
+        }
+
         const std::string title = rel.title;
         const std::string body = rel.body;
         const std::string html_url = rel.html_url;
@@ -333,6 +358,24 @@ void ImportReleases(const std::vector<Common::Net::Release> &releases) {
 
         NewsStorage::Instance().UpsertRaw(meta, std::move(payload));
     }
+}
+
+/// Reads the releases from the network once per run of the program. It uses the caches above and
+/// other static objects, so the services stop it at the end of a session, before the program exits.
+std::mutex refresh_mutex;
+std::atomic<bool> refresh_done = false;
+std::jthread refresh_worker;
+
+void RefreshNews(std::stop_token stop) {
+    if (const auto fresh = Common::Net::GetReleasesBody(stop)) {
+        const std::string_view body = fresh.value();
+        WriteCachedJson(body);
+        const auto releases = Common::Net::Release::ListFromJson(body, Common::g_build_auto_update_stable_api, Common::g_build_auto_update_stable_repo);
+        ImportReleases(releases, stop);
+
+        LOG_INFO(Service_BCAT, "news: {} entries updated from Forgejo", NewsStorage::Instance().ListAll().size());
+    }
+    refresh_done = !stop.stop_requested();
 }
 
 } // anonymous namespace
@@ -464,18 +507,20 @@ void EnsureBuiltinNewsLoaded() {
 
             LOG_INFO(Service_BCAT, "news: {} entries loaded from cache", NewsStorage::Instance().ListAll().size());
         }
-
-        std::thread([] {
-            if (const auto fresh = Common::Net::GetReleasesBody()) {
-                const std::string_view body = fresh.value();
-                WriteCachedJson(body);
-                const auto releases = Common::Net::Release::ListFromJson(body, Common::g_build_auto_update_stable_api, Common::g_build_auto_update_stable_repo);
-                ImportReleases(releases);
-
-                LOG_INFO(Service_BCAT, "news: {} entries updated from Forgejo", NewsStorage::Instance().ListAll().size());
-            }
-        }).detach();
     });
+
+    std::scoped_lock lock{refresh_mutex};
+    if (!refresh_done && !refresh_worker.joinable()) {
+        refresh_worker = std::jthread(RefreshNews);
+    }
+}
+
+void StopBuiltinNewsRefresh() {
+    std::scoped_lock lock{refresh_mutex};
+    if (refresh_worker.joinable()) {
+        refresh_worker.request_stop();
+        refresh_worker.join();
+    }
 }
 
 } // namespace Service::News
