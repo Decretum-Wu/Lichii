@@ -1031,6 +1031,7 @@ if (LICHII_ENABLE_VTX_HLE)
         nvn/bridge.cpp
         nvn/command_stream.cpp
         nvn/compile_claims.cpp
+        nvn/completion.cpp
         nvn/compute.cpp
         nvn/compute_legacy.cpp
         nvn/condition_lookahead.cpp

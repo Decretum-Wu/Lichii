@@ -1713,7 +1713,7 @@ void Context::Impl::CompleteMain() {
             }
         }
         bool gpu_complete = false;
-        if (flight->semaphore != VK_NULL_HANDLE && !device_lost.load(std::memory_order_acquire)) {
+        if (flight->semaphore != VK_NULL_HANDLE) {
             const VkSemaphore semaphore = flight->semaphore;
             const u64 value = flight->value;
             const VkSemaphoreWaitInfo wait_info{
@@ -1724,7 +1724,7 @@ void Context::Impl::CompleteMain() {
                 .pSemaphores = &semaphore,
                 .pValues = &value,
             };
-            for (;;) {
+            while (!device_lost.load(std::memory_order_acquire)) {
                 const VkResult result = dld.vkWaitSemaphores(logical, &wait_info, 20'000'000);
                 if (queue_finish_only && result != VK_SUCCESS && result != VK_ERROR_DEVICE_LOST) {
                     if (result != VK_TIMEOUT) {
@@ -1738,10 +1738,6 @@ void Context::Impl::CompleteMain() {
                     break;
                 }
                 if (result == VK_TIMEOUT) {
-                    std::scoped_lock lock{state_mutex};
-                    if (stopping) {
-                        break;
-                    }
                     continue;
                 }
                 if (result == VK_ERROR_DEVICE_LOST) {
