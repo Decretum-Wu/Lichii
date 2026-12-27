@@ -217,9 +217,9 @@ std::unique_ptr<TranslationMap> InitializeTranslations(QObject* parent) {
            tr("This setting selects the GPU to use (Vulkan only)."));
 #ifdef LICHII_ENABLE_VTX_HLE
     INSERT(Settings, graphics_path, tr("Graphics path:"),
-           tr("VTX-HLE is experimental and requires a Switch 2 game and Vulkan.\n"
-              "It replays the game's NVN graphics calls directly. If you see missing graphics "
-              "or crashes, switch back to Emulated GPU. Changes apply at the next game start."));
+           tr("VTX-HLE is experimental and is currently often slower than Emulated GPU.\n"
+              "It requires a Switch 2 game and Vulkan. If graphics are missing or the game "
+              "crashes, switch back to Emulated GPU. Restart the game to apply changes."));
     INSERT(Settings, nvn_in_pass_queries, QString(), QString());
     INSERT(Settings, nvn_pipeline_library, QString(), QString());
     INSERT(Settings, nvn_sync_diet, QString(), QString());

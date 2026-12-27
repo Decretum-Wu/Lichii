@@ -58,6 +58,10 @@ from the emulated GPU compiler. See [CREDITS.md](CREDITS.md) for the source revi
 
 ## What this port does not include
 
+- VTX-HLE is experimental and is often slower than Emulated GPU. In one Mario Kart World
+  test the screen stayed black after the course map even though frames kept arriving.
+  Thirty later attempts reached the grid, but the cause is still unknown. Switch back
+  to Emulated GPU if this happens.
 - Replay uses spatial FSR 1 for NDSR upscaling, with a bilinear fallback. It copies 1:1
   inputs and avoids sharpening a game DLSS output a second time. Explicit DLSS evaluations
   still use a copy or bilinear scaling instead of running the game's network. Replay does not
