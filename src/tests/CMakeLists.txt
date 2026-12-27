@@ -74,6 +74,7 @@ add_executable(tests
     core/home_menu.cpp
     core/window_system.cpp
     core/applet_system_data.cpp
+    core/applet_window_replies.cpp
     core/native_home_bootstrap.cpp
     core/guest_memory_commit.cpp
     core/kernel_core_threads.cpp
@@ -813,6 +814,17 @@ add_executable(update_checker_tests
     ../frontend_common/update_installer.cpp)
 target_link_libraries(update_checker_tests PRIVATE common Catch2::Catch2WithMain)
 add_test(NAME update_checker_tests COMMAND update_checker_tests)
+
+# Has its own Common::Net::GetReleasesBody, so the refresh can be held without a network.
+add_executable(news_refresh_tests
+    core/news_refresh.cpp
+    ../core/hle/service/bcat/news/builtin_news.cpp
+    ../core/hle/service/bcat/news/msgpack.cpp
+    ../core/hle/service/bcat/news/news_storage.cpp)
+target_link_libraries(news_refresh_tests PRIVATE common fmt::fmt
+    nlohmann_json::nlohmann_json Catch2::Catch2WithMain
+    ${PLATFORM_LIBRARIES} Threads::Threads)
+add_test(NAME news_refresh_tests COMMAND news_refresh_tests)
 
 # A libFuzzer target for the shader cache v2 reader, where the compiler has libFuzzer. Built on
 # request: ninja shader_cache_v2_fuzzer, then shader_cache_v2_fuzzer <corpus directory>

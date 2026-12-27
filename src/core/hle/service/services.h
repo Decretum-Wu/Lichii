@@ -28,8 +28,9 @@ public:
                       u64 isolated_process_id);
     /// Joins the audio, nvservices and vi threads. At shutdown this runs after ServiceManager::Close
     /// and CloseServices, so they leave their wait or server at once, and before the service manager
-    /// and the GPU they use are destroyed.
-    ~Services() = default;
+    /// and the GPU they use are destroyed. Also ends the news refresh, which must not run into the
+    /// exit.
+    ~Services();
 
 private:
     std::jthread audio_worker;

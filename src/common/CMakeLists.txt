@@ -43,6 +43,7 @@ add_library(
     display_hdr.cpp
     display_hdr.h
     div_ceil.h
+    driver_shader_cache.h
     dkb_cpu_trace.cpp
     dkb_cpu_trace.h
     jit_symbols.cpp
