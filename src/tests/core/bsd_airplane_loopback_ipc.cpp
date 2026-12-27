@@ -3,7 +3,9 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cstring>
+#include <future>
 #include <optional>
 #include <span>
 #include <thread>
@@ -181,6 +183,38 @@ TEST_CASE("BSD keeps TCP sockets on loopback in airplane mode", "[sockets][ipc]"
         }
     }
     close(static_cast<u32>(accepted.ret));
+    if (isolated) {
+        REQUIRE(service->GetSocket(peer).value()->Shutdown(Network::ShutdownHow::RDWR) ==
+                Network::Errno::SUCCESS);
+        const std::array<u8, 8> pollfd{static_cast<u8>(peer)};
+        CHECK(call(6, std::array{1u, 0u}, pollfd, 8).ret == 1);
+        CHECK(out_bytes[6] == 0x10);
+
+        const u32 pending = open();
+        REQUIRE(call(14, std::array{pending}, bound, 0).ret == 0);
+        const auto writer = service->GetSocket(pending).value();
+        std::vector<s32> duplicates;
+        SCOPE_EXIT {
+            for (const auto fd : duplicates) {
+                service->CloseImpl(fd);
+            }
+            close(pending);
+        };
+        for (;;) {
+            auto result = service->DuplicateSocketImpl(peer);
+            if (!std::holds_alternative<s32>(result)) {
+                break;
+            }
+            duplicates.push_back(std::get<s32>(result));
+        }
+        const std::vector<u8> full(1024 * 1024);
+        REQUIRE(writer->SetSndTimeo(1000) == Network::Errno::SUCCESS);
+        REQUIRE(writer->Send(full, 0).first == static_cast<s32>(full.size()));
+        auto sending = std::async(std::launch::async, [&] { return writer->Send(full, 0); });
+        REQUIRE(sending.wait_for(std::chrono::milliseconds{50}) == std::future_status::timeout);
+        REQUIRE(call(12, std::array{listener}, {}, 0x80).ret == -1);
+        CHECK(sending.get().second == Network::Errno::PIPE);
+    }
 
     const u32 other = open();
     SCOPE_EXIT {

@@ -151,6 +151,7 @@ public:
             }
             auto accepted = std::make_shared<Endpoint>();
             accepted->type = Type::STREAM;
+            accepted->v6_only = listener->v6_only;
             accepted->local = AsFamily(addr, listener->local.family);
             accepted->remote = AsFamily(SourceFor(addr), listener->local.family);
             accepted->peer = endpoint;
@@ -307,6 +308,10 @@ public:
         if (!endpoint->pending.empty() || !endpoint->messages.empty() || endpoint->Eof()) {
             ready |= events & (PollEvents::In | PollEvents::RdNorm);
         }
+        if (endpoint->type == Type::STREAM && endpoint->remote && endpoint->write_closed &&
+            endpoint->Eof()) {
+            ready |= PollEvents::Hup;
+        }
         auto peer = endpoint->peer.lock();
         if (endpoint->type == Type::DGRAM ||
             (endpoint->remote && (!peer || peer->closed || peer->read_closed ||
@@ -346,7 +351,7 @@ public:
 
     Errno SetIpv6Option(Ipv6Option option, s32 value) override {
         std::scoped_lock lock{network->mutex};
-        if (option != Ipv6Option::V6Only) {
+        if (option != Ipv6Option::V6Only || endpoint->local.portno != 0) {
             return Errno::INVAL;
         }
         endpoint->v6_only = value != 0;

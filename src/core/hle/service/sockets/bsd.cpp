@@ -677,9 +677,9 @@ private:
     static bool HasEmulatedReady(const SelectWait& wait) {
         return std::any_of(
             wait.entries.begin(), wait.entries.end(), [](const SelectWait::Entry& entry) {
-                return entry.emulated && True(entry.events) &&
-                       True(entry.socket->EmulatedPoll(entry.events).value_or(
-                           Network::PollEvents{}));
+                return entry.emulated &&
+                       True(entry.socket->EmulatedPoll(entry.events).value_or(Network::PollEvents{}) &
+                            entry.events);
             });
     }
 
@@ -1971,7 +1971,7 @@ std::optional<std::pair<s32, Errno>> BSD_USA::PollImpl(HLERequestContext& ctx,
                 }
                 pollfd.revents = Translate(revents);
             } else if (const auto emulated = descriptor->socket->EmulatedPoll(events)) {
-                entry.events = events;
+                entry.events = events | Translate(always_reported);
                 entry.emulated = true;
                 pollfd.revents = Translate(*emulated);
             } else if (!descriptor->socket->IsOpened()) {
@@ -2203,9 +2203,13 @@ std::pair<s32, Errno> BSD_USA::AcceptImpl(s32 fd, std::vector<u8>& write_buffer)
     // Accept may block, so the fd is picked afterwards, in the same critical section as the write
     s32 new_fd;
     {
-        std::scoped_lock lock{file_descriptors_mutex};
+        std::unique_lock lock{file_descriptors_mutex};
         new_fd = FindFreeFileDescriptorHandle();
         if (new_fd < 0) {
+            lock.unlock();
+            if (result.socket) {
+                result.socket->Close();
+            }
             LOG_ERROR(Service, "No more file descriptors available");
             return {-1, Errno::MFILE};
         }

@@ -152,6 +152,8 @@ TEST_CASE("Private dual-stack wildcard binds also receive IPv4 loopback", "[netw
     REQUIRE(server->Initialize(Domain::INET6, type, protocol) == Errno::SUCCESS);
     REQUIRE(server->SetIpv6Option(Ipv6Option::V6Only, 0) == Errno::SUCCESS);
     REQUIRE(server->Bind({.family = Domain::INET6}) == Errno::SUCCESS);
+    CHECK(server->SetIpv6Option(Ipv6Option::V6Only, 1) == Errno::INVAL);
+    CHECK(server->GetIpv6Option(Ipv6Option::V6Only).first == 0);
     const SockAddrIn local{Domain::INET, {127, 0, 0, 1}, server->GetSockName().first.portno};
     REQUIRE(client->Initialize(Domain::INET, type, protocol) == Errno::SUCCESS);
     auto conflict = network.Open([] {});
@@ -162,6 +164,7 @@ TEST_CASE("Private dual-stack wildcard binds also receive IPv4 loopback", "[netw
         REQUIRE(client->Connect(local) == Errno::SUCCESS);
         auto [connection, error] = server->Accept();
         REQUIRE(error == Errno::SUCCESS);
+        CHECK(connection.socket->GetIpv6Option(Ipv6Option::V6Only).first == 0);
         CHECK(connection.sockaddr_in.family == Domain::INET6);
         CHECK(connection.sockaddr_in.ip6[12] == 127);
         CHECK(connection.socket->GetSockName().first.ip6[12] == 127);
@@ -223,6 +226,9 @@ TEST_CASE("Closing a private stream wakes readers and writers", "[network]") {
     CHECK(client->EmulatedPoll(PollEvents::Out) == PollEvents::Out);
     CHECK(client->Recv(0, data).first == 0);
     CHECK(client->Send(data, 0).second == Errno::PIPE);
+    CHECK(client->EmulatedPoll(PollEvents{}) == PollEvents{});
+    REQUIRE(client->Shutdown(ShutdownHow::RDWR) == Errno::SUCCESS);
+    CHECK(client->EmulatedPoll(PollEvents{}) == PollEvents::Hup);
 }
 
 TEST_CASE("Private stream readiness follows available bytes and listener timeouts", "[network]") {
