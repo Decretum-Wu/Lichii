@@ -4,7 +4,6 @@
 #pragma once
 
 #include "common/common_types.h"
-#include "common/polyfill_thread.h"
 #include <mutex>
 #include <optional>
 #include <string_view>
@@ -27,7 +26,6 @@ void StopBuiltinNewsRefresh();
                                  const std::string& author_name,
                                  const std::vector<std::pair<std::string, std::string>>& assets,
                                  const std::string& html_url,
-                                 std::optional<u32> override_news_id = std::nullopt,
-                                 const std::stop_token& stop = {});
+                                 std::optional<u32> override_news_id = std::nullopt);
 
 } // namespace Service::News
