@@ -172,9 +172,10 @@ public:
         }
         auto accepted = endpoint->pending.front();
         endpoint->pending.pop_front();
-        return {
-            AcceptResult{std::make_unique<Socket>(network, notify, accepted), *accepted->remote},
-            Errno::SUCCESS};
+        auto socket = std::make_unique<Socket>(network, notify, accepted);
+        socket->receive_timeout = receive_timeout.load();
+        socket->send_timeout = send_timeout.load();
+        return {AcceptResult{std::move(socket), *accepted->remote}, Errno::SUCCESS};
     }
 
     std::pair<SockAddrIn, Errno> GetPeerName() override {
@@ -209,17 +210,13 @@ public:
             return {-1, err};
         }
         auto receiver = stream ? endpoint->peer.lock() : Find(addr ? *addr : *endpoint->remote);
-        if (message.size() > MaxBytes) {
-            return {-1, Errno::MSGSIZE};
-        }
         const auto disconnected = [&] {
             return !receiver || receiver->closed || receiver->read_closed || endpoint->write_closed;
         };
-        const auto writable = [&] {
-            return disconnected() || (receiver->queued + message.size() <= MaxBytes &&
-                                      receiver->messages.size() < MaxMessages);
-        };
         if (stream) {
+            const auto writable = [&] {
+                return disconnected() || message.empty() || AvailableBytes(*receiver) != 0;
+            };
             if (const auto err = Wait(lock, flags, send_timeout, writable); err != Errno::SUCCESS) {
                 return {-1, err};
             }
@@ -229,7 +226,11 @@ public:
             if (message.empty()) {
                 return {0, Errno::SUCCESS};
             }
-        } else if (disconnected() || !writable()) {
+            message = message.first(std::min(message.size(), AvailableBytes(*receiver)));
+        } else if (message.size() > MaxBytes) {
+            return {-1, Errno::MSGSIZE};
+        } else if (disconnected() || receiver->messages.size() >= MaxMessages ||
+                   message.size() > MaxBytes - receiver->queued) {
             return {static_cast<s32>(message.size()), Errno::SUCCESS};
         }
         receiver->messages.push_back(
@@ -275,8 +276,9 @@ public:
         if (!(flags & FLAG_MSG_PEEK)) {
             if (count < unread.size() && endpoint->type == Type::STREAM) {
                 front.offset += count;
+                endpoint->queued -= count;
             } else {
-                endpoint->queued -= front.bytes.size();
+                endpoint->queued -= unread.size();
                 endpoint->messages.pop_front();
             }
             Signal(lock);
@@ -292,9 +294,8 @@ public:
         }
         auto peer = endpoint->peer.lock();
         if (endpoint->type == Type::DGRAM ||
-            (endpoint->remote &&
-             (!peer || peer->closed || peer->read_closed || endpoint->write_closed ||
-              (peer->queued < MaxBytes && peer->messages.size() < MaxMessages)))) {
+            (endpoint->remote && (!peer || peer->closed || peer->read_closed ||
+                                  endpoint->write_closed || AvailableBytes(*peer) != 0))) {
             ready |= events & PollEvents::Out;
         }
         return ready;
@@ -400,6 +401,10 @@ public:
 private:
     static constexpr size_t MaxBytes = 1024 * 1024;
     static constexpr size_t MaxMessages = 1024;
+
+    static size_t AvailableBytes(const Endpoint& receiver) {
+        return receiver.messages.size() < MaxMessages ? MaxBytes - receiver.queued : 0;
+    }
 
     void Signal(std::unique_lock<std::mutex>& lock) {
         lock.unlock();

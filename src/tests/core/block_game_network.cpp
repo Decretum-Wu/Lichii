@@ -2,11 +2,15 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include <array>
+#include <chrono>
 #include <cstring>
+#include <future>
 #include <optional>
 #include <thread>
+#include <vector>
 
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 
 #include "common/scope_exit.h"
 #include "common/settings.h"
@@ -180,6 +184,47 @@ TEST_CASE("Closing a private stream wakes readers and writers", "[network]") {
     CHECK(client->EmulatedPoll(PollEvents::Out) == PollEvents::Out);
     CHECK(client->Recv(0, data).first == 0);
     CHECK(client->Send(data, 0).second == Errno::PIPE);
+}
+
+TEST_CASE("Private stream readiness follows available bytes and listener timeouts", "[network]") {
+    using namespace Network;
+    LoopbackNetwork network;
+    auto listener = network.Open([] {});
+    auto client = network.Open([] {});
+    for (const auto& socket : {listener, client}) {
+        REQUIRE(socket->Initialize(Domain::INET, Type::STREAM, Protocol::TCP) == Errno::SUCCESS);
+    }
+    REQUIRE(listener->SetRcvTimeo(10) == Errno::SUCCESS);
+    REQUIRE(listener->SetSndTimeo(10) == Errno::SUCCESS);
+    REQUIRE(listener->Listen(1) == Errno::SUCCESS);
+    REQUIRE(client->Connect(listener->GetSockName().first) == Errno::SUCCESS);
+    auto [accepted, error] = listener->Accept();
+    REQUIRE(error == Errno::SUCCESS);
+    auto& server = *accepted.socket;
+    constexpr size_t chunk = 256 * 1024;
+    std::vector<u8> data(4 * chunk);
+    SECTION("stream writes can use a partially full buffer") {
+        REQUIRE(server.Send(std::span{data}.first(3 * chunk), 0).first == 3 * chunk);
+        REQUIRE(server.EmulatedPoll(PollEvents::Out) == PollEvents::Out);
+        REQUIRE(server.Send(std::span{data}.first(2 * chunk), FLAG_MSG_DONTWAIT).first == chunk);
+        CHECK(server.EmulatedPoll(PollEvents::Out) == PollEvents{});
+        CHECK(server.Send(data, FLAG_MSG_DONTWAIT).second == Errno::AGAIN);
+        REQUIRE(client->Recv(0, std::span{data}.first(17)).first == 17);
+        CHECK(server.EmulatedPoll(PollEvents::Out) == PollEvents::Out);
+        CHECK(server.Send(data, FLAG_MSG_DONTWAIT).first == 17);
+    }
+    SECTION("the accepted socket inherits timeouts in both directions") {
+        const bool send = GENERATE(false, true);
+        if (send) {
+            REQUIRE(server.Send(data, 0).first == static_cast<s32>(data.size()));
+        }
+        auto result = std::async(
+            std::launch::async, [&] { return send ? server.Send(data, 0) : server.Recv(0, data); });
+        if (result.wait_for(std::chrono::seconds{2}) == std::future_status::timeout) {
+            client->Close();
+        }
+        CHECK(result.get().second == Errno::AGAIN);
+    }
 }
 
 TEST_CASE("TLS cannot connect a blocked game's socket", "[network][ssl]") {
