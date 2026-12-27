@@ -306,8 +306,9 @@ jobs:
             .ccache
           key: gcc13-qt683-${{ runner.os }}-${{ github.sha }}
 
+      # Twice the CPUs: many tests wait for timers and other threads.
       - name: Run tests
-        run: ctest --test-dir build --output-on-failure --no-tests=error --parallel "$(nproc)"
+        run: ctest --test-dir build --output-on-failure --no-tests=error --parallel "$(( $(nproc) * 2 ))"
 
       - name: Test the moc result cache
         run: python3 -B tools/moc-cache/test_moc_cache.py
@@ -844,7 +845,7 @@ jobs:
           key: ${{ steps.renhdrum-cache.outputs.cache-primary-key }}
 
       - name: Run tests
-        run: ctest --test-dir build --output-on-failure --no-tests=error --parallel "$NUMBER_OF_PROCESSORS"
+        run: ctest --test-dir build --output-on-failure --no-tests=error --parallel "$(( NUMBER_OF_PROCESSORS * 2 ))"
 
       - name: Delete superseded caches
         if: github.ref == 'refs/heads/nx2' && !cancelled()

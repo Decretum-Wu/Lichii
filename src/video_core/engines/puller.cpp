@@ -733,7 +733,7 @@ void Puller::ProcessSemaphoreRelease(DmaPusher& dma_pusher) {
                 VideoCommon::GpuSplit::Landing::Fenced);
 }
 
-void Puller::ProcessSemaphoreAcquire(DmaPusher& dma_pusher) {
+void Puller::ProcessSemaphoreAcquire(DmaPusher& dma_pusher, u32 methods_pending) {
     if (g_nx2_ampere) {
         // A Switch 1 applet over a Switch 2 game: another channel's release may be queued behind
         // this one on the GPU thread, so suspend the channel rather than wait here.
@@ -747,6 +747,10 @@ void Puller::ProcessSemaphoreAcquire(DmaPusher& dma_pusher) {
     VideoCommon::Nx2FastDraw::Break(VideoCommon::Nx2FastDraw::Reason::Fence);
     u32 word = dma_pusher.memory_manager.Read<u32>(regs.semaphore_address.SemaphoreAddress());
     const auto value = regs.semaphore_acquire;
+    if (word != value) {
+        dma_pusher.ReportUnmappedAcquire(regs.semaphore_address.SemaphoreAddress(), value, word,
+                                         methods_pending);
+    }
     while (word != value) {
         regs.acquire_active = true;
         regs.acquire_value = value;
@@ -815,9 +819,13 @@ void Puller::CallPullerMethod(DmaPusher& dma_pusher, const MethodCall& method_ca
         ProcessBindMethod(dma_pusher, method_call);
         break;
     }
-    case BufferMethods::Nop:
     case BufferMethods::SemaphoreAddressHigh:
     case BufferMethods::SemaphoreAddressLow:
+        if (!g_nx2_ampere.load(std::memory_order_relaxed)) {
+            dma_pusher.NoteSemaphoreAddress(method_call);
+        }
+        break;
+    case BufferMethods::Nop:
     case BufferMethods::SemaphoreSequencePayload:
     case BufferMethods::SyncpointPayload:
     case BufferMethods::WrcacheFlush:
@@ -868,7 +876,7 @@ void Puller::CallPullerMethod(DmaPusher& dma_pusher, const MethodCall& method_ca
     case BufferMethods::SemaphoreAcquire: {
         // On Ampere host classes 0x17..0x1A are SEM_ADDR_LO/HI and SEM_PAYLOAD_LO/HI.
         if (!dma_pusher.channel_state.UsesAmpere()) {
-            ProcessSemaphoreAcquire(dma_pusher);
+            ProcessSemaphoreAcquire(dma_pusher, method_call.method_count);
         }
         break;
     }

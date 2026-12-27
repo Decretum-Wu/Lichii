@@ -59,6 +59,7 @@ add_executable(tests
     video_core/host_vsync.cpp
     video_core/wait_stall.cpp
     video_core/present_recovery.cpp
+    video_core/present_submitted.cpp
     core/mii_model.cpp
     core/news_msgpack.cpp
     core/mii_ver3_tables.cpp
@@ -91,6 +92,7 @@ add_executable(tests
     core/nx2_present_pacer.cpp
     core/nx2_present_queue.cpp
     core/nx2_syncpoint_allocator.cpp
+    core/nvdrv_file_descriptors.cpp
     core/nvdrv_syncpoint_complete.cpp
     core/nvhost_ctrl_escalated_wait.cpp
     core/nvmap_device_share.cpp
@@ -131,6 +133,7 @@ add_executable(tests
     video_core/vulkan_address_map.cpp
     video_core/texture_rect_descriptor.cpp
     video_core/compute_handle_banks.cpp
+    video_core/compute_storage_images.cpp
     video_core/join_whole_copy.cpp
     video_core/padded_square.cpp
     audio_core/command_generator_bounds.cpp
@@ -208,6 +211,7 @@ add_executable(tests
     core/lm_log_reader.cpp
     core/placeholder_cache_write.cpp
     core/vfs_file_flush.cpp
+    core/parcel_bounds.cpp
     core/kip_ini.cpp
     core/sf_path_terminated.cpp
     core/add_on_application_id.cpp
@@ -356,12 +360,14 @@ add_executable(tests
     video_core/vulkan_pipeline_binaries.cpp
     video_core/vulkan_push_descriptor_limit.cpp
     video_core/vulkan_queue_families.cpp
+    video_core/vulkan_allocation_spills.cpp
     video_core/vulkan_buffer_oom.cpp
     video_core/vulkan_instance_extensions.cpp
     video_core/vk_opaque_astc_usage.cpp
     video_core/vk_staging_buffer_entries.cpp
     video_core/vk_staging_buffer_pool.cpp
     video_core/vk_mesh_buffers.cpp
+    video_core/vk_msaa_alias_copy.cpp
     video_core/vk_msaa_storage_usage.cpp
     video_core/vk_typeless_storage_view.cpp
     video_core/vk_depth_stencil_transfer.cpp
@@ -399,6 +405,7 @@ add_executable(tests
     video_core/virtual_range_cache.cpp
     video_core/ocarina_upscale.cpp
     video_core/ocarina_camera.cpp
+    video_core/front_sleep.cpp
     video_core/fsr4_support.cpp
     common/bit_field.cpp
     common/bit_util.cpp
@@ -540,6 +547,10 @@ add_executable(tests
     input_common/joycon2link_direct_senders.cpp
 )
 
+if (LICHII_ENABLE_VTX_HLE)
+    target_sources(tests PRIVATE core/page_tracker.cpp)
+endif()
+
 create_target_directory_groups(tests)
 
 target_link_libraries(tests PRIVATE common core audio_core input_common video_core frontend_common tz ZLIB::ZLIB)
@@ -654,11 +665,11 @@ target_compile_definitions(tests PRIVATE
     LICHII_NEXTENDO_FIXTURE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/common/nextendo_fixtures"
     LICHII_TESTS_LOG_DIR="${CMAKE_CURRENT_BINARY_DIR}/test-log")
 
-# Shard the Catch2 test binary across 4 CTest jobs so `ctest --parallel` uses all runner cores
-# instead of running the full suite serially in one process. All shards share a fixed RNG seed
-# so every process partitions the exact same shuffled test order without skipping or duplicating
-# cases while keeping slow suites spread evenly across shards.
-set(LICHII_TEST_SHARDS 4 CACHE STRING "Number of parallel Catch2 shards for the tests target")
+# Shard the Catch2 test binary across 16 CTest jobs instead of running the full suite serially in one
+# process. Many tests wait rather than work, so CI runs twice as many jobs as it has CPUs. All shards
+# share a fixed RNG seed so every process partitions the exact same shuffled test order without
+# skipping or duplicating cases while keeping slow suites spread evenly across shards.
+set(LICHII_TEST_SHARDS 16 CACHE STRING "Number of parallel Catch2 shards for the tests target")
 if (LICHII_TEST_SHARDS GREATER 1)
     math(EXPR _last_shard "${LICHII_TEST_SHARDS} - 1")
     foreach(_shard RANGE 0 ${_last_shard})
