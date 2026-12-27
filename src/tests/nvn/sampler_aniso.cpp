@@ -8,8 +8,9 @@
 
 #include <catch2/catch_test_macros.hpp>
 
-#include "tests/nvn/ampere_exec.h"
 #include "video_core/nvn/nvn_types.h"
+
+#include "tests/nvn/ampere_exec.h"
 #include "video_core/renderer_vulkan/nvn/nvn_sampler_aniso.h"
 
 namespace {
