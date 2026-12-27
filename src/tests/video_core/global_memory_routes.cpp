@@ -378,7 +378,7 @@ TEST_CASE("NVIDIA compute uses single-candidate routes except for the #619 shade
     CHECK(emit(Stage::Compute, 0xf98012dc9a4465ffULL, true, true) == all_buffers);
     CHECK(emit(Stage::Compute, 0xe78efceda31f97a8ULL, true, true) == all_buffers);
     CHECK(emit(Stage::Compute, ordinary, false, true) == all_buffers);
-    for (Stage stage : {Stage::VertexB, Stage::Fragment}) {
+    for (Stage stage : {Stage::TessellationControl, Stage::Geometry}) {
         CHECK(emit(stage, ordinary, true, true) == emit(stage, ordinary, true, false));
     }
     const auto single{emit(Stage::Compute, ordinary, true, true)};
@@ -393,9 +393,9 @@ TEST_CASE("NVIDIA compute uses single-candidate routes except for the #619 shade
     Dump(single, "single_candidate_routed");
 }
 
-TEST_CASE("NVIDIA task and mesh programs go straight to an access's only possible buffer",
+TEST_CASE("NVIDIA graphics programs go straight to an access's only possible buffer",
           "[shader][global_memory_routes]") {
-    const Stage stage{GENERATE(Stage::Task, Stage::Mesh)};
+    const Stage stage{GENERATE(Stage::Task, Stage::Mesh, Stage::VertexB, Stage::Fragment)};
     CAPTURE(stage);
     Profile profile{};
     profile.supported_spirv = 0x00010600;
@@ -430,8 +430,13 @@ TEST_CASE("NVIDIA task and mesh programs go straight to an access's only possibl
     const auto routed{emit(ordinary, true, true)};
     // The routed 32-bit load and store get functions of their own, still inlined
     CHECK(SelectionsPerFunction(routed).size() == SelectionsPerFunction(all_buffers).size() + 2);
-    CHECK(NotInlinedCallers(routed).empty());
-    Dump(routed, stage == Stage::Task ? "single_candidate_task" : "single_candidate_mesh");
+    // Only the search of every buffer is ever called: in the stages that share one, from the same
+    // functions as before
+    CHECK(NotInlinedCallers(routed).size() == NotInlinedCallers(all_buffers).size());
+    if (stage == Stage::Task || stage == Stage::Mesh) {
+        CHECK(NotInlinedCallers(routed).empty());
+    }
+    Dump(routed, fmt::format("single_candidate_stage{}", static_cast<int>(stage)));
     // Accesses with more than one possible buffer, and the programs of #619, search every buffer
     CHECK(emit(ordinary, false, true) == emit(ordinary, false, false));
     CHECK(emit(0xf98012dc9a4465ffULL, true, true) == all_buffers);
