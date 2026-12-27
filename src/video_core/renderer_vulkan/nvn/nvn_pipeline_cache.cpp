@@ -659,12 +659,8 @@ PipelineCache::Impl::Impl(const Device& device_, PipelineCacheOptions options_)
             part_workers.reset(new Common::ThreadWorker(part_threads, "NvnPipelineParts"));
             optimize_workers.reset(new Common::ThreadWorker(optimize_threads, "NvnPipelineOptimize",
                                                             {}, Common::ThreadPlacement::Background));
-            warm_limits = {
-                .play = std::clamp<size_t>(hardware_threads / 4, 1, 4),
-                .light = std::clamp<size_t>(hardware_threads / 2, 1, 8),
-                .loading = std::clamp<size_t>(hardware_threads * 3 / 4, 1, 12),
-                .nvidia = device.IsNvidia(),
-            };
+            warm_limits = ProgramWarmup::WorkerLimits::ForDevice(hardware_threads,
+                                                                 device.IsNvidia(), options);
             warm_workers.reset(new Common::ThreadWorker(warm_limits.loading,
                                                         "NvnPipelineWarm", {},
                                                         Common::ThreadPlacement::Background));
@@ -674,7 +670,7 @@ PipelineCache::Impl::Impl(const Device& device_, PipelineCacheOptions options_)
                      "frames, {} while loading{}",
                      warm_limits.ForFrame(false, false, false), warm_limits.light,
                      warm_limits.loading,
-                     warm_limits.nvidia ? " (paused while all requests hit the cache)" : "");
+                     warm_limits.defer_guesses ? " (paused while all requests hit the cache)" : "");
             LOG_INFO(Render_Vulkan,
                      "[nvn] nvn_pipeline_library on: graphics pipelines are fast-linked from "
                      "pipeline libraries when a draw needs them (cull, depth and stencil state {}), "

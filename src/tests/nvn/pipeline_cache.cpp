@@ -23,7 +23,9 @@ TEST_CASE("NVN speculative workers leave full frames and cache-only boots alone 
           "[nvn][program-warmup]") {
     using Vulkan::Nvn::Detail::ProgramWarmup;
     const bool nvidia = GENERATE(false, true);
-    const ProgramWarmup::WorkerLimits limits{2, 5, 8, nvidia};
+    Vulkan::Nvn::PipelineCacheOptions options;
+    options.async_compile = true;
+    const auto limits = ProgramWarmup::WorkerLimits::ForDevice(11, nvidia, options);
 
     SECTION("recorded pipelines cover every request") {
         CHECK(limits.ForFrame(true, false, true) == (nvidia ? 0 : 8));
@@ -36,6 +38,24 @@ TEST_CASE("NVN speculative workers leave full frames and cache-only boots alone 
         CHECK(limits.ForFrame(false, false, false) == (nvidia ? 0 : 2));
         CHECK(limits.ForFrame(true, false, false) == 8);
     }
+}
+
+TEST_CASE("NVN keeps preparing programs when missing pipelines block draws",
+          "[nvn][program-warmup]") {
+    using Vulkan::Nvn::Detail::ProgramWarmup;
+    Vulkan::Nvn::PipelineCacheOptions options;
+    SECTION("synchronous compilation") {
+        options.async_compile = false;
+    }
+    SECTION("Mario Kart World waits even with async compilation") {
+        options.async_compile = true;
+        options.title_id = Settings::MarioKartWorldProgramId;
+    }
+    const auto limits = ProgramWarmup::WorkerLimits::ForDevice(11, true, options);
+    CHECK(limits.ForFrame(true, false, true) == 8);
+    CHECK(limits.ForFrame(false, true, true) == 5);
+    CHECK(limits.ForFrame(false, false, true) == 2);
+    CHECK(limits.ForFrame(false, false, false) == 2);
 }
 
 TEST_CASE("NVN warmup reports the first draw before or after a slow compile", "[nvn]") {
