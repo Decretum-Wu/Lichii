@@ -549,6 +549,7 @@ private:
         VideoCore::Upscaler::Rect output_rect;
         bool game_dlss{};
         bool decode_srgb{};
+        std::optional<VideoCore::Upscaler::Backend> ndsr_backend;
     };
     bool UpscaleNetwork(const VideoCore::Upscaler::Rect& input_rect,
                         const VideoCore::Upscaler::Rect& output_rect, u32 output_id,

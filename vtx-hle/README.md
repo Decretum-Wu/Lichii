@@ -58,9 +58,15 @@ from the emulated GPU compiler. See [CREDITS.md](CREDITS.md) for the source revi
 
 ## What this port does not include
 
-- Replay uses a copy or bilinear scaling instead of running a game's DLSS network. It does not
+- Replay uses spatial FSR 1 for NDSR upscaling, with a bilinear fallback. It copies 1:1
+  inputs and avoids sharpening a game DLSS output a second time. Explicit DLSS evaluations
+  still use a copy or bilinear scaling instead of running the game's network. Replay does not
   apply the emulated GPU's frame generation, HDR, window filters or post-processing passes.
   Saved graphics settings may therefore produce different images on the two paths.
+- Above 1×, some depth-only passes stay at the game's resolution. The NDSR replacement
+  also uses the original input size if the scaled picture no longer fits the output.
+  In Donkey Kong Bananza's mine, two 2048×2048 depth layers stay that size at 3×
+  instead of growing to 6144×6144. Comparing FPS at that setting measures different work.
 - FUKKO's performance HUD, GPU command capture, native shader registry and MCP server are not
   part of this port. Some emulated GPU debug tools cannot inspect replay frames.
 

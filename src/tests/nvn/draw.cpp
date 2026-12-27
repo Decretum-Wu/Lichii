@@ -19,6 +19,7 @@
 #include "shader_recompiler/vtx/shader_info.h"
 #include "video_core/nvn/guest_memory.h"
 #include "video_core/nvn/record.h"
+#include "video_core/nvn/shader/nvn_program_map.h"
 #include "video_core/nvn/sink.h"
 #include "video_core/renderer_vulkan/nvn/nvn_context.h"
 #include "video_core/renderer_vulkan/nvn/nvn_draw.h"
@@ -305,6 +306,94 @@ TEST_CASE("NVN draw: a render target pass clears with a scissor", "[nvn]") {
     const auto stats = rig.context.Stats();
     CHECK(stats.ops_failed == 0);
     CHECK(stats.ops_unsupported == 0);
+}
+
+TEST_CASE("NVN upscale: NDSR reconstructs a sharp edge before the HUD", "[nvn][upscale]") {
+    auto vulkan = std::make_unique<HeadlessVulkan>();
+    Rig rig{*vulkan};
+    constexpr s32 r11g11b10_float = 0x3F;
+    rig.context.CreateTexture(MakeTexture(10, r11g11b10_float, 0));
+    rig.context.CreateTexture(MakeTexture(11, 0x25, 64 * 1024));
+    rig.context.CreateTexture(MakeTexture(13, r11g11b10_float, 128 * 1024));
+    VC::ProgramDesc network{};
+    network.serial = 12;
+    network.stage_mask = 1u << 5;
+    auto& control = network.control[5];
+    control.resize(0x100);
+    const auto put = [&](size_t offset, u32 word) {
+        std::memcpy(control.data() + offset, &word, sizeof(word));
+    };
+    put(0, VC::ControlMagic);
+    put(4, VC::ControlVersion);
+    put(0x38, 16);
+    put(0x40, 16);
+    put(0x44, 16);
+    control[0x56] = 5;
+    put(0x58, 128);
+    put(0x5c, 1);
+    put(0x60, 1);
+    control[0xa9] = 8;
+    control[0xb3] = 1;
+    control[0xb6] = 2;
+    control[0xba] = 0x48;
+    network.code[5].resize(16);
+    const u32 hmma = VideoCore::Upscaler::Sm86HmmaOpcode;
+    std::memcpy(network.code[5].data(), &hmma, sizeof(hmma));
+    rig.context.CreateProgram(network);
+
+    std::vector<u64> list;
+    SetTargets(list, {Target(10)});
+    ClearColor(list, {0, 0, 0, 1});
+    Push(list, VC::Op::SetScissors, VC::SetScissorsPayload{0, 1},
+         Bytes(VC::ScissorRect{32, 0, 32, 64}));
+    ClearColor(list, {1, 1, 1, 1});
+    Push(list, VC::Op::BindProgram, VC::BindProgramPayload{network.serial, network.stage_mask});
+    const auto dispatch = [&](u64 input, u64 output, const std::array<u32, 8>& rects) {
+        Push(list, VC::Op::BindTextures, VC::BindHandlesPayload{5, 0, 1}, Bytes(input));
+        Push(list, VC::Op::BindImages, VC::BindHandlesPayload{5, 0, 1}, Bytes(output));
+        Push(list, VC::Op::PushConstants, VC::PushConstantsPayload{1, 0, sizeof(rects)}, Bytes(rects));
+        Push(list, VC::Op::Dispatch, VC::DispatchPayload{1, 1, 1});
+    };
+    dispatch(1, 3, {16, 16, 31, 31, 0, 0, 63, 63});
+    dispatch(3, 2, {0, 0, 63, 63, 0, 0, 63, 63});
+    CopyToBuffer(list, 11, BUFFER_POOL_VA);
+    dispatch(2, 3, {0, 0, 31, 31, 0, 0, 63, 63});
+    dispatch(3, 2, {0, 0, 63, 63, 0, 0, 63, 63});
+    CopyToBuffer(list, 11, BUFFER_POOL_VA + 64 * 1024);
+    dispatch(1, 2, {16, 16, 31, 31, 8, 8, 47, 47});
+    CopyToBuffer(list, 11, BUFFER_POOL_VA + 128 * 1024);
+
+    VC::EvaluateDlssPayload previous{};
+    previous.input = Target(10);
+    previous.output = Target(11);
+    previous.input_base = {16, 16};
+    previous.input_width = previous.input_height = 32;
+    previous.output_width = previous.output_height = 32;
+    Push(list, VC::Op::EvaluateDlss, previous);
+    dispatch(2, 3, {0, 0, 31, 31, 0, 0, 63, 63});
+    dispatch(3, 2, {0, 0, 63, 63, 0, 0, 63, 63});
+    CopyToBuffer(list, 11, BUFFER_POOL_VA + 192 * 1024);
+    PushEnd(list);
+    auto submission = MakeSubmission(1, std::move(list), {10, 11, 12, 13});
+    submission.texture_pool_snapshot =
+        VC::IdSnapshot{std::make_shared<const std::vector<u64>>(std::vector<u64>{0, 10, 11, 13})};
+    rig.context.Submit(std::move(submission));
+    REQUIRE(rig.context.Wait(1, 20s));
+    REQUIRE(rig.context.Stats().ops_failed == 0);
+    REQUIRE(rig.context.Stats().ops_unsupported == 0);
+    const auto red = [&](u32 snapshot, u32 x) {
+        return static_cast<int>(Texel(rig.readback, snapshot * 64 * 1024, x, 32)[0]);
+    };
+    CHECK(red(0, 8) == 0);
+    CHECK(red(0, 56) >= 253);
+    CHECK(red(0, 31) < 63);
+    CHECK(red(0, 32) > 192);
+    CHECK(red(1, 56) == 0);
+    CHECK(red(2, 48) >= 253);
+    CHECK(red(2, 56) == 0);
+    constexpr int r11_step_in_unorm8 = 2;
+    CHECK(std::abs(red(3, 31) - 64) <= r11_step_in_unorm8);
+    CHECK(std::abs(red(3, 32) - 191) <= r11_step_in_unorm8);
 }
 
 TEST_CASE("NVN draw: a color clear honours the channel write mask", "[nvn]") {

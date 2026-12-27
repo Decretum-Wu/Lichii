@@ -23,6 +23,7 @@
 #include "video_core/renderer_vulkan/nvn/nvn_compute_chain.h"
 #include "video_core/renderer_vulkan/nvn/nvn_draw.h"
 #include "video_core/renderer_vulkan/nvn/nvn_format.h"
+#include "video_core/renderer_vulkan/present/fsr.h"
 #include "video_core/renderer_vulkan/vk_shader_util.h"
 #include "video_core/surface.h"
 #include "video_core/upscaler.h"
@@ -95,7 +96,7 @@ void LogMovieReplacement(const char* stage, const VideoCore::Upscaler::Rect& inp
     return (std::max)(size >> level, 1u);
 }
 
-void NoteUpscale(Context::Impl& impl, const auto& job) {
+void NoteUpscale(Context::Impl& impl, const auto& job, std::string_view stage) {
     using VideoCore::GameFrameSize::Stage;
     const bool keep_scene_stage = !impl.game_dlss_outputs.empty() && !job.game_dlss;
     impl.ndsr_upscaled_since_present = true;
@@ -103,7 +104,7 @@ void NoteUpscale(Context::Impl& impl, const auto& job) {
         impl.game_dlss_outputs.push_back(job.output_rect);
     }
     if (!keep_scene_stage) {
-        impl.upscaled_stage = Stage::Bilinear;
+        impl.upscaled_stage = stage == "FSR1" ? Stage::Fsr1 : Stage::Bilinear;
         impl.upscaled_input_width = job.input_rect.width;
         impl.upscaled_input_height = job.input_rect.height;
         const u64 size = u64{job.input_rect.width} << 32 | job.input_rect.height;
@@ -372,6 +373,9 @@ bool DrawContext::UpscaleDecodeSrgb(const UpscaleJob& job, VkImageView source_vi
             .descriptorSetCount = 1,
             .pSetLayouts = &set_layout,
         });
+        if (descriptors->sets.IsOutOfPoolMemory()) {
+            return false;
+        }
         const VkDescriptorImageInfo source_info{
             .sampler = *resources.fallback_sampler,
             .imageView = source_view,
@@ -467,9 +471,25 @@ bool DrawContext::RunUpscale(const UpscaleJob& job, const char*& stage) {
                                                  job.output.layer, 1};
     const bool same_extent =
         input_rect.width == output_rect.width && input_rect.height == output_rect.height;
-    stage = same_extent ? "copy (1:1)" : "bilinear";
+    const bool use_fsr = job.ndsr_backend == VideoCore::Upscaler::Backend::Fsr && !same_extent;
+    stage = same_extent ? "copy (1:1)" : use_fsr ? "bilinear (FSR unavailable)" : "bilinear";
     const bool reinterpret_view = ViewFormat(input, job.input.format) != input.storage->host.format ||
                                   ViewFormat(output, job.output.format) != output.storage->host.format;
+    const bool draw_output =
+        job.decode_srgb || reinterpret_view ||
+        (job.ndsr_backend &&
+         (!impl.device.IsFormatSupported(input.storage->host.format, VK_FORMAT_FEATURE_BLIT_SRC_BIT,
+                                         FormatType::Optimal) ||
+          !impl.device.IsFormatSupported(output.storage->host.format, VK_FORMAT_FEATURE_BLIT_DST_BIT,
+                                         FormatType::Optimal)));
+    const bool attachable = output.host.attachable &&
+                            (output.storage->usage & VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT) != 0;
+    if (job.ndsr_backend && (!same_extent || draw_output) &&
+        !impl.device.IsFormatSupported(input.host.format,
+                                       VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT,
+                                       FormatType::Optimal)) {
+        return false;
+    }
     const auto input_view_of = [&]() -> VkImageView {
         ViewKey key{
             .format = ViewFormat(input, job.input.format),
@@ -489,22 +509,58 @@ bool DrawContext::RunUpscale(const UpscaleJob& job, const char*& stage) {
     };
     std::optional<GpuProf::Scope> timed;
     VkImageView source_view = VK_NULL_HANDLE;
-    if (job.decode_srgb || reinterpret_view) {
+    if (use_fsr || draw_output) {
         source_view = input_view_of();
         if (!input.storage->image) {
             return false;
         }
     }
+    host->HostTransition(*input.storage, VK_IMAGE_LAYOUT_GENERAL);
+    const VkExtent2D input_extent{LevelSize(input.desc.width, job.input.level),
+                                  LevelSize(input.desc.height, job.input.level)};
+    if (use_fsr && source_view && attachable) {
+        const VkExtent2D extent{output_rect.width, output_rect.height};
+        try {
+            auto& fsr = resources.ndsr_fsr;
+            if (!fsr || fsr->Extent().width != extent.width || fsr->Extent().height != extent.height) {
+                fsr = std::make_shared<FSR>(impl.device, *impl.allocator, 1, extent);
+            }
+            host->HostFlight().keepalive.push_back(fsr);
+            host->HostFlushBarrier();
+            TimeUpscale(timed, ProfFlight(), *host, GpuProf::SUB_UPSCALE_RUN, extent.width,
+                        extent.height);
+            const VkRect2D crop{
+                .offset = {static_cast<s32>(input_rect.x), static_cast<s32>(input_rect.y)},
+                .extent = {input_rect.width, input_rect.height},
+            };
+            if (auto recording = fsr->Record(impl.device, host->HostCmd(), source_view,
+                                             input_extent, crop)) {
+                host->HostFlight().keepalive.push_back(recording);
+                TimeUpscale(timed, ProfFlight(), *host, GpuProf::SUB_UPSCALE_OUTPUT, extent.width,
+                            extent.height);
+                if (UpscaleDecodeSrgb(job, recording->result, {0, 0, extent.width, extent.height},
+                                      extent)) {
+                    stage = "FSR1";
+                    return true;
+                }
+            }
+        } catch (const vk::Exception& exception) {
+            if (exception.GetResult() == VK_ERROR_DEVICE_LOST) {
+                throw;
+            }
+            LOG_WARNING(Render_Vulkan, "[nvn] NDSR FSR1 setup failed: {}", exception.what());
+        }
+    }
     TimeUpscale(timed, ProfFlight(), *host, GpuProf::SUB_UPSCALE_OUTPUT, output_rect.width,
                 output_rect.height);
-    host->HostTransition(*input.storage, VK_IMAGE_LAYOUT_GENERAL);
-    if (source_view != VK_NULL_HANDLE) {
+    if (source_view && draw_output && (!job.ndsr_backend || attachable)) {
         host->HostFlushBarrier();
-        const u32 input_width = LevelSize(input.desc.width, job.input.level);
-        const u32 input_height = LevelSize(input.desc.height, job.input.level);
-        if (UpscaleDecodeSrgb(job, source_view, input_rect, {input_width, input_height})) {
+        if (UpscaleDecodeSrgb(job, source_view, input_rect, input_extent)) {
             return true;
         }
+    }
+    if (job.ndsr_backend && draw_output) {
+        return false;
     }
     host->HostTransition(*output.storage, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
     host->HostFlushBarrier();
@@ -692,6 +748,12 @@ bool DrawContext::UpscaleNetwork(const VideoCore::Upscaler::Rect& input_rect,
         }
         return false;
     }
+    if (output->storage->type != VK_IMAGE_TYPE_2D ||
+        output->storage->samples != VK_SAMPLE_COUNT_1_BIT ||
+        output->storage->aspect != VK_IMAGE_ASPECT_COLOR_BIT ||
+        VideoCore::Surface::IsPixelFormatInteger(output->host.pixel_format)) {
+        return false;
+    }
     const bool covers_output = output_rect.x == 0 && output_rect.y == 0 &&
                                output->storage->levels == 1 && output->storage->layers == 1 &&
                                output_rect.width == output->desc.width &&
@@ -710,6 +772,9 @@ bool DrawContext::UpscaleNetwork(const VideoCore::Upscaler::Rect& input_rect,
     job.input_rect = input_rect;
     job.output_rect = output_rect;
     job.decode_srgb = decodes_srgb;
+    job.ndsr_backend = VideoCore::Upscaler::IsUpscaledSize(input_rect, impl.game_dlss_outputs)
+                           ? VideoCore::Upscaler::Backend::Bilinear
+                           : SelectedUpscaleBackend(VideoCore::Upscaler::Effective());
     const Rescale::Factor factor = impl.RescaleFactor();
     std::shared_ptr<Texture> twin;
     std::string basis = "native";
@@ -739,7 +804,7 @@ bool DrawContext::UpscaleNetwork(const VideoCore::Upscaler::Rect& input_rect,
     if (!RunUpscale(job, stage)) {
         return false;
     }
-    NoteUpscale(impl, job);
+    NoteUpscale(impl, job, stage);
     LogNetworkReplacement(stage, job.input_rect, job.output_rect, basis, job.decode_srgb);
     return true;
 }
@@ -773,7 +838,7 @@ bool DrawContext::UpscaleMovieNetwork(Texture& input, Texture& output) {
         return false;
     }
     host->HostMarkWritten();
-    NoteUpscale(impl, job);
+    NoteUpscale(impl, job, stage);
     LogMovieReplacement(stage, job.input_rect, job.output_rect,
                         ViewFormat(input, job.input.format), output.storage->host.format);
     return true;
@@ -903,7 +968,7 @@ void DrawContext::EvaluateDlssOp(const VC::EvaluateDlssPayload& p) {
         return;
     }
     host->HostMarkWritten();
-    NoteUpscale(impl, job);
+    NoteUpscale(impl, job, stage);
     LogUpscaleStage("game DLSS evaluation", stage);
 }
 

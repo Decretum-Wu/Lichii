@@ -313,6 +313,7 @@ struct DrawResources {
     void OnPresent();
     ClearPipelines clears;
     UpscaleDecodePipelines upscale_decode;
+    std::shared_ptr<FSR> ndsr_fsr;
     DrawCounters counters;
     void NoteAsyncSkips(u64 present);
     u64 noted_draw_skips{};
