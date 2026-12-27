@@ -29,7 +29,7 @@ paths on x86-64 Linux and Windows:
 - VTX-HLE stores its own shader files under `shader/<title ID>/vtx-hle/`. Switching paths
   does not clear the other path's cache. First runs may stutter while shaders compile.
 - `EDEN_NX2_NVN_HLE=1` requests VTX-HLE for Switch 2 games. `EDEN_NX2_NVN_HLE=0` disables it.
-  Both override the graphics path setting.
+  Both override the graphics path setting. Empty or unrecognized values leave it unchanged.
 
 VTX-HLE needs the Vulkan renderer and a device with buffer device addresses and 64-bit shader
 integers. Switch 1 games, unsupported devices and games without a recognized NVN entry point

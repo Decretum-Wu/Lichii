@@ -3657,7 +3657,7 @@ void MainWindow::BootGame(const QString& filename, Service::AM::FrontendAppletPa
 
     if (const auto reason = ConfigurationShared::NvnFallbackMessage(); !reason.isEmpty()) {
         Spotlight::StartupPrompt::Notify(this, Spotlight::StartupPrompt::Tone::Warning,
-                                         tr("Using the emulated GPU instead of VTX-HLE"), reason);
+                                         tr("Using Emulated GPU instead"), reason);
     }
 
     const auto report_program_id = QtCommon::system->GetApplicationProcessProgramID();

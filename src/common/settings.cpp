@@ -301,16 +301,17 @@ bool CurrentProgramIsSwitch2() {
 }
 
 NvnHleChoice ChooseNvnHle(const char* environment, GraphicsPath setting, bool switch2_program) {
-    if (environment && std::string_view{environment} == "0") {
+    const std::string_view override_value{environment ? environment : ""};
+    if (override_value == "0") {
         return {false, NvnHleReason::EnvironmentOff};
     }
-    if (!environment && setting != GraphicsPath::Hle) {
+    if (override_value != "1" && setting != GraphicsPath::Hle) {
         return {false, NvnHleReason::SettingEmulated};
     }
     if (!switch2_program) {
         return {false, NvnHleReason::NotSwitch2};
     }
-    return {true, environment ? NvnHleReason::EnvironmentOn : NvnHleReason::SettingHle};
+    return {true, override_value == "1" ? NvnHleReason::EnvironmentOn : NvnHleReason::SettingHle};
 }
 
 NvnHleChoice ResolveNvnHle() {
@@ -321,7 +322,7 @@ NvnHleChoice ResolveNvnHle() {
 const char* NvnHleReasonText(NvnHleReason reason) {
     switch (reason) {
     case NvnHleReason::EnvironmentOn:
-        return "EDEN_NX2_NVN_HLE is set";
+        return "EDEN_NX2_NVN_HLE=1";
     case NvnHleReason::EnvironmentOff:
         return "EDEN_NX2_NVN_HLE=0";
     case NvnHleReason::SettingHle:

@@ -904,6 +904,10 @@ TEST_CASE("VTX-HLE resolves the environment, graphics path and title at boot",
     using Settings::NvnHleReason;
     CHECK_FALSE(ChooseNvnHle(nullptr, GraphicsPath::Emulated, true).hle);
     CHECK(ChooseNvnHle(nullptr, GraphicsPath::Hle, true).hle);
+    for (const char* value : {"", "false", "2"}) {
+        CHECK_FALSE(ChooseNvnHle(value, GraphicsPath::Emulated, true).hle);
+        CHECK(ChooseNvnHle(value, GraphicsPath::Hle, true).reason == NvnHleReason::SettingHle);
+    }
     const auto unsupported = ChooseNvnHle(nullptr, GraphicsPath::Hle, false);
     CHECK_FALSE(unsupported.hle);
     CHECK(unsupported.reason == NvnHleReason::NotSwitch2);
