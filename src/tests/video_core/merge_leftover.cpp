@@ -127,6 +127,21 @@ TEST_CASE("Merge leftovers: the value a condition rules out is gone", "[video_co
     REQUIRE(test.inner->Arg(0) == test.leftover);
 }
 
+TEST_CASE("Merge leftovers: of the constants only zero stays", "[video_core]") {
+    for (const u32 constant : {7U, 0U}) {
+        Reload test;
+        test.inner->SetArg(0, IR::Value{constant});
+        Shader::Optimization::MergeLeftoverPass(test.program);
+        const IR::Inst* const read{test.outer->Arg(0).InstRecursive()};
+        REQUIRE((read == test.inner) == (constant == 0));
+        REQUIRE(read->Arg(0) == IR::Value{u32{0}});
+        REQUIRE(read->Arg(1) == IR::Value{test.second_read});
+        // Taken, so the reload was skipped: the constant itself is meant
+        REQUIRE(test.swapped->Arg(1) == IR::Value{constant});
+        REQUIRE(test.inner->Arg(0) == IR::Value{constant});
+    }
+}
+
 TEST_CASE("Merge leftovers: two ifs over the same side", "[video_core]") {
     Reload test{false, true};
     Shader::Optimization::MergeLeftoverPass(test.program);
