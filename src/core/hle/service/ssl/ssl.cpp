@@ -228,9 +228,7 @@ private:
     }
 
     Result GetHostName(OutBuffer<BufferAttr_HipcMapAlias> data, Out<u32> out_size) {
-        LOG_WARNING(Service_SSL, "(STUBBED)");
-        ASSERT(!did_handshake);
-        return backend->GetHostName(std::span<u8>{data.begin(), data.end()}, out_size);
+        return backend->GetHostName(data, out_size);
     }
 
     Result GetIoMode(Out<IoMode> out_mode) {

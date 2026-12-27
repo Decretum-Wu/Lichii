@@ -3,6 +3,11 @@
 
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+// Adapted from ScarletNX src/nx/hle/services/network/ssl.c at e1ceb819bd2b48d11322bafc7852584c6c0a5c84
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright 2026 the ScarletNX contributors
+
+#include <algorithm>
 #include <mutex>
 #include <vector>
 
@@ -237,18 +242,17 @@ public:
             LOG_ERROR(Service_SSL, "SSL_set_tlsext_host_name({}) failed", hostname);
             return CheckOpenSSLErrors();
         }
+        configured_hostname = hostname_in;
         R_SUCCEED();
     }
 
     Result GetHostName(std::span<u8> data, u32* out_size) override {
-        auto const peer_name = SSL_get0_peername(ssl);
-        if (peer_name == nullptr) {
-            LOG_ERROR(Service_SSL, "SSL_get0_peername()");
-            return CheckOpenSSLErrors();
+        *out_size = static_cast<u32>(configured_hostname.size());
+        if (!data.empty()) {
+            const size_t count = std::min(configured_hostname.size(), data.size() - 1);
+            std::memcpy(data.data(), configured_hostname.data(), count);
+            data[count] = 0;
         }
-        auto const s = std::string{peer_name};
-        *out_size = u32(s.size());
-        std::memcpy(data.data(), s.data(), (std::min)(s.size(), data.size()));
         R_SUCCEED();
     }
 
@@ -478,6 +482,7 @@ public:
     BIO* bio = nullptr;
     bool got_read_eof = false;
     bool skip_cert_verification = false;
+    std::string configured_hostname;
 
     std::shared_ptr<Network::SocketBase> socket;
 };
