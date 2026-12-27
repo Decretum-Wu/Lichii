@@ -10,8 +10,6 @@
 #include "common/fs/file.h"
 #include "common/fs/path_util.h"
 #include "common/logging.h"
-#include "common/net/stoppable_get.h"
-#include "common/polyfill_thread.h"
 
 #include <boost/algorithm/string/replace.hpp>
 #include <boost/regex.hpp>
@@ -19,169 +17,22 @@
 #include <fmt/format.h>
 #include <nlohmann/json.hpp>
 
-#include "common/httplib.h"
-
-#include <algorithm>
-#include <atomic>
 #include <chrono>
 #include <cstring>
 #include <filesystem>
-#include <fstream>
-#include <future>
 #include <mutex>
 #include <optional>
 #include <thread>
 
-#include "common/net/ca_store.h"
-
 namespace Service::News {
 namespace {
-
-// Cached logo data
-std::vector<u8> default_logo_small;
-std::vector<u8> default_logo_large;
-
-::Common::unordered_map<std::string, std::vector<u8>> news_images_small;
-::Common::unordered_map<std::string, std::vector<u8>> news_images_large;
-std::mutex images_mutex;
-
 
 std::filesystem::path GetCachePath() {
     return Common::FS::GetEdenPath(Common::FS::EdenPath::CacheDir) / "news" / "github_releases.json";
 }
 
-std::filesystem::path GetDefaultLogoPath(bool large) {
-    return Common::FS::GetEdenPath(Common::FS::EdenPath::CacheDir) / "news" /
-           (large ? "eden_logo_large.jpg" : "eden_logo_small.jpg");
-}
-
-std::filesystem::path GetNewsImagePath(std::string_view news_id, bool large) {
-    const std::string filename = fmt::format("{}_{}.jpg", news_id, large ? "large" : "small");
-    return Common::FS::GetEdenPath(Common::FS::EdenPath::CacheDir) / "news" / "images" / filename;
-}
-
 u32 HashToNewsId(std::string_view key) {
     return static_cast<u32>(std::hash<std::string_view>{}(key) & 0x7FFFFFFF);
-}
-
-std::vector<u8> TryLoadFromDisk(const std::filesystem::path& path) {
-    if (!std::filesystem::exists(path)) return {};
-
-    std::ifstream f(path, std::ios::binary | std::ios::ate);
-    if (!f) return {};
-
-    const auto file_size = static_cast<std::streamsize>(f.tellg());
-    if (file_size <= 0 || file_size > 10 * 1024 * 1024) return {};
-
-    f.seekg(0);
-    std::vector<u8> data(static_cast<size_t>(file_size));
-    if (!f.read(reinterpret_cast<char*>(data.data()), file_size)) return {};
-
-    return data;
-}
-
-// TODO(crueter): Migrate to use Common::Net
-/// Nothing when the server gave no answer, and no data when it has no such picture.
-std::optional<std::vector<u8>> DownloadImage(const std::string& url_path,
-                                             const std::filesystem::path& cache_path,
-                                             const std::stop_token& stop) {
-    LOG_DEBUG(Service_BCAT, "Downloading image: https://eden-emu.dev{}", url_path);
-    try {
-        const auto configure = [](httplib::Client& cli) {
-            cli.set_read_timeout(std::chrono::seconds(2));
-            Common::Net::ConfigureCaStore(cli);
-        };
-        const auto res = Common::Net::StoppableGet("https://eden-emu.dev", url_path, {},
-                                                   std::chrono::seconds(2), configure, stop);
-        if (!res) {
-            return std::nullopt;
-        }
-        if (res->status == 200 && !res->body.empty()) {
-            std::vector<u8> data(res->body.begin(), res->body.end());
-
-            std::error_code ec;
-            std::filesystem::create_directories(cache_path.parent_path(), ec);
-            if (std::ofstream out(cache_path, std::ios::binary); out) {
-                out.write(res->body.data(), static_cast<std::streamsize>(res->body.size()));
-            }
-            return data;
-        }
-    } catch (...) {
-        LOG_WARNING(Service_BCAT, "Failed to download: {}", url_path);
-    }
-    return std::vector<u8>{};
-}
-
-void LoadDefaultLogos() {
-    default_logo_small = TryLoadFromDisk(GetDefaultLogoPath(false));
-    default_logo_large = TryLoadFromDisk(GetDefaultLogoPath(true));
-}
-
-void DownloadDefaultLogos(const std::stop_token& stop) {
-    if (default_logo_small.empty()) {
-        default_logo_small =
-            DownloadImage("/news/eden_logo_small.jpg", GetDefaultLogoPath(false), stop)
-                .value_or(std::vector<u8>{});
-    }
-    if (default_logo_large.empty()) {
-        default_logo_large =
-            DownloadImage("/news/eden_logo_large.jpg", GetDefaultLogoPath(true), stop)
-                .value_or(std::vector<u8>{});
-    }
-}
-
-/// The picture from memory or disk, else the default logo. A guest waits for this, so only the
-/// refresh downloads pictures.
-std::vector<u8> GetNewsImage(const std::string& news_id, bool large) {
-    std::scoped_lock lock{images_mutex};
-    auto& image = (large ? news_images_large : news_images_small)[news_id];
-    if (image.empty()) {
-        image = TryLoadFromDisk(GetNewsImagePath(news_id, large));
-    }
-    if (image.empty()) {
-        return large ? default_logo_large : default_logo_small;
-    }
-    return image;
-}
-
-void DownloadNewsImages(const std::vector<Common::Net::Release>& releases,
-                        const std::stop_token& stop) {
-    struct Image {
-        std::string url_path;
-        std::filesystem::path cache_path;
-    };
-    std::vector<Image> images;
-    for (const auto& release : releases) {
-        const std::string news_id = fmt::format("{}", u32(release.id & 0x7FFFFFFF));
-        for (const bool large : {false, true}) {
-            auto path = GetNewsImagePath(news_id, large);
-            std::error_code ec;
-            if (const auto size = std::filesystem::file_size(path, ec); ec || size == 0) {
-                images.push_back({fmt::format("/news/{}_{}.jpg", news_id, large ? "large" : "small"),
-                                  std::move(path)});
-            }
-        }
-    }
-
-    // Each loads the certificates first, which a stop can't end. More at once make that take longer.
-    constexpr std::size_t max_downloads = 4;
-    std::atomic<std::size_t> next{};
-    std::vector<std::future<void>> futures;
-    for (std::size_t i = 0; i < (std::min)(max_downloads, images.size()); ++i) {
-        futures.push_back(std::async(std::launch::async, [&] {
-            for (std::size_t image = next++; image < images.size() && !stop.stop_requested();
-                 image = next++) {
-                // Without an answer the next picture would only wait as long again.
-                if (!DownloadImage(images[image].url_path, images[image].cache_path, stop)) {
-                    return;
-                }
-            }
-        }));
-    }
-
-    for (auto& f : futures) {
-        f.wait();
-    }
 }
 
 std::optional<std::string> ReadCachedJson() {
@@ -285,14 +136,8 @@ std::string FormatBody(std::string body, const std::string_view &title) {
     return body;
 }
 
-/// False when a stop ended it early.
-bool ImportReleases(const std::vector<Common::Net::Release> &releases,
-                    const std::stop_token& stop) {
+void ImportReleases(const std::vector<Common::Net::Release> &releases) {
     for (const auto& rel : releases) {
-        if (stop.stop_requested()) {
-            return false;
-        }
-
         const std::string title = rel.title;
         const std::string body = rel.body;
         const std::string html_url = rel.html_url;
@@ -328,31 +173,39 @@ bool ImportReleases(const std::vector<Common::Net::Release> &releases,
 
         NewsStorage::Instance().UpsertRaw(meta, std::move(payload));
     }
-    return true;
 }
 
-/// Reads the releases from the network once per run of the program. It uses the caches above and
-/// other static objects, so the services stop it at the end of a session, before the program exits.
-std::mutex refresh_mutex;
-std::atomic<bool> refresh_done = false;
-std::jthread refresh_worker;
+/// The read of the releases from the network, once per run of the program. It is never destroyed, as
+/// a request may still wait for its answer when the program exits.
+struct Refresh {
+    std::mutex mutex;
+    bool wanted{};
+    bool running{};
+    bool done{};
+};
 
-void RefreshNews(std::stop_token stop) {
-    if (const auto fresh = Common::Net::GetReleasesBody(stop)) {
+Refresh& GetRefresh() {
+    static auto& refresh = *new Refresh;
+    return refresh;
+}
+
+void RunRefresh(Refresh& refresh) {
+    const auto fresh = Common::Net::GetReleasesBody();
+
+    std::scoped_lock lock{refresh.mutex};
+    refresh.running = false;
+    if (!refresh.wanted) {
+        return;
+    }
+    refresh.done = true;
+    if (fresh) {
         const std::string_view body = fresh.value();
         WriteCachedJson(body);
         const auto releases = Common::Net::Release::ListFromJson(body, Common::g_build_auto_update_stable_api, Common::g_build_auto_update_stable_repo);
-        DownloadDefaultLogos(stop);
-        DownloadNewsImages(releases, stop);
-        if (!ImportReleases(releases, stop)) {
-            return;
-        }
+        ImportReleases(releases);
 
         LOG_INFO(Service_BCAT, "news: {} entries updated from Forgejo", NewsStorage::Instance().ListAll().size());
-    } else if (stop.stop_requested()) {
-        return;
     }
-    refresh_done = true;
 }
 
 } // anonymous namespace
@@ -368,10 +221,6 @@ std::vector<u8> BuildMsgpack(std::string_view title, std::string_view body,
     MsgPack::Writer w;
 
     const u32 news_id = override_id.value_or(HashToNewsId(title.empty() ? "eden" : title));
-    const std::string news_id_str = fmt::format("{}", news_id);
-
-    const auto img_small = GetNewsImage(news_id_str, false);
-    const auto img_large = GetNewsImage(news_id_str, true);
 
     w.WriteFixMap(23);
 
@@ -430,7 +279,7 @@ std::vector<u8> BuildMsgpack(std::string_view title, std::string_view body,
     w.WriteString("Eden");
 
     w.WriteKey("list_image");
-    w.WriteBinary(img_small);
+    w.WriteBinary({});
 
     // Footer
     w.WriteKey("footer");
@@ -461,7 +310,7 @@ std::vector<u8> BuildMsgpack(std::string_view title, std::string_view body,
     w.WriteKey("movie_url");
     w.WriteString("");
     w.WriteKey("main_image");
-    w.WriteBinary(img_large);
+    w.WriteBinary({});
 
     // no clue
     w.WriteKey("contents_descriptors");
@@ -475,29 +324,28 @@ std::vector<u8> BuildMsgpack(std::string_view title, std::string_view body,
 void EnsureBuiltinNewsLoaded() {
     static std::once_flag once;
     std::call_once(once, [] {
-        LoadDefaultLogos();
-
         if (const auto cached = ReadCachedJson()) {
             const std::string_view body = cached.value();
             const auto releases = Common::Net::Release::ListFromJson(body, Common::g_build_auto_update_stable_api, Common::g_build_auto_update_stable_repo);
-            ImportReleases(releases, {});
+            ImportReleases(releases);
 
             LOG_INFO(Service_BCAT, "news: {} entries loaded from cache", NewsStorage::Instance().ListAll().size());
         }
     });
 
-    std::scoped_lock lock{refresh_mutex};
-    if (!refresh_done && !refresh_worker.joinable()) {
-        refresh_worker = std::jthread(RefreshNews);
+    auto& refresh = GetRefresh();
+    std::scoped_lock lock{refresh.mutex};
+    refresh.wanted = true;
+    if (!refresh.done && !refresh.running) {
+        refresh.running = true;
+        std::thread{[&refresh] { RunRefresh(refresh); }}.detach();
     }
 }
 
 void StopBuiltinNewsRefresh() {
-    std::scoped_lock lock{refresh_mutex};
-    if (refresh_worker.joinable()) {
-        refresh_worker.request_stop();
-        refresh_worker.join();
-    }
+    auto& refresh = GetRefresh();
+    std::scoped_lock lock{refresh.mutex};
+    refresh.wanted = false;
 }
 
 } // namespace Service::News

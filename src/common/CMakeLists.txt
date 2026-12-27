@@ -175,7 +175,7 @@ add_library(
     cpu_features.cpp
     cpu_features.h
     httplib.h
-    net/ca_store.h net/ca_store.cpp net/net.h net/net.cpp net/stoppable_get.h net/stoppable_get.cpp
+    net/ca_store.h net/net.h net/net.cpp
     nextendo.cpp
     nextendo.h
     nextendo_game_catalog.cpp

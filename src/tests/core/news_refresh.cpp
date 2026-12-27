@@ -26,8 +26,10 @@ using namespace std::chrono_literals;
 namespace {
 
 std::atomic<int> requests{};
-std::atomic<bool> running{};
+std::atomic<int> answers{};
 std::atomic<bool> hold_request{};
+std::atomic<bool> hold_import{};
+std::atomic<bool> importing{};
 
 void WaitFor(const auto& condition) {
     const auto deadline = std::chrono::steady_clock::now() + 10s;
@@ -42,20 +44,21 @@ void WaitFor(const auto& condition) {
 // This program has no network: these take the place of the ones in common/net/net.cpp.
 namespace Common::Net {
 
-std::optional<std::string> GetReleasesBody(std::stop_token stop) {
+std::optional<std::string> GetReleasesBody() {
     ++requests;
-    running = true;
-    while (hold_request && !stop.stop_requested()) {
+    while (hold_request) {
         std::this_thread::sleep_for(1ms);
     }
-    // The work a request still does after it was told to stop.
-    std::this_thread::sleep_for(20ms);
-    running = false;
+    ++answers;
     return "releases";
 }
 
 std::vector<Release> Release::ListFromJson(const std::string_view&, const std::string&,
                                            const std::string&) {
+    importing = true;
+    while (hold_import) {
+        std::this_thread::sleep_for(1ms);
+    }
     std::vector<Release> releases(3);
     for (std::size_t i = 0; i < releases.size(); ++i) {
         releases[i].title = releases[i].body = "Release";
@@ -66,42 +69,51 @@ std::vector<Release> Release::ListFromJson(const std::string_view&, const std::s
 
 } // namespace Common::Net
 
-TEST_CASE("The news refresh ends with the session and starts again in the next", "[core][news]") {
+TEST_CASE("The news refresh leaves nothing running in the news after its session", "[core][news]") {
     using namespace Service::News;
 
     const Tests::TempDir directory{"news-refresh-test"};
     const auto cache = Common::FS::GetEdenPath(Common::FS::EdenPath::CacheDir);
     Common::FS::SetEdenPath(Common::FS::EdenPath::CacheDir, directory.Path());
     SCOPE_EXIT {
+        hold_request = false;
+        hold_import = false;
         StopBuiltinNewsRefresh();
         Tests::RestoreEdenPath(Common::FS::EdenPath::CacheDir, cache);
     };
-    // Pictures on disk are not downloaded.
-    const auto news = directory.Path() / "news";
-    std::filesystem::create_directories(news / "images");
-    for (const auto* name :
-         {"eden_logo_small.jpg", "eden_logo_large.jpg", "images/1_small.jpg", "images/1_large.jpg",
-          "images/2_small.jpg", "images/2_large.jpg", "images/3_small.jpg", "images/3_large.jpg"}) {
-        std::ofstream{news / name} << "picture";
-    }
+    const auto& storage = NewsStorage::Instance();
 
     StopBuiltinNewsRefresh();
 
+    // The session ends before the answer. Ending it does not wait, and the answer is dropped.
     hold_request = true;
     EnsureBuiltinNewsLoaded();
-    WaitFor([] { return running.load(); });
-    EnsureBuiltinNewsLoaded();
+    WaitFor([] { return requests == 1; });
     StopBuiltinNewsRefresh();
-    CHECK_FALSE(running);
-    CHECK(requests == 1);
-    CHECK(NewsStorage::Instance().ListAll().empty());
-
+    CHECK(answers == 0);
     hold_request = false;
-    EnsureBuiltinNewsLoaded();
-    WaitFor([] { return NewsStorage::Instance().ListAll().size() == 3; });
-    StopBuiltinNewsRefresh();
-    CHECK(requests == 2);
+    WaitFor([] { return answers == 1; });
+    std::this_thread::sleep_for(50ms);
+    CHECK_FALSE(importing);
+    CHECK(storage.ListAll().empty());
+    CHECK(std::filesystem::is_empty(directory.Path()));
 
+    // The next one asks again. When it ends during the import, it waits for that.
+    hold_import = true;
+    EnsureBuiltinNewsLoaded();
+    WaitFor([] { return importing.load(); });
+    std::atomic<bool> stopped{};
+    std::jthread stop{[&] {
+        StopBuiltinNewsRefresh();
+        stopped = true;
+    }};
+    std::this_thread::sleep_for(50ms);
+    CHECK_FALSE(stopped);
+    hold_import = false;
+    stop.join();
+    CHECK(storage.ListAll().size() == 3);
+
+    // Done once is enough for a run of the program.
     EnsureBuiltinNewsLoaded();
     StopBuiltinNewsRefresh();
     CHECK(requests == 2);

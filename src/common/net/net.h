@@ -10,7 +10,6 @@
 #include <vector>
 #include <nlohmann/json.hpp>
 #include "common/common_types.h"
-#include "common/polyfill_thread.h"
 
 namespace Common::Net {
 
@@ -71,9 +70,8 @@ struct RequestResult {
     int status{};
 };
 
-// Make a request via httplib, and return the response and its status. Requesting stop ends it
-// early, without a response.
-RequestResult Fetch(const std::string &url, const std::string &path, std::stop_token stop = {});
+// Make a request via httplib, and return the response and its status.
+RequestResult Fetch(const std::string &url, const std::string &path);
 
 // Make a request via httplib, and return the response body if applicable.
 std::optional<std::string> MakeRequest(const std::string &url, const std::string &path);
@@ -99,6 +97,6 @@ struct ReleaseResult {
 ReleaseResult GetRelease(std::string_view tag);
 
 // Get the latest releases as text.
-std::optional<std::string> GetReleasesBody(std::stop_token stop = {});
+std::optional<std::string> GetReleasesBody();
 
 }

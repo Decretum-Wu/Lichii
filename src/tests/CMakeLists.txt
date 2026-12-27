@@ -427,7 +427,6 @@ add_executable(tests
     frontend_common/play_time.cpp
     common/game_presets.cpp
     common/host_memory.cpp
-    common/net_fetch.cpp
     common/host_memory_failure.cpp
     common/committed_guest_memory.h
     common/host_memory_test_access.h
@@ -556,7 +555,7 @@ create_target_directory_groups(tests)
 
 target_link_libraries(tests PRIVATE common core audio_core input_common video_core frontend_common tz ZLIB::ZLIB)
 target_link_libraries(tests PRIVATE ${PLATFORM_LIBRARIES} Catch2::Catch2WithMain Threads::Threads)
-target_link_libraries(tests PRIVATE nlohmann_json::nlohmann_json OpenSSL::SSL OpenSSL::Crypto)
+target_link_libraries(tests PRIVATE nlohmann_json::nlohmann_json OpenSSL::Crypto)
 
 add_executable(room_enet_tests core/room_enet.cpp)
 target_link_libraries(room_enet_tests PRIVATE enet::enet Catch2::Catch2WithMain ${PLATFORM_LIBRARIES})
@@ -822,7 +821,7 @@ add_executable(news_refresh_tests
     ../core/hle/service/bcat/news/msgpack.cpp
     ../core/hle/service/bcat/news/news_storage.cpp)
 target_link_libraries(news_refresh_tests PRIVATE common fmt::fmt
-    nlohmann_json::nlohmann_json httplib::httplib OpenSSL::SSL Catch2::Catch2WithMain
+    nlohmann_json::nlohmann_json Catch2::Catch2WithMain
     ${PLATFORM_LIBRARIES} Threads::Threads)
 add_test(NAME news_refresh_tests COMMAND news_refresh_tests)
 
