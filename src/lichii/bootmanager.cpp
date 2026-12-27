@@ -31,6 +31,7 @@
 #include <QLayout>
 #include <QList>
 #include <QMessageBox>
+#include <QPromise>
 #include <QScreen>
 #include <QSize>
 #include <QStringLiteral>
@@ -51,6 +52,7 @@
 #include "input_common/drivers/tas_input.h"
 #include "input_common/drivers/touch_screen.h"
 #include "input_common/main.h"
+#include "lichii/render/screenshot.h"
 #include "qt_common/qt_common.h"
 #include "video_core/gpu.h"
 #include "video_core/renderer_base.h"
@@ -811,14 +813,11 @@ void GRenderWindow::ReleaseRenderTarget() {
     main_context.reset();
 }
 
-void GRenderWindow::CaptureScreenshot(const QString& screenshot_path) {
-    auto& renderer = QtCommon::system->Renderer();
-
-    if (renderer.IsScreenshotPending()) {
-        LOG_WARNING(Render,
-                    "A screenshot is already requested or in progress, ignoring the request");
-        return;
+QFuture<QString> GRenderWindow::CaptureScreenshot(const QString& screenshot_path) {
+    if (Settings::values.renderer_backend.GetValue() == Settings::RendererBackend::Null) {
+        return QtFuture::makeReadyValueFuture(tr("Rendering is turned off."));
     }
+    auto& renderer = QtCommon::system->Renderer();
 
     const Layout::FramebufferLayout layout{[]() {
         u32 height = UISettings::values.screenshot_height.GetValue();
@@ -832,28 +831,35 @@ void GRenderWindow::CaptureScreenshot(const QString& screenshot_path) {
         return Layout::DefaultFrameLayout(width, height);
     }()};
 
-    screenshot_image = QImage(QSize(layout.width, layout.height), QImage::Format_RGB32);
-    if (screenshot_image.isNull()) {
-        LOG_ERROR(Frontend, "Failed to allocate screenshot buffer for {}x{}", layout.width,
-                  layout.height);
-        return;
+    auto buffer = std::make_shared<QImage>(QSize(layout.width, layout.height), QImage::Format_RGB32);
+    if (buffer->isNull()) {
+        return QtFuture::makeReadyValueFuture(tr("Not enough memory for this screenshot size."));
     }
-    renderer.RequestScreenshot(
-        screenshot_image.bits(),
-        [=, this](bool invert_y) {
-            const std::string std_screenshot_path = screenshot_path.toStdString();
+    auto result = std::make_shared<QPromise<QString>>();
+    result->start();
+    const auto finish = [result](const QString& error) {
+        result->addResult(error);
+        result->finish();
+    };
+    const bool requested = renderer.RequestScreenshot(
+        buffer->bits(),
+        [buffer, screenshot_path, finish](bool invert_y) {
+            auto image = std::move(*buffer);
+            if (invert_y) {
 #if QT_VERSION >= QT_VERSION_CHECK(6, 9, 0)
-            if (screenshot_image.flipped(invert_y ? Qt::Vertical : (Qt::Orientations)0)
-                    .save(screenshot_path)) {
+                image.flip(Qt::Vertical);
 #else
-            if (screenshot_image.mirrored(false, invert_y).save(screenshot_path)) {
+                image.mirror(false, true);
 #endif
-                LOG_INFO(Frontend, "Screenshot saved to \"{}\"", std_screenshot_path);
-            } else {
-                LOG_ERROR(Frontend, "Failed to save screenshot to \"{}\"", std_screenshot_path);
             }
+            finish(Screenshot::Save(screenshot_path, image));
         },
-        layout);
+        layout, Service::Nvnflinger::LayerStackId::Default,
+        [finish] { finish(tr("Could not capture the frame. Try a smaller screenshot size.")); });
+    if (!requested) {
+        finish(tr("Another screenshot is in progress."));
+    }
+    return result->future();
 }
 
 bool GRenderWindow::IsLoadingComplete() const {

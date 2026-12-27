@@ -24,6 +24,7 @@
 #include "common/shutdown_progress.h"
 #include "frontend_common/settings_generator.h"
 #include "render/performance_overlay.h"
+#include "render/screenshot.h"
 #ifdef HAS_RESHADE
 #include "configuration/configure_post_processing.h"
 #include "video_core/post_processing/fx_preset.h"
@@ -1391,6 +1392,9 @@ static BugReporter::Answer AutomaticReportsAnswer() {
 
 void MainWindow::InitializeWidgets() {
     render_window = new GRenderWindow(this, input_subsystem);
+    screenshot_notice =
+        new Spotlight::FullscreenHint(Spotlight::FullscreenHint::Kind::Screenshot, this);
+    connect(this, &MainWindow::EmulationStopping, screenshot_notice, &QWidget::hide);
     bug_reporter = new BugReporter(
         *QtCommon::system, render_window, this, AutomaticReportsAnswer(),
         UISettings::values.update_channel.GetValue() == Settings::UpdateChannel::Nightly);
@@ -8108,9 +8112,6 @@ void MainWindow::OnCaptureScreenshot() {
                            .arg(title_id, 16, 16, QLatin1Char{'0'})
                            .arg(date);
 
-    if (!Common::FS::CreateDir(screenshot_path.toStdString()))
-        return;
-
 #ifdef _WIN32
     if (UISettings::values.enable_screenshot_save_as) {
         OnPauseGame();
@@ -8122,7 +8123,29 @@ void MainWindow::OnCaptureScreenshot() {
         }
     }
 #endif
-    render_window->CaptureScreenshot(filename);
+    auto* save = new QFutureWatcher<QString>(QtCommon::emu_thread.get());
+    connect(save, &QFutureWatcher<QString>::finished, this, [this, save, filename] {
+        save->deleteLater();
+        if (save->isCanceled() || !emulation_running || shutdown_game_in_progress) {
+            return;
+        }
+        const QString error = save->result();
+        QWidget* area = render_window->isVisible() ? render_window : centralWidget();
+        if (error.isEmpty()) {
+            LOG_INFO(Frontend, "Screenshot saved to \"{}\"", filename.toStdString());
+            if (UISettings::values.screenshot_flash) {
+                Screenshot::Flash(area);
+            }
+            if (UISettings::values.screenshot_sound) {
+                Screenshot::PlayShutter();
+            }
+        } else {
+            LOG_ERROR(Frontend, "Failed to save screenshot to \"{}\": {}", filename.toStdString(),
+                      error.toStdString());
+        }
+        screenshot_notice->ShowScreenshot(area, error);
+    });
+    save->setFuture(render_window->CaptureScreenshot(filename));
 }
 
 void MainWindow::OnReportBug() {

@@ -18,10 +18,12 @@
 #include <QScopeGuard>
 #include <QScrollBar>
 #include <QStandardItemModel>
+#include <QTemporaryDir>
 #include <QTextStream>
 #include <QtTest/QtTest>
 
 #include "lichii/multiplayer/lobby_room_view.h"
+#include "lichii/render/screenshot.h"
 #include "lichii/spotlight/big_picture.h"
 #include "lichii/spotlight/fullscreen_hint.h"
 #include "lichii/spotlight/menu.h"
@@ -121,6 +123,45 @@ private slots:
     void initTestCase() {
         Spotlight::LoadFonts();
         Spotlight::InstallMenuStyle(*qApp);
+    }
+
+    void ScreenshotResultMatchesFile() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString path = dir.filePath(QStringLiteral("shots/first.png"));
+        QImage frame(320, 180, QImage::Format_RGB32);
+        frame.fill(Qt::green);
+        QVERIFY(Screenshot::Save(path, frame).isEmpty());
+        QCOMPARE(QImage(path), frame);
+        QVERIFY(!Screenshot::Save(path, {}).isEmpty());
+        QCOMPARE(QImage(path), frame);
+        QVERIFY(!Screenshot::Save(path + QStringLiteral("/second.png"), frame).isEmpty());
+    }
+
+    void ScreenshotNoticeStaysOutsideTheFrame() {
+        using Spotlight::FullscreenHint;
+        const auto restore = qScopeGuard(
+            [active = Spotlight::IsBigPictureActive()] { Spotlight::SetBigPictureActive(active); });
+        QWidget game;
+        game.resize(640, 360);
+        game.show();
+        const auto frame = RenderWidget(&game, Qt::black);
+        FullscreenHint notice(FullscreenHint::Kind::Screenshot, &game);
+        for (const bool controller : {false, true}) {
+            Spotlight::SetBigPictureActive(controller);
+            notice.ShowScreenshot(&game, {});
+            QVERIFY(notice.isVisible());
+            QCOMPARE(notice.windowType(), controller ? Qt::ToolTip : Qt::Tool);
+            QVERIFY(notice.windowFlags().testFlag(Qt::WindowTransparentForInput));
+            QVERIFY(notice.windowFlags().testFlag(Qt::WindowDoesNotAcceptFocus));
+            QVERIFY(notice.testAttribute(Qt::WA_ShowWithoutActivating));
+            QCOMPARE(RenderWidget(&game, Qt::black), frame);
+            const int saved_width = notice.width();
+            notice.ShowScreenshot(&game, QStringLiteral("Permission denied"));
+            QVERIFY(notice.width() > saved_width);
+            QVERIFY(game.geometry().contains(notice.geometry()));
+            QCOMPARE(RenderWidget(&game, Qt::black), frame);
+        }
     }
 
     void BigPictureFullscreenHints() {

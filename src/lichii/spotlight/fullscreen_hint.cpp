@@ -19,7 +19,7 @@ namespace {
 Qt::WindowFlags Flags(FullscreenHint::Kind kind) {
     const auto type = IsBigPictureActive() ? Qt::ToolTip : Qt::Tool;
     const auto flags = type | Qt::FramelessWindowHint | Qt::NoDropShadowWindowHint;
-    return kind == FullscreenHint::Kind::Shaders
+    return kind != FullscreenHint::Kind::Controls
                ? flags | Qt::WindowTransparentForInput | Qt::WindowDoesNotAcceptFocus
                : flags;
 }
@@ -68,6 +68,13 @@ void FullscreenHint::ShowShaders(QWidget* widget, int count) {
     }
 }
 
+void FullscreenHint::ShowScreenshot(QWidget* widget, const QString& error) {
+    screenshot_failed = !error.isEmpty();
+    text = screenshot_failed ? tr("Screenshot not saved: %1").arg(error) : tr("Screenshot saved");
+    ShowAt(widget);
+    update();
+}
+
 void FullscreenHint::SetShaderCount(int count) {
     if (count <= 0) {
         hide();
@@ -99,7 +106,7 @@ void FullscreenHint::ShowAt(QWidget* widget) {
     setWindowOpacity(1);
     Position();
     show();
-    timer->start(kind == Kind::Controls ? 7600 : 2600);
+    timer->start(kind == Kind::Controls ? 7600 : screenshot_failed ? 4500 : 2600);
 }
 
 void FullscreenHint::Position() {
@@ -114,6 +121,13 @@ void FullscreenHint::Position() {
         const int bottom = phone ? 81 : qRound(47 * scale);
         move(anchor->mapToGlobal(
             QPoint{(anchor->width() - width()) / 2, anchor->height() - height() - bottom}));
+    } else if (kind == Kind::Screenshot) {
+        const int available = std::max(1, qRound((anchor->width() - side * 2) / scale) - 52);
+        const QFontMetrics metrics{Font(13, 600)};
+        const QRect label = metrics.boundingRect(QRect{0, 0, available, 0}, Qt::TextWordWrap, text);
+        setFixedSize(QSize{label.width() + 52, std::max(36, label.height() + 16)} * scale);
+        const int bottom = phone ? 81 : side;
+        move(anchor->mapToGlobal(QPoint{side, anchor->height() - height() - bottom}));
     } else {
         const int length = 14 + 16 + 8 + QFontMetrics(Font(13, 600)).horizontalAdvance(text) + 14;
         setFixedSize(QSize{length, 36} * scale);
@@ -146,14 +160,19 @@ void FullscreenHint::paintEvent(QPaintEvent*) {
     painter.scale(scale, scale);
     const QRect bounds{QPoint{}, size() / scale};
     const bool bp = IsBigPictureActive();
-    if (kind == Kind::Shaders) {
-        painter.setBrush(bp ? Color::HudSolid() : Color::Hud());
+    if (kind != Kind::Controls) {
+        painter.setBrush(bp || kind == Kind::Screenshot ? Color::HudSolid() : Color::Hud());
         painter.drawRoundedRect(bounds, 18, 18);
-        painter.drawPixmap(14, 10, IconPixmap(u"circle-notch", 16, Color::Warning(), ratio));
+        const auto icon = kind == Kind::Shaders ? u"circle-notch"
+                          : screenshot_failed   ? u"warning-circle"
+                                                : u"camera";
+        const auto color = kind == Kind::Shaders || screenshot_failed ? Color::Warning()
+                                                                      : Color::Success();
+        painter.drawPixmap(14, (bounds.height() - 16) / 2, IconPixmap(icon, 16, color, ratio));
         painter.setFont(Font(13, 600));
         painter.setPen(Color::Text());
-        painter.drawText(QRect{38, 0, bounds.width() - 52, bounds.height()}, Qt::AlignVCenter,
-                         text);
+        painter.drawText(QRect{38, 0, bounds.width() - 52, bounds.height()},
+                         Qt::AlignVCenter | Qt::TextWordWrap, text);
         return;
     }
 

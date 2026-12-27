@@ -1607,6 +1607,8 @@ void ConfigureDialog::BuildGeneral(int general, int controls) {
                             {QStringLiteral("screenshot_path_edit"),
                              QStringLiteral("enable_screenshot_save_as|%1|%2")
                                  .arg(tr("Ask where to save"), tr("Windows")),
+                             QStringLiteral("screenshot_flash"),
+                             QStringLiteral("screenshot_sound"),
                              QStringLiteral("screenshot_height|%1").arg(tr("Height"))},
                             ui_tab_name},
             AdvancedSection{
