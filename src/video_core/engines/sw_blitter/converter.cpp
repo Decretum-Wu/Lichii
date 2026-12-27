@@ -31,6 +31,7 @@ enum class Swizzle : size_t {
     B = 2,
     A = 3,
     None,
+    One,
 };
 
 enum class ComponentType : u32 {
@@ -454,7 +455,7 @@ struct X8R8G8B8_UNORMTraits {
         ComponentType::UNORM, ComponentType::UNORM, ComponentType::UNORM, ComponentType::UNORM};
     static constexpr std::array<size_t, num_components> component_sizes = {8, 8, 8, 8};
     static constexpr std::array<Swizzle, num_components> component_swizzle = {
-        Swizzle::None, Swizzle::R, Swizzle::G, Swizzle::B};
+        Swizzle::B, Swizzle::G, Swizzle::R, Swizzle::One};
 };
 
 struct X8R8G8B8_SRGBTraits {
@@ -463,7 +464,7 @@ struct X8R8G8B8_SRGBTraits {
         ComponentType::SRGB, ComponentType::SRGB, ComponentType::SRGB, ComponentType::SRGB};
     static constexpr std::array<size_t, num_components> component_sizes = {8, 8, 8, 8};
     static constexpr std::array<Swizzle, num_components> component_swizzle = {
-        Swizzle::None, Swizzle::R, Swizzle::G, Swizzle::B};
+        Swizzle::B, Swizzle::G, Swizzle::R, Swizzle::One};
 };
 
 struct R5G6B5_UNORMTraits {
@@ -607,7 +608,7 @@ struct X8B8G8R8_UNORMTraits {
         ComponentType::UNORM, ComponentType::UNORM, ComponentType::UNORM, ComponentType::UNORM};
     static constexpr std::array<size_t, num_components> component_sizes = {8, 8, 8, 8};
     static constexpr std::array<Swizzle, num_components> component_swizzle = {
-        Swizzle::None, Swizzle::B, Swizzle::G, Swizzle::R};
+        Swizzle::R, Swizzle::G, Swizzle::B, Swizzle::One};
 };
 
 struct X8B8G8R8_SRGBTraits {
@@ -616,7 +617,7 @@ struct X8B8G8R8_SRGBTraits {
         ComponentType::SRGB, ComponentType::SRGB, ComponentType::SRGB, ComponentType::SRGB};
     static constexpr std::array<size_t, num_components> component_sizes = {8, 8, 8, 8};
     static constexpr std::array<Swizzle, num_components> component_swizzle = {
-        Swizzle::None, Swizzle::B, Swizzle::G, Swizzle::R};
+        Swizzle::R, Swizzle::G, Swizzle::B, Swizzle::One};
 };
 
 // Half conversion adapted from Eglantine 556ca226d8add9dc40935aa10a35a006f0e283a5.
@@ -901,7 +902,9 @@ public:
                 new_components[2] = 0.0f;
             }
             if constexpr (num_components >= 4) {
-                if constexpr (component_swizzle[3] != Swizzle::None) {
+                if constexpr (component_swizzle[3] == Swizzle::One) {
+                    new_components[3] = 1.0f;
+                } else if constexpr (component_swizzle[3] != Swizzle::None) {
                     ConvertToComponent<3>(
                         words[bound_words[3]],
                         new_components[static_cast<size_t>(component_swizzle[3])]);
@@ -939,7 +942,9 @@ public:
                 }
             }
             if constexpr (num_components >= 4) {
-                if constexpr (component_swizzle[3] != Swizzle::None) {
+                if constexpr (component_swizzle[3] == Swizzle::One) {
+                    words[bound_words[3]] |= component_mask[3];
+                } else if constexpr (component_swizzle[3] != Swizzle::None) {
                     ConvertFromComponent<3>(
                         words[bound_words[3]],
                         old_components[static_cast<size_t>(component_swizzle[3])]);

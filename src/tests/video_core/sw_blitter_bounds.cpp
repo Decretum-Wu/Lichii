@@ -249,3 +249,26 @@ TEST_CASE("SoftwareBlit converts packed colours through RGBA", "[video_core][sw_
     rgba->ConvertFrom(std::array<f32, 4>{-1, 2, 0.5f, std::numeric_limits<f32>::quiet_NaN()}, bytes);
     CHECK(bytes == std::array<u8, 4>{0, 255, 128, 0});
 }
+
+TEST_CASE("SoftwareBlit preserves colour across A8 and X8 layouts", "[video_core][sw_blitter]") {
+    using Format = Tegra::RenderTargetFormat;
+    Tegra::Engines::Blitter::ConverterFactory factory;
+    const auto rgba = factory.GetFormatConverter(Format::A8B8G8R8_UNORM);
+    std::array<f32, 4> pixel{};
+    std::array<u8, 4> bytes{};
+    for (const auto format : {Format::X8B8G8R8_UNORM, Format::X8B8G8R8_SRGB,
+                              Format::X8R8G8B8_UNORM, Format::X8R8G8B8_SRGB}) {
+        const auto rgbx = factory.GetFormatConverter(format);
+        rgba->ConvertTo(std::array<u8, 4>{255, 255, 0, 0}, pixel);
+        rgbx->ConvertFrom(pixel, bytes);
+        if (format == Format::X8B8G8R8_UNORM || format == Format::X8B8G8R8_SRGB) {
+            CHECK(bytes == std::array<u8, 4>{255, 255, 0, 255});
+        } else {
+            CHECK(bytes == std::array<u8, 4>{0, 255, 255, 255});
+        }
+        bytes[3] = 0;
+        rgbx->ConvertTo(bytes, pixel);
+        rgba->ConvertFrom(pixel, bytes);
+        CHECK(bytes == std::array<u8, 4>{255, 255, 0, 255});
+    }
+}
