@@ -5048,6 +5048,17 @@ void RasterizerVulkan::InvalidateRegion(DAddr addr, u64 size, VideoCommon::Cache
     }
 }
 
+void RasterizerVulkan::UntrackBufferPages(DAddr addr, u64 size) {
+    RENDER_LEND(UntrackBufferPages(addr, size))
+    if (addr == 0 || size == 0) {
+        return;
+    }
+    std::scoped_lock lock{buffer_cache.mutex};
+    // Not an engine write, so the pages are untracked. The memory is going away, as in
+    // UnmapMemory: nothing to download.
+    buffer_cache.WriteMemory(addr, size, false);
+}
+
 template <typename Size>
 bool RasterizerVulkan::BackTakesInvalidation(std::span<const std::pair<DAddr, Size>> ranges,
                                              VideoCommon::GpuSplit::InvalSite site,

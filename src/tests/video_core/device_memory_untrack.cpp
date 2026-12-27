@@ -24,11 +24,19 @@ public:
     explicit TrackingRasterizer(Tracker& tracker_) : tracker{tracker_} {}
 
     void InvalidateRegion(DAddr addr, u64 size, VideoCommon::CacheType) override {
+        ++all_cache_visits;
         tracker.MarkRegionAsWrittenTracked(addr, size);
     }
     void OnCacheInvalidation(DAddr addr, u64 size) override {
+        ++all_cache_visits;
         tracker.MarkRegionAsCpuModified(addr, size);
     }
+    void UntrackBufferPages(DAddr addr, u64 size) override {
+        tracker.MarkRegionAsCpuModified(addr, size);
+    }
+
+    /// Calls that reach the texture and pipeline caches too.
+    int all_cache_visits{};
 
 private:
     Tracker& tracker;
@@ -88,9 +96,12 @@ TEST_CASE("Device pages are watched again for the process they are mapped to nex
     tracker.UnmarkRegionAsCpuModified(device_addr, size);
     REQUIRE(watched(first));
 
+    rasterizer.all_cache_visits = 0;
     device_memory.Unmap(device_addr, size);
     CHECK_FALSE(watched(first));
     CHECK(tracker.IsRegionCpuModified(device_addr, size));
+    // The textures and pipelines are invalidated once, not again to untrack the buffer pages.
+    CHECK(rasterizer.all_cache_visits == 1);
 
     device_memory.Map(device_addr, guest_addr, size, asid_second);
     tracker.UnmarkRegionAsCpuModified(device_addr, size);
