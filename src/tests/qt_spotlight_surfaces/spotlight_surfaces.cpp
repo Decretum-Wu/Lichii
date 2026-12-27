@@ -178,6 +178,20 @@ private slots:
         QVERIFY(game.rect().contains(notice.geometry()));
     }
 
+    void EmbeddedScreenshotExpiresAfterWindowModeChange() {
+        using Spotlight::FullscreenHint;
+        QWidget main_window;
+        QWidget game(&main_window);
+        game.resize(800, 480);
+        FullscreenHint notice(FullscreenHint::Kind::EmbeddedScreenshot, &game);
+        main_window.show();
+        notice.ShowScreenshot(&game, {});
+        QVERIFY(notice.isVisible());
+        game.setParent(nullptr);
+        game.show();
+        QTRY_VERIFY_WITH_TIMEOUT(!notice.isVisible(), 4000);
+    }
+
     void BigPictureFullscreenHints() {
         using Spotlight::FullscreenHint;
         const auto restore = qScopeGuard(

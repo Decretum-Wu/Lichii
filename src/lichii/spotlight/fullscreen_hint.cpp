@@ -284,8 +284,10 @@ void FullscreenHint::mouseMoveEvent(QMouseEvent* event) {
 
 void FullscreenHint::hideEvent(QHideEvent* event) {
     QWidget::hideEvent(event);
-    timer->stop();
-    fade->stop();
+    if (isWindow() || isHidden()) {
+        timer->stop();
+        fade->stop();
+    }
 }
 
 } // namespace Spotlight
