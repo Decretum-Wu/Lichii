@@ -219,13 +219,28 @@ TEST_CASE("Private stream readiness follows available bytes and listener timeout
     SECTION("a blocking write waits for the reader to make room") {
         REQUIRE(server.SetSndTimeo(2000) == Errno::SUCCESS);
         REQUIRE(server.Send(std::span{data}.first(3 * chunk), 0).first == 3 * chunk);
-        auto write = std::async(std::launch::async, [&] {
-            return server.Send(std::span{data}.first(2 * chunk), 0);
-        });
+        auto write = std::async(std::launch::async,
+                                [&] { return server.Send(std::span{data}.first(2 * chunk), 0); });
         CHECK(write.wait_for(std::chrono::milliseconds{50}) == std::future_status::timeout);
         std::vector<u8> read(chunk);
         REQUIRE(client->Recv(0, read).first == chunk);
         CHECK(write.get().first == 2 * chunk);
+    }
+    SECTION("a write larger than the queue makes progress before timing out") {
+        REQUIRE(server.Send(std::span{data}.first(17), 0).first == 17);
+        data.resize(8 * chunk);
+        CHECK(server.Send(data, 0).first == 4 * chunk - 17);
+        CHECK(server.EmulatedPoll(PollEvents::Out) == PollEvents{});
+    }
+    SECTION("a blocking write can span more than one full queue") {
+        REQUIRE(server.SetSndTimeo(2000) == Errno::SUCCESS);
+        REQUIRE(client->SetRcvTimeo(2000) == Errno::SUCCESS);
+        data.resize(8 * chunk);
+        auto write = std::async(std::launch::async, [&] { return server.Send(data, 0); });
+        std::vector<u8> read(4 * chunk);
+        REQUIRE(client->Recv(0, read).first == 4 * chunk);
+        REQUIRE(write.get().first == 8 * chunk);
+        CHECK(client->Recv(0, read).first == 4 * chunk);
     }
     SECTION("the accepted socket inherits timeouts in both directions") {
         const bool send = GENERATE(false, true);

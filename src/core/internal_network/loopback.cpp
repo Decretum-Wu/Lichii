@@ -165,8 +165,8 @@ public:
         if (!endpoint->backlog) {
             return {AcceptResult{}, Errno::INVAL};
         }
-        if (const auto err =
-                Wait(lock, 0, receive_timeout, [&] { return !endpoint->pending.empty(); });
+        if (const auto err = Wait(lock, 0, Deadline(receive_timeout),
+                                  [&] { return !endpoint->pending.empty(); });
             err != Errno::SUCCESS) {
             return {AcceptResult{}, err};
         }
@@ -213,33 +213,42 @@ public:
         const auto disconnected = [&] {
             return !receiver || receiver->closed || receiver->read_closed || endpoint->write_closed;
         };
-        if (stream) {
-            const bool partial = non_blocking || (flags & FLAG_MSG_DONTWAIT);
-            const size_t required = std::min(message.size(), partial ? size_t{1} : MaxBytes);
-            const auto writable = [&] {
-                return disconnected() || AvailableBytes(*receiver) >= required;
-            };
-            if (const auto err = Wait(lock, flags, send_timeout, writable); err != Errno::SUCCESS) {
-                return {-1, err};
+        const auto enqueue = [&](std::span<const u8> bytes) {
+            receiver->messages.push_back(
+                {AsFamily(endpoint->local, receiver->local.family), {bytes.begin(), bytes.end()}});
+            receiver->queued += bytes.size();
+            Signal(lock);
+        };
+        if (!stream) {
+            if (message.size() > MaxBytes) {
+                return {-1, Errno::MSGSIZE};
             }
-            if (disconnected()) {
-                return {-1, Errno::PIPE};
+            if (!disconnected() && receiver->messages.size() < MaxMessages &&
+                message.size() <= MaxBytes - receiver->queued) {
+                enqueue(message);
             }
-            if (message.empty()) {
-                return {0, Errno::SUCCESS};
-            }
-            message = message.first(std::min(message.size(), AvailableBytes(*receiver)));
-        } else if (message.size() > MaxBytes) {
-            return {-1, Errno::MSGSIZE};
-        } else if (disconnected() || receiver->messages.size() >= MaxMessages ||
-                   message.size() > MaxBytes - receiver->queued) {
             return {static_cast<s32>(message.size()), Errno::SUCCESS};
         }
-        receiver->messages.push_back(
-            {AsFamily(endpoint->local, receiver->local.family), {message.begin(), message.end()}});
-        receiver->queued += message.size();
-        Signal(lock);
-        return {static_cast<s32>(message.size()), Errno::SUCCESS};
+        const auto deadline = Deadline(send_timeout);
+        const auto writable = [&] { return disconnected() || AvailableBytes(*receiver) != 0; };
+        size_t sent{};
+        while (sent < message.size()) {
+            const auto err = Wait(lock, flags, deadline, writable);
+            if (err != Errno::SUCCESS || disconnected()) {
+                if (sent != 0) {
+                    break;
+                }
+                return {-1, err != Errno::SUCCESS ? err : Errno::PIPE};
+            }
+            const auto count = std::min(message.size() - sent, AvailableBytes(*receiver));
+            enqueue(message.subspan(sent, count));
+            sent += count;
+            if (sent == message.size() || non_blocking || (flags & FLAG_MSG_DONTWAIT)) {
+                break;
+            }
+            lock.lock();
+        }
+        return {static_cast<s32>(sent), Errno::SUCCESS};
     }
 
     std::pair<s32, Errno> Recv(int flags, std::span<u8> message) override {
@@ -259,7 +268,8 @@ public:
             return {-1, Errno::NOTCONN};
         }
         const auto readable = [&] { return !endpoint->messages.empty() || endpoint->Eof(); };
-        if (const auto err = Wait(lock, flags, receive_timeout, readable); err != Errno::SUCCESS) {
+        if (const auto err = Wait(lock, flags, Deadline(receive_timeout), readable);
+            err != Errno::SUCCESS) {
             return {-1, err};
         }
         if (endpoint->messages.empty()) {
@@ -414,10 +424,15 @@ private:
         notify();
     }
 
-    Errno Wait(std::unique_lock<std::mutex>& lock, u32 flags, u32 timeout, const auto& ready) {
+    static std::chrono::steady_clock::time_point Deadline(u32 timeout) {
         using namespace std::chrono;
-        const auto deadline =
-            timeout ? steady_clock::now() + milliseconds{timeout} : steady_clock::time_point::max();
+        return timeout ? steady_clock::now() + milliseconds{timeout}
+                       : steady_clock::time_point::max();
+    }
+
+    Errno Wait(std::unique_lock<std::mutex>& lock, u32 flags,
+               std::chrono::steady_clock::time_point deadline, const auto& ready) {
+        using namespace std::chrono;
         while (!endpoint->closed && !ready()) {
             if (SocketOperationsCancelled()) {
                 return Errno::CONNABORTED;
