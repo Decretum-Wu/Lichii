@@ -806,6 +806,18 @@ TEST_CASE("nvn hle cmdbuf: UpdateUniformBuffer copies its data at record time", 
     CHECK(std::memcmp(update + 1, data.data(), 24) == 0);
 }
 
+TEST_CASE("nvn hle cmdbuf: release checkpoints succeed without recording commands", "[nvn]") {
+    Fx f;
+    const auto list = f.Run([&] {
+        for (const auto name : {"nvnCommandBufferInsertCheckpointStatic",
+                                "nvnCommandBufferInsertCheckpointDynamic"}) {
+            CAPTURE(name);
+            CHECK(f.Call(name, {Rig::I(CMD), Rig::I(Rig::SCRATCH)}) == 1);
+        }
+    });
+    CHECK(Ops(list).empty());
+}
+
 TEST_CASE("nvn hle cmdbuf: hints record nothing and commands outside a recording are dropped",
           "[nvn]") {
     Fx f;
