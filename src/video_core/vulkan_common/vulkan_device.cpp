@@ -2266,7 +2266,6 @@ void Device::RemoveUnsuitableExtensions() {
         features.shader_image_atomic_int64.shaderImageInt64Atomics &&
         IsFormatSupported(VK_FORMAT_R64_UINT, VK_FORMAT_FEATURE_STORAGE_IMAGE_ATOMIC_BIT,
                           FormatType::Optimal);
-    features.shader_image_atomic_int64.sparseImageInt64Atomics = VK_FALSE;
     RemoveExtensionFeatureIfUnsuitable(extensions.shader_image_atomic_int64,
                                        features.shader_image_atomic_int64,
                                        VK_EXT_SHADER_IMAGE_ATOMIC_INT64_EXTENSION_NAME);
