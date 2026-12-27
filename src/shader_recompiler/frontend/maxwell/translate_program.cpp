@@ -627,6 +627,12 @@ IR::Program TranslateProgram(ObjectPool<IR::Inst>& inst_pool, ObjectPool<IR::Blo
     }
     // Before dead code elimination, so the values only those stores used go too
     RemoveTessellationControlRasterOutputs(program);
+    if (host_info.needs_merge_leftover_removal) {
+        if (program.stage == Stage::Compute) {
+            Optimization::SharedReadReusePass(program);
+        }
+        Optimization::MergeLeftoverPass(program);
+    }
     Optimization::DeadCodeEliminationPass(program);
     // After dead code elimination, so loads it removes get no barrier
     Optimization::WarpSharedOrderPass(program);
