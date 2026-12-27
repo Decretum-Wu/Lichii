@@ -98,6 +98,18 @@ struct VertexStageScan {
     }
 };
 
+struct VertexStageLookahead {
+    const u64* list_end{};
+    const u64* begin{};
+    const u64* end{};
+    std::vector<const u64*> inputs;
+
+    void Reset() {
+        list_end = begin = end = nullptr;
+        inputs.clear();
+    }
+};
+
 template <typename Keeps>
 struct SpanWindow {
     Keeps keeps;
@@ -139,7 +151,8 @@ template <typename KeepsPass>
 void ScanPassVertexRanges(std::span<const u64> records,
                           std::span<const VideoCommon::Nvn::BufferRange> bound,
                           const VertexStageLimits& limits, const IndexStageFilter& indices,
-                          KeepsPass&& keeps_pass, VertexStageScan& out) {
+                          KeepsPass&& keeps_pass, VertexStageScan& out,
+                          VertexStageLookahead* lookahead = nullptr) {
     namespace VC = VideoCommon::Nvn;
     out.Clear();
     const auto add = [&](const VC::BufferRange& range) {
@@ -170,20 +183,11 @@ void ScanPassVertexRanges(std::span<const u64> records,
     for (const VC::BufferRange& range : bound) {
         add(range);
     }
-    VC::RecordReader reader{records.data(), records.size()};
-    out.end = records.data();
-    while (true) {
-        const u64* const before = reader.Cursor();
-        const VC::RecordHeader* header = reader.Next();
-        if (header == nullptr) {
-            out.end = before;
-            return;
-        }
-        const auto op = VC::RecordOp(header);
-        if (!keeps_pass(op)) {
-            out.end = before;
-            return;
-        }
+    if (records.empty()) {
+        out.end = records.data();
+        return;
+    }
+    const auto visit = [&](const VC::RecordHeader* header, VC::Op op) {
         if (op == VC::Op::Draw) {
             ++out.draws;
         } else if (op == VC::Op::DrawIndexed) {
@@ -208,6 +212,47 @@ void ScanPassVertexRanges(std::span<const u64> records,
                 add(ranges[i]);
             }
         }
+    };
+    if (lookahead) {
+        const u64* const list_end = records.data() + records.size();
+        if (lookahead->list_end == list_end && records.data() >= lookahead->begin &&
+            records.data() < lookahead->end) {
+            lookahead->begin = records.data();
+            const auto& inputs = lookahead->inputs;
+            for (auto it = std::lower_bound(inputs.begin(), inputs.end(), records.data());
+                 it != inputs.end(); ++it) {
+                const auto* header = reinterpret_cast<const VC::RecordHeader*>(*it);
+                const auto op = VC::RecordOp(header);
+                if (op == VC::Op::SetRenderTargets) {
+                    static_cast<void>(keeps_pass(op));
+                } else {
+                    visit(header, op);
+                }
+            }
+            records = records.last(static_cast<size_t>(list_end - lookahead->end));
+        } else {
+            lookahead->inputs.clear();
+            lookahead->begin = records.data();
+            lookahead->list_end = list_end;
+        }
+    }
+    VC::RecordReader reader{records.data(), records.size()};
+    while (true) {
+        const u64* const before = reader.Cursor();
+        const VC::RecordHeader* header = reader.Next();
+        if (!header || !keeps_pass(VC::RecordOp(header))) {
+            out.end = before;
+            break;
+        }
+        const auto op = VC::RecordOp(header);
+        if (lookahead && (op == VC::Op::Draw || op == VC::Op::DrawIndexed ||
+                          op == VC::Op::BindVertexBuffers || op == VC::Op::SetRenderTargets)) {
+            lookahead->inputs.push_back(before);
+        }
+        visit(header, op);
+    }
+    if (lookahead) {
+        lookahead->end = out.end;
     }
 }
 

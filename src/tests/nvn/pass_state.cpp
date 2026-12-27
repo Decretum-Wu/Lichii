@@ -589,6 +589,62 @@ constexpr Vulkan::Nvn::IndexStageFilter NO_INDICES{};
 
 }
 
+TEST_CASE("NVN vertex staging: overlapping windows skip decoded state but recheck the boundary",
+          "[nvn][pass_state]") {
+    using namespace Vulkan::Nvn;
+    Records list;
+    list.Draws(1);
+    const size_t second = list.words.size();
+    list.Add(VC::Op::SetRenderTargets, VC::SetRenderTargetsPayload{});
+    const size_t third = list.words.size();
+    for (u32 i = 0; i < 32; ++i) {
+        list.Add(VC::Op::SetScissors, VC::SetScissorsPayload{});
+    }
+    list.BindVertex(0, {{0x1000, 0x400}, {0x2000, 0x200}});
+    list.DrawIndexed(3, 1, 8, 0x3000);
+    list.Add(VC::Op::Barrier, VC::BarrierPayload{1});
+    list.BindVertex(0, {{0x1000, 0x800}});
+    list.Draws(2);
+    list.End();
+
+    VertexStageLookahead lookahead;
+    VertexStageScan scan;
+    u32 decoded = 0;
+    const auto keeps = [&](VC::Op op) {
+        decoded += op == VC::Op::SetScissors;
+        return KeepsPass(op);
+    };
+    for (const size_t start : {size_t{0}, second, third}) {
+        const auto records = std::span{list.words}.subspan(start);
+        const std::array bound{VC::BufferRange{0x4000 + start, 64}};
+        VertexStageScan reference;
+        ScanPassVertexRanges(records, bound, LIMITS, {.enabled = true}, SpanWindow{KeepsPass},
+                             reference);
+        ScanPassVertexRanges(records, bound, LIMITS, {.enabled = true}, SpanWindow{keeps}, scan,
+                             &lookahead);
+        CHECK(scan.draws == reference.draws);
+        CHECK(scan.bytes == reference.bytes);
+        CHECK(scan.end == reference.end);
+        REQUIRE(scan.ranges.size() == reference.ranges.size());
+        for (size_t i = 0; i < scan.ranges.size(); ++i) {
+            CHECK(scan.ranges[i].address == reference.ranges[i].address);
+            CHECK(scan.ranges[i].size == reference.ranges[i].size);
+        }
+    }
+    CHECK(decoded == 32);
+    ScanPassVertexRanges(list.words, {}, LIMITS, NO_INDICES, SpanWindow{KeepsPass}, scan,
+                         &lookahead);
+    CHECK(scan.draws == 2);
+    lookahead.Reset();
+    list.words[third] = std::bit_cast<u64>(
+        VC::RecordHeader{static_cast<u16>(VC::Op::Dispatch), 0, sizeof(VC::RecordHeader)});
+    ScanPassVertexRanges(std::span{list.words}.subspan(third), {}, LIMITS, NO_INDICES,
+                         SpanWindow{KeepsPass}, scan, &lookahead);
+    CHECK(scan.end == list.words.data() + third);
+    CHECK(scan.draws == 0);
+    CHECK(scan.ranges.empty());
+}
+
 TEST_CASE("NVN vertex staging: the pass's ranges up to the first op that ends it",
           "[nvn][pass_state]") {
     Records list;

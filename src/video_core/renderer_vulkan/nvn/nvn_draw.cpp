@@ -177,6 +177,7 @@ void DrawContext::BeginSubmission(DrawHost& host_, const VC::Submission& submiss
 }
 
 void DrawContext::EndSubmission() {
+    stage_lookahead.Reset();
     if (!capture_buffers.empty()) [[unlikely]] {
         CaptureDropBuffers();
     }
@@ -1779,7 +1780,8 @@ void DrawContext::StageVertexRanges() {
     if (debug.try_stage_span) {
         ScanPassVertexRanges(ahead, std::span<const VC::BufferRange>{vertex_buffers},
                              VERTEX_STAGE_LIMITS, indices,
-                             SpanWindow{[](VC::Op op) { return OpKeepsPass(op); }}, stage_scan);
+                             SpanWindow{[](VC::Op op) { return OpKeepsPass(op); }}, stage_scan,
+                             &stage_lookahead);
         stage_covered_begin = ahead.data();
         stage_covered_end = stage_scan.end;
     } else {

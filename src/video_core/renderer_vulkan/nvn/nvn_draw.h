@@ -995,6 +995,7 @@ private:
     const u64* stage_covered_begin{};
     const u64* stage_covered_end{};
     VertexStageScan stage_scan;
+    VertexStageLookahead stage_lookahead;
     std::vector<VertexStageSource> stage_sources;
     std::vector<VertexStageSpan> stage_spans;
     struct StagedSpan {
