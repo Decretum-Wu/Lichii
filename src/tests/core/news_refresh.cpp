@@ -14,6 +14,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include "common/fs/path_util.h"
+#include "common/net/ca_store.h"
 #include "common/net/net.h"
 #include "common/scope_exit.h"
 #include "core/hle/service/bcat/news/builtin_news.h"
@@ -41,8 +42,15 @@ void WaitFor(const auto& condition) {
 
 } // namespace
 
-// This program has no network: these take the place of the ones in common/net/net.cpp.
+// This program has no network: these take the place of the ones in common/net/net.cpp. All that
+// common needs from that file has to be here, or the linker takes that file too.
 namespace Common::Net {
+
+#ifdef LICHII_BUNDLED_OPENSSL
+std::string BundledCaFile() {
+    return {};
+}
+#endif
 
 std::optional<std::string> GetReleasesBody() {
     ++requests;
