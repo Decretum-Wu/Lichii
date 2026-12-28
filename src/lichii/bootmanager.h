@@ -142,7 +142,7 @@ signals:
     void TasPlaybackStateChanged();
 
 private:
-    void UpdateMousePosition();
+    void UpdateMousePosition(const QPointF& global_position);
     void TouchBeginEvent(const QTouchEvent* event);
     void TouchUpdateEvent(const QTouchEvent* event);
     void TouchEndEvent();

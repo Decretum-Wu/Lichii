@@ -25,6 +25,7 @@
 
 #include <QCursor>
 #include <QEvent>
+#include <QHoverEvent>
 #include <QGuiApplication>
 #include <QHBoxLayout>
 #include <QKeyEvent>
@@ -462,9 +463,9 @@ void GRenderWindow::mousePressEvent(QMouseEvent* event) {
     if (event->source() == Qt::MouseEventSynthesizedBySystem) {
         return;
     }
-    // Qt sometimes returns the parent coordinates. To avoid this we read the global mouse
-    // coordinates and map them to the current render area
-    const auto pos = mapFromGlobal(QCursor::pos());
+    // Use the position of the event itself: Qt can report parent coordinates in position(), and
+    // synthetic events need not match the current OS cursor position.
+    const auto pos = mapFromGlobal(event->globalPosition().toPoint());
     const auto [x, y] = ScaleTouch(pos);
     const auto [touch_x, touch_y] = MapToTouchScreen(x, y);
     const auto button = QtButtonToMouseButton(event->button());
@@ -490,13 +491,13 @@ void GRenderWindow::mouseMoveEvent(QMouseEvent* event) {
     if (event->source() == Qt::MouseEventSynthesizedBySystem) {
         return;
     }
-    UpdateMousePosition();
+    UpdateMousePosition(event->globalPosition());
 }
 
-void GRenderWindow::UpdateMousePosition() {
-    // Qt sometimes returns the parent coordinates. To avoid this we read the global mouse
-    // coordinates and map them to the current render area
-    const auto pos = mapFromGlobal(QCursor::pos());
+void GRenderWindow::UpdateMousePosition(const QPointF& global_position) {
+    // Use the position of the event itself: Qt can report parent coordinates in position(), and
+    // synthetic events need not match the current OS cursor position.
+    const auto pos = mapFromGlobal(global_position.toPoint());
     const auto [x, y] = ScaleTouch(pos);
     const auto [touch_x, touch_y] = MapToTouchScreen(x, y);
     const int center_x = width() / 2;
@@ -898,7 +899,7 @@ void GRenderWindow::showEvent(QShowEvent* event) {
 bool GRenderWindow::eventFilter(QObject* object, QEvent* event) {
     if (event->type() == QEvent::HoverMove) {
         if (Settings::values.mouse_panning || Settings::values.mouse_enabled) {
-            UpdateMousePosition();
+            UpdateMousePosition(static_cast<const QHoverEvent*>(event)->globalPosition());
             return false;
         }
         emit MouseActivity();
