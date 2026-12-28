@@ -158,6 +158,12 @@ void Flush();
 /// without a file log. The previous session's log is this path plus ".old.txt".
 [[nodiscard]] std::filesystem::path FilePath();
 
+/// Starts a fresh log for a new game in the same process. Moves the current log to its ".old.txt"
+/// copy when a game has run since the last roll or the log reached its size limit, so the new
+/// game gets its own size budget and the previous log is kept. Returns true when a fresh log was
+/// opened, so the caller can log the build and host header again.
+[[nodiscard]] bool RotateSession(bool has_game);
+
 /// The global filter will prevent any messages from even being processed if they are filtered.
 void SetGlobalFilter(const Filter& filter);
 void SetColorConsoleBackendEnabled(bool enabled);

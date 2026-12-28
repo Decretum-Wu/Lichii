@@ -803,6 +803,11 @@ add_executable(log_file_threads_tests
 target_link_libraries(log_file_threads_tests PRIVATE common Catch2::Catch2WithMain)
 add_test(NAME log_file_threads_tests COMMAND log_file_threads_tests)
 
+add_executable(log_file_rotation_tests
+    common/log_file_rotation.cpp)
+target_link_libraries(log_file_rotation_tests PRIVATE common Catch2::Catch2WithMain)
+add_test(NAME log_file_rotation_tests COMMAND log_file_rotation_tests)
+
 # One process per test case: the log backend is made once per process.
 add_executable(log_file_lock_tests
     common/log_file_lock.cpp)

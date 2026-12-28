@@ -759,6 +759,8 @@ private:
     bool emulation_running = false;
     std::optional<CompatibilityReporting::Session> report_session;
     bool boot_in_progress = false;
+    // Whether the current log already holds a booted game since its last roll.
+    bool game_log_active = false;
     bool mod_store_open = false;
     QMetaObject::Connection startup_qlaunch_connection;
     QMetaObject::Connection library_launch_connection;

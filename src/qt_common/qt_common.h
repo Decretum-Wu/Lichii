@@ -39,6 +39,9 @@ Core::Frontend::EmuWindow::WindowSystemInfo GetWindowSystemInfo(QWindow* window)
 
 void Init(QWidget* root);
 
+/// Logs the build and host lines a new log starts with, after Common::Log::RotateSession.
+void LogSessionHeader();
+
 void SetupContentProviders();
 void SetupHID();
 

@@ -194,6 +194,37 @@ static QString PrettyProductName() {
     return QSysInfo::prettyProductName();
 }
 
+static std::string BuildVersionString() {
+    const auto branch_name = std::string(Common::g_scm_branch);
+    const auto description = std::string(Common::g_scm_desc);
+    const auto build_id = std::string(Common::g_build_id);
+
+    const auto lichii_build =
+        fmt::format("Lichii Development Build | {}-{}", branch_name, description);
+    const auto override_build =
+        fmt::format(fmt::runtime(std::string(Common::g_title_bar_format_idle)), build_id);
+    return override_build.empty() ? lichii_build : override_build;
+}
+
+#ifdef ARCHITECTURE_x86_64
+static std::string HostCpuString() {
+    const auto& caps = Common::g_cpu_caps;
+    std::string cpu_string = caps.cpu_string;
+    if (caps.avx || caps.avx2 || caps.avx512f) {
+        cpu_string += " | AVX";
+        if (caps.avx512f) {
+            cpu_string += "512";
+        } else if (caps.avx2) {
+            cpu_string += '2';
+        }
+        if (caps.fma) {
+            cpu_string += " | FMA";
+        }
+    }
+    return cpu_string;
+}
+#endif
+
 static void RemoveCachedContents() {
     const auto cache_dir = Common::FS::GetEdenPath(Common::FS::EdenPath::CacheDir);
     const auto offline_fonts = cache_dir / "fonts";
@@ -233,15 +264,7 @@ void Init(QWidget* root) {
     QtCommon::Meta::RegisterMetaTypes();
 
     // build version
-    const auto branch_name = std::string(Common::g_scm_branch);
-    const auto description = std::string(Common::g_scm_desc);
-    const auto build_id = std::string(Common::g_build_id);
-
-    const auto lichii_build =
-        fmt::format("Lichii Development Build | {}-{}", branch_name, description);
-    const auto override_build =
-        fmt::format(fmt::runtime(std::string(Common::g_title_bar_format_idle)), build_id);
-    const auto lichii_build_version = override_build.empty() ? lichii_build : override_build;
+    const auto lichii_build_version = BuildVersionString();
     const auto processor_count = std::thread::hardware_concurrency();
 
     // info logging
@@ -252,20 +275,7 @@ void Init(QWidget* root) {
     }
     LogRuntimes();
 #ifdef ARCHITECTURE_x86_64
-    const auto& caps = Common::g_cpu_caps;
-    std::string cpu_string = caps.cpu_string;
-    if (caps.avx || caps.avx2 || caps.avx512f) {
-        cpu_string += " | AVX";
-        if (caps.avx512f) {
-            cpu_string += "512";
-        } else if (caps.avx2) {
-            cpu_string += '2';
-        }
-        if (caps.fma) {
-            cpu_string += " | FMA";
-        }
-    }
-    LOG_INFO(Frontend, "Host CPU: {}", cpu_string);
+    LOG_INFO(Frontend, "Host CPU: {}", HostCpuString());
     if (std::optional<int> processor_core = Common::GetProcessorCount()) {
         LOG_INFO(Frontend, "Host CPU Cores: {}", *processor_core);
     }
@@ -293,6 +303,18 @@ void Init(QWidget* root) {
 
     // Remove cached contents generated during the previous session
     RemoveCachedContents();
+}
+
+void LogSessionHeader() {
+    LOG_INFO(Frontend, "Lichii Version: {}", BuildVersionString());
+    if (Common::g_build_label[0]) {
+        LOG_INFO(Frontend, "Release: {} | {} | {}", Common::g_build_label,
+                 Common::g_build_release_tag, Common::g_scm_rev);
+    }
+#ifdef ARCHITECTURE_x86_64
+    LOG_INFO(Frontend, "Host CPU: {}", HostCpuString());
+#endif
+    LOG_INFO(Frontend, "Host OS: {}", PrettyProductName().toStdString());
 }
 
 std::filesystem::path GetEdenCommand() {

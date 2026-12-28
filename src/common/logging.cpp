@@ -10,9 +10,11 @@
 #include <climits>
 #include <cstdlib>
 #include <deque>
+#include <memory>
 #include <mutex>
 #include <regex>
 #include <thread>
+#include <vector>
 
 #if defined(__ANDROID__)
 #include <android/log.h>
@@ -57,6 +59,9 @@ struct Entry {
 };
 
 namespace {
+
+thread_local bool in_rotation = false;
+thread_local int file_writes = 0;
 
 /// @brief Returns the name of the passed log class as a C-string. Subclasses are separated by periods
 /// instead of underscores as in the enumeration.
@@ -253,6 +258,56 @@ struct ColorConsoleBackend final : public Backend {
 #ifndef __OPENORBIS__
 /// @brief Backend that writes to a file passed into the constructor
 struct FileBackend final : public Backend {
+    /// One log file and the sessions writing to it. Rotations leave earlier sessions in the
+    /// vector for a writer that loaded their pointer before the swap, so no writer ever touches a
+    /// closed file and the crash handler needs no lock.
+    struct Session {
+        explicit Session(std::filesystem::path path_) : path{std::move(path_)} {}
+
+        void Open(FS::FileAccessMode mode) {
+            file.Open(path, mode, FS::FileType::TextFile);
+            if (mode == FS::FileAccessMode::Append && file.IsOpen()) {
+                bytes_written.store(file.GetSize(), std::memory_order_relaxed);
+            }
+        }
+
+        bool TryBegin() noexcept {
+            int count = writers.load(std::memory_order_relaxed);
+            while (count >= 0) {
+                if (writers.compare_exchange_weak(count, count + 1,
+                                                  std::memory_order_acquire,
+                                                  std::memory_order_relaxed)) {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        void End() noexcept {
+            writers.fetch_sub(1, std::memory_order_release);
+        }
+
+        void CloseWhenIdle() noexcept {
+            int count = writers.load(std::memory_order_acquire);
+            while (count != -1) {
+                if (count > 0) {
+                    std::this_thread::sleep_for(std::chrono::milliseconds{1});
+                } else if (writers.compare_exchange_weak(count, -1, std::memory_order_acq_rel,
+                                                          std::memory_order_acquire)) {
+                    file.Close();
+                    return;
+                }
+                count = writers.load(std::memory_order_acquire);
+            }
+        }
+
+        std::filesystem::path path;
+        FS::IOFile file;
+        std::atomic<std::size_t> bytes_written{0};
+        std::atomic_bool enabled{true};
+        std::atomic<int> writers{0};
+    };
+
     explicit FileBackend(const std::filesystem::path filename) noexcept {
         // Move a log over its ".old.txt" copy. The rename replaces the copy atomically, and on
         // Windows fails if the log is still open elsewhere (e.g. in a Lichii process that hasn't
@@ -323,21 +378,130 @@ struct FileBackend final : public Backend {
             fmt::print(stderr, "Every log file in {} is held by another Lichii: this one keeps no "
                                "log file\n",
                        FS::PathToUTF8String(filename.parent_path()));
-            enabled = false;
             return;
         }
 #endif
-        file.emplace(path, mode, FS::FileType::TextFile);
-        file_path = path;
-        // Count what is already there so the size limit still applies when appending.
-        if (mode == FS::FileAccessMode::Append)
-            bytes_written = file->GetSize();
+        try {
+            auto session = std::make_unique<Session>(path);
+            session->Open(mode);
+            Session* raw = session.get();
+            sessions.push_back(std::move(session));
+            current.store(raw, std::memory_order_release);
+        } catch (const std::bad_alloc&) {
+            current.store(nullptr, std::memory_order_release);
+        }
     }
     ~FileBackend() noexcept override = default;
 
     void Write(const Entry& entry) noexcept override {
-        if (!enabled)
-            return;
+        WriteEntry(entry, true);
+    }
+
+    void WriteCrash(const Entry& entry) noexcept {
+        WriteEntry(entry, false);
+    }
+
+    bool RotateSession(bool has_game) noexcept {
+        Session* old = current.load(std::memory_order_acquire);
+        if (!old)
+            return false;
+        using namespace Common::Literals;
+        const auto write_limit = Settings::values.extended_logging.GetValue() ? 1_GiB : 100_MiB;
+        const bool full = !old->enabled.load(std::memory_order_acquire) ||
+                          old->bytes_written.load(std::memory_order_relaxed) > write_limit;
+        if (!has_game && !full)
+            return false;
+
+        bool expected = false;
+        if (!rotating.compare_exchange_strong(expected, true, std::memory_order_acq_rel))
+            return false;
+        Session* expected_old = old;
+        if (!current.compare_exchange_strong(expected_old, nullptr, std::memory_order_acq_rel)) {
+            rotating.store(false, std::memory_order_release);
+            return false;
+        }
+        in_rotation = true;
+
+        std::unique_ptr<Session> fresh;
+        try {
+            sessions.reserve(sessions.size() + 1);
+            fresh = std::make_unique<Session>(old->path);
+        } catch (const std::bad_alloc&) {
+            fresh.reset();
+        }
+        if (!fresh) {
+            current.store(old, std::memory_order_release);
+            in_rotation = false;
+            rotating.store(false, std::memory_order_release);
+            return false;
+        }
+
+        old->CloseWhenIdle();
+        auto old_path = old->path;
+        old_path += ".old.txt";
+        std::error_code ec;
+        std::filesystem::rename(FS::NativePath(old->path), FS::NativePath(old_path), ec);
+        const auto mode = ec ? FS::FileAccessMode::Append : FS::FileAccessMode::Write;
+        try {
+            fresh->Open(mode);
+        } catch (const std::bad_alloc&) {
+            // The file handle stays closed; the log stays silent rather than failing the caller.
+        }
+        Session* raw = fresh.get();
+        sessions.push_back(std::move(fresh));
+        current.store(raw, std::memory_order_release);
+        in_rotation = false;
+        rotating.store(false, std::memory_order_release);
+        if (ec) {
+            LOG_WARNING(Common_Filesystem, "Could not move the log to {} ({}); continuing in {}",
+                        FS::PathToUTF8String(old_path), ec.message(),
+                        FS::PathToUTF8String(raw->path));
+            return false;
+        }
+        return true;
+    }
+
+    [[nodiscard]] std::filesystem::path Path() const {
+        if (Session* session = current.load(std::memory_order_acquire))
+            return session->path;
+        return {};
+    }
+
+    void Flush() noexcept override {
+        if (Session* session = current.load(std::memory_order_acquire);
+            session && session->TryBegin()) {
+            ++file_writes;
+            FlushSession(*session);
+            session->End();
+            --file_writes;
+        }
+    }
+
+private:
+    void WriteEntry(const Entry& entry, bool wait_for_rotation) noexcept {
+        Session* session = nullptr;
+        for (;;) {
+            session = current.load(std::memory_order_acquire);
+            if (!session) {
+                if (!wait_for_rotation || in_rotation || file_writes != 0 ||
+                    !rotating.load(std::memory_order_acquire))
+                    return;
+                while (!(session = current.load(std::memory_order_acquire)) &&
+                       rotating.load(std::memory_order_acquire)) {
+                    std::this_thread::sleep_for(std::chrono::milliseconds{1});
+                }
+                if (!session)
+                    return;
+            }
+            if (!session->enabled.load(std::memory_order_acquire))
+                return;
+            if (session->TryBegin()) {
+                ++file_writes;
+                break;
+            }
+            if (!wait_for_rotation)
+                return;
+        }
 
         auto message = FormatLogMessage(entry);
 #ifndef __ANDROID__
@@ -359,14 +523,11 @@ struct FileBackend final : public Backend {
 #endif
         // Every thread that logs writes here, with no lock (the file's own writes are locked).
         const std::size_t line_bytes =
-            file->WriteSpan(std::span<const char>{message.begin(), message.end()});
+            session->file.WriteSpan(std::span<const char>{message.begin(), message.end()});
         const std::size_t written =
-            bytes_written.fetch_add(line_bytes, std::memory_order_relaxed) + line_bytes;
+            session->bytes_written.fetch_add(line_bytes, std::memory_order_relaxed) + line_bytes;
 
-        // Option to log each line rather than 4k buffers
-        if (Settings::values.log_flush_line.GetValue())
-            Flush();
-
+        bool flush = Settings::values.log_flush_line.GetValue();
         using namespace Common::Literals;
         // Prevent logs from exceeding a set maximum size in the event that log entries are spammed.
         const auto write_limit = Settings::values.extended_logging.GetValue() ? 1_GiB : 100_MiB;
@@ -375,32 +536,32 @@ struct FileBackend final : public Backend {
             // Stop writing after the write limit is exceeded.
             // Don't close the file so we can print a stacktrace if necessary
             if (write_limit_exceeded)
-                enabled = false;
-            Flush();
+                session->enabled.store(false, std::memory_order_release);
+            flush = true;
         }
+        if (flush)
+            FlushSession(*session);
+        session->End();
+        --file_writes;
     }
 
-    void Flush() noexcept override {
+    static void FlushSession(Session& session) noexcept {
         // A failed flush logs an Error, whose own flush would fail and log again without end.
         static thread_local bool flushing = false;
         if (flushing)
             return;
         flushing = true;
-        if (file)
-            file->Flush();
+        session.file.Flush();
         flushing = false;
     }
 
-    std::filesystem::path file_path;
-
-private:
 #ifndef _WIN32
-    // Before the file, so the file is closed first.
+    // Before the sessions, so their files are closed first.
     std::optional<FS::FileLock> lock;
 #endif
-    std::optional<FS::IOFile> file;
-    std::atomic<std::size_t> bytes_written = 0;
-    std::atomic_bool enabled = true;
+    std::vector<std::unique_ptr<Session>> sessions;
+    std::atomic<Session*> current{nullptr};
+    std::atomic_bool rotating{false};
 };
 #endif
 /// @brief Backend that keeps the last lines in memory, off unless the debug server turns it on
@@ -571,9 +732,18 @@ void Flush() {
 std::filesystem::path FilePath() {
 #ifndef __OPENORBIS__
     if (logging_instance && logging_instance->file_backend)
-        return logging_instance->file_backend->file_path;
+        return logging_instance->file_backend->Path();
 #endif
     return {};
+}
+
+bool RotateSession(bool has_game) {
+#ifndef __OPENORBIS__
+    if (logging_instance && logging_instance->file_backend)
+        return logging_instance->file_backend->RotateSession(has_game);
+#endif
+    (void)has_game;
+    return false;
 }
 
 void FmtCrashMessageImpl(const char* filename, unsigned int line_num, const char* function, fmt::string_view format, const fmt::format_args& args) noexcept {
@@ -594,7 +764,7 @@ void FmtCrashMessageImpl(const char* filename, unsigned int line_num, const char
         .function = function,
         .line_num = line_num,
     };
-    logging_instance->file_backend->Write(e);
+    logging_instance->file_backend->WriteCrash(e);
     logging_instance->file_backend->Flush();
 #endif
 }

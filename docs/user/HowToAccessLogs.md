@@ -36,7 +36,7 @@ Use this when you need to review the logs to determine an issue or provide them 
 
 ### Which file is which
 
-Lichii starts a new log every time it launches. `eden_log.txt` is the current session and `eden_log.txt.old.txt` is the previous one, so copy the log you need before you launch Lichii again. If another copy of Lichii is already running, the new session writes to `eden_log_2.txt` instead (and `eden_log_3.txt` and so on for further copies on Linux and macOS), and each numbered log gets its own previous-session copy (`eden_log_2.txt.old.txt`, `eden_log_3.txt.old.txt`, and so on). Match the number to the log you need.
+Lichii starts a new log every time it launches or starts another game in the same window. `eden_log.txt` is the current game's log and `eden_log.txt.old.txt` is the previous one, so copy the log you need before you launch Lichii again or start another game. If another copy of Lichii is already running, the new session writes to `eden_log_2.txt` instead (and `eden_log_3.txt` and so on for further copies on Linux and macOS), and each numbered log gets its own previous-session copy (`eden_log_2.txt.old.txt`, `eden_log_3.txt.old.txt`, and so on). Match the number to the log you need.
 
 ### Android
 

@@ -3562,6 +3562,11 @@ void MainWindow::BootGame(const QString& filename, Service::AM::FrontendAppletPa
     if (close_pending) {
         return;
     }
+    // Each game gets its own log and size budget; the previous game stays in the .old.txt copy.
+    if (Common::Log::RotateSession(game_log_active)) {
+        QtCommon::LogSessionHeader();
+    }
+    game_log_active = false;
     LOG_INFO(Frontend, "Lichii starting...");
     report_session.reset();
     game_list->SetReportableProgramId(0);
@@ -3924,6 +3929,7 @@ void MainWindow::BootGame(const QString& filename, Service::AM::FrontendAppletPa
                      .arg(QString::fromStdString(title_name), instruction_set_suffix)
                      .toStdString();
     LOG_INFO(Frontend, "Booting game: {:016X} | {} | {}", title_id, title_name, title_version);
+    game_log_active = true;
     const auto gpu_vendor = QtCommon::system->GPU().Renderer().GetDeviceVendor();
     current_game_title = display_title;
     bug_reporter->SetGame(title_id, display_title.toStdString(), title_version);
