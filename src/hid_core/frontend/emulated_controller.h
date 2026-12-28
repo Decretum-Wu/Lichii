@@ -289,6 +289,16 @@ public:
     /// Overrides current mapped devices with the stored configuration and reloads all input devices
     void ReloadFromSettings();
 
+    /// Replaces the live bindings without changing the saved configuration.
+    void SetTemporaryInputParams(const ButtonParams& buttons, const StickParams& sticks,
+                                 const ControllerMotionParams& motions);
+
+    /// Loads the saved bindings into the live controller, dropping a temporary assignment.
+    void RestoreSavedInputParams();
+
+    /// Returns true while the live bindings are a temporary assignment not saved to settings.
+    bool HasTemporaryInputParams() const;
+
     /// Updates current colors with the ones stored in the configuration
     void ReloadColorsFromSettings();
 
@@ -663,6 +673,7 @@ private:
     std::atomic<bool> tmp_is_connected{false};
     std::atomic<bool> is_connected{false};
     std::atomic<bool> is_configuring{false};
+    std::atomic<bool> temporary_input{false};
     std::atomic<bool> is_initialized{false};
     std::atomic<bool> system_buttons_enabled{true};
 
