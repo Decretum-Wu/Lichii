@@ -1799,6 +1799,27 @@ inline LoweredProgram LowerToMaxwellWith(std::span<const Instruction> code, u32 
                 (u64{dimension} << 33) | (u64{handle} << 39));
             break;
         }
+        case 0x99a: { // SULD.D.B32.2D through a register handle.
+            const u32 coordinate = insn.Bits(24, 8), handle = insn.Bits(64, 8);
+            const u32 dimension = insn.Bits(61, 3), size = insn.Bits(73, 3);
+            // Bits 77-80 are the memory order (Mesa NAK, SM80+): 0 constant, 4 weak, 5/7/10
+            // strong CTA/GPU/system.
+            const u32 order = insn.Bits(77, 4);
+            const bool strong = order == 5 || order == 7 || order == 10;
+            const bool known_order = order == 0 || order == 4 || strong;
+            const u32 reserved = uses_uniform_bank ? high_uniform_base : 246U;
+            if ((insn.words[1] & ~0xe0000000U) ||
+                (insn.words[2] & ~0x1efffU) != 0x001e0000U ||
+                (insn.words[3] & 0xc00001ffU) ||
+                dimension != 3 || insn.Bits(72, 1) || size != 4 || !known_order ||
+                dest >= reserved || handle >= reserved || coordinate + 2 > reserved)
+                return fail(index, "native register-handle binary surface load mode");
+            if (strong) emit(0xef98000000000000ULL | predicate | (u64{1} << 8));
+            emit(base(0xeb00000000000000ULL) | (u64{coordinate} << 8) | (u64{size} << 20) |
+                (u64{dimension} << 33) | (u64{handle} << 39) | (u64{1} << 52));
+            if (strong) emit(0xef98000000000000ULL | predicate | (u64{1} << 8));
+            break;
+        }
         case 0xb97: { // SULD.P.1D/buffer/2D/2D_ARRAY/3D.IGN, direct descriptor, channel mask at 72-75.
             const u32 binding = insn.Bits(54, 5), offset = insn.Bits(40, 14);
             const u32 coordinate = insn.Bits(24, 8);
