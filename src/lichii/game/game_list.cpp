@@ -475,6 +475,29 @@ void GameList::ShowSelectedGameMenu(const QPoint& position) {
     if (!game.isValid()) {
         return;
     }
+    if (IsVerifyingVisibleRows()) {
+        pending_context_menu = position;
+        pending_context_menu_path = game.data(GameListItemPath::FullPathRole).toString();
+        if (!pending_context_menu_connection) {
+            pending_context_menu_connection =
+                connect(this, &GameList::PopulatingCompleted, this, [this] {
+                    pending_context_menu_connection = {};
+                    if (!pending_context_menu) {
+                        return;
+                    }
+                    const QPoint pending_position = *pending_context_menu;
+                    pending_context_menu.reset();
+                    const QString pending_path = std::exchange(pending_context_menu_path, {});
+                    const auto current = SelectedGame();
+                    if (!current.isValid() ||
+                        current.data(GameListItemPath::FullPathRole).toString() != pending_path) {
+                        return;
+                    }
+                    ShowSelectedGameMenu(pending_position);
+                }, Qt::SingleShotConnection);
+        }
+        return;
+    }
     Spotlight::Menu menu(this);
     menu.setMinimumWidth(270);
     const auto program_id = game.data(GameListItemPath::ProgramIdRole).toULongLong();
@@ -533,7 +556,19 @@ bool GameList::IsScanEnabled() const {
 }
 
 void GameList::SetScanEnabled(bool enabled, bool stop_worker) {
+    if (!enabled) {
+        CancelPendingContextMenu();
+    }
     item_model->SetScanEnabled(enabled, stop_worker);
+}
+
+void GameList::CancelPendingContextMenu() {
+    pending_context_menu.reset();
+    pending_context_menu_path.clear();
+    if (pending_context_menu_connection) {
+        disconnect(pending_context_menu_connection);
+        pending_context_menu_connection = {};
+    }
 }
 
 void GameList::SaveInterfaceLayout() {

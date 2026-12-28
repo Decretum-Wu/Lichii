@@ -203,17 +203,25 @@ private slots:
 
         games.PopulateAsync(UISettings::values.game_dirs);
         QVERIFY(games.IsVerifyingVisibleRows());
-        bool opened = false;
-        QTimer::singleShot(50, [&] {
-            auto* menu = qobject_cast<QMenu*>(QApplication::activePopupWidget());
-            opened = menu != nullptr && menu->isVisible();
-            if (menu) {
-                menu->close();
-            }
+        QObject::connect(&games, &GameList::PopulatingCompleted, &games, [&] {
+            AddSyntheticGame(games.GetModel(), 0x0100000000000000ULL, QStringLiteral("Game 0"));
+            QApplication::processEvents();
+            games.SelectProgram(0x0100000000000000ULL);
         });
+        bool opened = false;
+        QTimer closer;
+        QObject::connect(&closer, &QTimer::timeout, &closer, [&] {
+            auto* menu = qobject_cast<QMenu*>(QApplication::activePopupWidget());
+            if (menu == nullptr) {
+                return;
+            }
+            opened = menu->isVisible() && menu->title() == QStringLiteral("Game actions");
+            menu->close();
+        });
+        closer.start(10);
         games.ShowSelectedGameMenu(QPoint(200, 200));
-        QApplication::processEvents();
-        QVERIFY(opened);
+        QVERIFY(!opened);
+        QTRY_VERIFY_WITH_TIMEOUT(opened, 2000);
     }
 
 private:
