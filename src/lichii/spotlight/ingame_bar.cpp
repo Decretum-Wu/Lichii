@@ -194,7 +194,7 @@ InGameBar::InGameBar(QWidget* parent) : QStatusBar(parent), contents(new QWidget
 void InGameBar::SetConfiguration(const QString& renderer, const QString& mode, const QString& path,
                                  const QString& tooltip) {
     configuration->SetText(path.isEmpty() ? tr("%1 · %2").arg(renderer, mode)
-                                          : tr("%1 · %2 · %3").arg(renderer, mode, path.toUpper()),
+                                          : tr("%1 · %2 · %3").arg(renderer, mode, path),
                            tooltip);
 }
 
