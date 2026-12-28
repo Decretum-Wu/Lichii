@@ -442,6 +442,9 @@ public:
                         continue;
                     }
                     query->flags |= VideoCommon::QueryFlagBits::IsHostSynced;
+                    if (True(query->flags & VideoCommon::QueryFlagBits::HasTimestamp)) {
+                        query->samples = VideoCommon::SampleSource::Buffer;
+                    }
                     sync_values.emplace_back(HostSyncValues{
                         .address = query->guest_address,
                         .size = SamplesQueryBank::QUERY_SIZE,
@@ -482,6 +485,9 @@ public:
         }
         if (!current_query) {
             new_query->flags |= VideoCommon::QueryFlagBits::IsFinalValueSynced;
+            if (has_timestamp && !reset_boundaries.empty()) {
+                new_query->samples = VideoCommon::SampleSource::ResetZero;
+            }
             return index;
         }
         new_query->start_bank_id = current_query->start_bank_id;
@@ -1618,7 +1624,8 @@ void QueryCacheRuntime::HostConditionalRenderingCompareValueImpl(VideoCommon::Lo
 }
 
 void QueryCacheRuntime::HostConditionalRenderingCompareBCImpl(DAddr address, bool is_equal,
-                                                              bool compare_to_zero) {
+                                                              bool compare_to_zero,
+                                                              std::array<bool, 2> reset) {
     VkBuffer to_resolve;
     u32 to_resolve_offset;
     const u32 resolve_size = compare_to_zero ? 8 : 24;
@@ -1636,7 +1643,7 @@ void QueryCacheRuntime::HostConditionalRenderingCompareBCImpl(DAddr address, boo
         PauseHostConditionalRendering();
     }
     impl->conditional_resolve_pass->Resolve(*impl->hcr_resolve_buffer, to_resolve,
-                                            to_resolve_offset, compare_to_zero);
+                                            to_resolve_offset, compare_to_zero, reset);
     impl->hcr_setup.buffer = *impl->hcr_resolve_buffer;
     impl->hcr_setup.offset = 0;
     impl->hcr_setup.flags = is_equal ? 0 : VK_CONDITIONAL_RENDERING_INVERTED_BIT_EXT;
@@ -1702,7 +1709,7 @@ bool QueryCacheRuntime::HostConditionalRenderingCompareValues(VideoCommon::Looku
     {
         std::scoped_lock lk(impl->buffer_cache.mutex);
         for (size_t i = 0; i < 2; i++) {
-            is_in_qc[i] = objects[i]->found_query != nullptr;
+            is_in_qc[i] = objects[i]->found_query;
             is_in_bc[i] = !is_in_qc[i] && check_in_bc(objects[i]->address);
             is_in_ac[i] = is_in_qc[i] || is_in_bc[i];
         }
@@ -1751,6 +1758,16 @@ bool QueryCacheRuntime::HostConditionalRenderingCompareValues(VideoCommon::Looku
 
     if (!is_in_bc[0] && !is_in_bc[1]) {
         EndHostConditionalRendering();
+        using VideoCommon::SampleSource;
+        if (object_1.samples != SampleSource::Unavailable &&
+            object_2.samples != SampleSource::Unavailable &&
+            object_2.address == object_1.address + 16 && object_1.address % 16 == 0) {
+            HostConditionalRenderingCompareBCImpl(object_1.address, equal_check, false,
+                                                  {object_1.samples == SampleSource::ResetZero,
+                                                   object_2.samples == SampleSource::ResetZero});
+            TraceConditionalRendering("resolve-samples", true, object_1.address, object_2.address);
+            return true;
+        }
         TraceConditionalRendering("query-cache-bypass", true, object_1.address, object_2.address);
         return true;
     }

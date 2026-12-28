@@ -17,12 +17,20 @@ layout(std430, binding = 1) writeonly buffer Result {
 
 layout(push_constant) uniform PushConstants {
     uint compare_to_zero;
+    uint first_word;
+    uint initial_reset;
+    uint current_reset;
 };
 
+uvec2 report(uint word, uint reset) {
+    return reset != 0u ? uvec2(0u) : uvec2(data[word], data[word + 1u]);
+}
+
 void main() {
+    uvec2 initial = report(first_word, initial_reset);
     if (compare_to_zero != 0u) {
-        result = (data[0] != 0u && data[1] != 0u) ? 1u : 0u;
+        result = all(notEqual(initial, uvec2(0u))) ? 1u : 0u;
     } else {
-        result = (data[0] == data[4] && data[1] == data[5]) ? 1u : 0u;
+        result = all(equal(initial, report(first_word + 4u, current_reset))) ? 1u : 0u;
     }
 }

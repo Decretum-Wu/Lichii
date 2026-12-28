@@ -367,6 +367,35 @@ TEMPLATE_TEST_CASE_SIG("Query prefix scans stay in the scanned slots and match a
     }
 }
 
+TEST_CASE("Conditional rendering compares whole sample counts and ignores reset slots",
+          "[video_core][query_cache][vulkan]") {
+    TestDevice test_device;
+    if (!test_device.device->IsExtConditionalRendering()) {
+        SKIP("The device has no conditional rendering");
+    }
+    Harness harness{*test_device.device};
+    Vulkan::ConditionalRenderingResolvePass pass{harness.device, harness.scheduler,
+                                                  harness.descriptor_pool, harness.queue};
+    auto reports = HostBuffer(harness.allocator, 48);
+    auto predicate = HostBuffer(harness.allocator, sizeof(u32));
+    const auto compare = [&](u64 initial, u64 current, std::array<bool, 2> reset) {
+        Write(reports, std::array<u64, 6>{CANARY, CANARY, initial, 1, current, 2});
+        pass.Resolve(*predicate, *reports, 16, false, reset);
+        WaitForHost(harness.scheduler);
+        predicate.Invalidate();
+        u32 value;
+        std::memcpy(&value, predicate.Mapped().data(), sizeof(value));
+        return value;
+    };
+    CHECK(compare(9600, 9600, {}) == 1);
+    CHECK(compare(9600, 1600, {}) == 0);
+    CHECK(compare(9600, 9600, {false, true}) == 0);
+    CHECK(compare(9600, 9600, {true, false}) == 0);
+    CHECK(compare(9600, 1600, {true, true}) == 1);
+    CHECK(compare(1ULL << 32, 0, {}) == 0);
+    CHECK(compare(1ULL << 32, 1ULL << 32, {false, true}) == 0);
+}
+
 TEST_CASE("Query resolve covers the live tail without adding a report",
           "[video_core][query_cache]") {
     // The contributor's stale-slot oracle, with the production resolve plan selecting the input.

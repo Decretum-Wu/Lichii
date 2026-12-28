@@ -279,6 +279,9 @@ struct QueriesPrefixScanPushConstants {
 
 struct ConditionalRenderingResolvePushConstants {
     u32 compare_to_zero;
+    u32 first_word;
+    u32 initial_reset;
+    u32 current_reset;
 };
 } // Anonymous namespace
 
@@ -721,19 +724,28 @@ ConditionalRenderingResolvePass::ConditionalRenderingResolvePass(
       scheduler{scheduler_}, compute_pass_descriptor_queue{compute_pass_descriptor_queue_} {}
 
 void ConditionalRenderingResolvePass::Resolve(VkBuffer dst_buffer, VkBuffer src_buffer,
-                                              u32 src_offset, bool compare_to_zero) {
+                                              u32 src_offset, bool compare_to_zero,
+                                              std::array<bool, 2> reset) {
     if (!device.IsExtConditionalRendering()) {
         return;
     }
     const size_t compare_size = compare_to_zero ? 8 : 24;
+    const auto base = Common::AlignDown(VkDeviceSize{src_offset}, device.GetStorageBufferAlignment());
+    const auto offset = src_offset - base;
+    const ConditionalRenderingResolvePushConstants uniforms{
+        .compare_to_zero = compare_to_zero ? 1U : 0U,
+        .first_word = static_cast<u32>(offset / sizeof(u32)),
+        .initial_reset = reset[0],
+        .current_reset = reset[1],
+    };
 
     compute_pass_descriptor_queue.Acquire(scheduler, 2);
-    compute_pass_descriptor_queue.AddBuffer(src_buffer, src_offset, compare_size);
+    compute_pass_descriptor_queue.AddBuffer(src_buffer, base, offset + compare_size);
     compute_pass_descriptor_queue.AddBuffer(dst_buffer, 0, sizeof(u32));
     const void* const descriptor_data{compute_pass_descriptor_queue.UpdateData()};
 
     scheduler.RequestOutsideRenderPassOperationContext();
-    scheduler.Record([this, descriptor_data, compare_to_zero](vk::CommandBuffer cmdbuf) {
+    scheduler.Record([this, descriptor_data, uniforms](vk::CommandBuffer cmdbuf) {
         static constexpr VkMemoryBarrier read_barrier{
             .sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER,
             .pNext = nullptr,
@@ -745,9 +757,6 @@ void ConditionalRenderingResolvePass::Resolve(VkBuffer dst_buffer, VkBuffer src_
             .pNext = nullptr,
             .srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT,
             .dstAccessMask = VK_ACCESS_CONDITIONAL_RENDERING_READ_BIT_EXT,
-        };
-        const ConditionalRenderingResolvePushConstants uniforms{
-            .compare_to_zero = compare_to_zero ? 1U : 0U,
         };
         const VkDescriptorSet set = descriptor_allocator.Commit();
         device.GetLogical().UpdateDescriptorSet(set, *descriptor_template, descriptor_data);

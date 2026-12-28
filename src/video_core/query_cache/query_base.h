@@ -20,10 +20,13 @@ enum class QueryFlagBits : u32 {
 };
 DECLARE_ENUM_FLAG_OPERATORS(QueryFlagBits)
 
+enum class SampleSource : u8 { Unavailable, Buffer, ResetZero };
+
 class QueryBase {
 public:
     DAddr guest_address{};
     QueryFlagBits flags{};
+    SampleSource samples{};
     u64 value{};
 
 protected:

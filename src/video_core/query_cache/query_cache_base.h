@@ -35,8 +35,9 @@ class GPU;
 namespace VideoCommon {
 
 struct LookupData {
-    VAddr address;
-    QueryBase* found_query;
+    DAddr address{};
+    bool found_query{};
+    SampleSource samples{};
 };
 
 template <typename Traits>

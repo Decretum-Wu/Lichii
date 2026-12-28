@@ -5,6 +5,7 @@
 
 #pragma once
 
+#include <array>
 #include <memory>
 
 #include "video_core/query_cache/query_cache_base.h"
@@ -77,7 +78,8 @@ private:
     void TraceConditionalRendering(const char* path, bool handled, DAddr address, DAddr address_2 = 0);
     void HostConditionalRenderingCompareValueImpl(VideoCommon::LookupData object, bool is_equal);
     void HostConditionalRenderingCompareBCImpl(DAddr address, bool is_equal,
-                                               bool compare_to_zero = false);
+                                               bool compare_to_zero = false,
+                                               std::array<bool, 2> reset = {});
     friend struct QueryCacheRuntimeImpl;
     std::unique_ptr<QueryCacheRuntimeImpl> impl;
 };
