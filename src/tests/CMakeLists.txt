@@ -447,6 +447,7 @@ add_executable(tests
     common/committed_guest_memory.h
     common/host_memory_test_access.h
     core/host_memory_failure.cpp
+    core/failed_load_cleanup.cpp
     common/input_device_callback.cpp
     common/library_exceptions.cpp
     common/memory_detect.cpp
