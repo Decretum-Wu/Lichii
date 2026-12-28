@@ -458,6 +458,39 @@ TEST_CASE("A temporary replacement keeps a keyboard stick", "[input_common]") {
     setup.CheckSavedUnchanged(NpadIdType::Player1, saved_p1);
 }
 
+TEST_CASE("Player 1 does not take Player 2's alt-only controller", "[input_common]") {
+    Setup setup;
+    auto first = std::make_unique<VirtualPad>(setup.input, 1);
+    VirtualPad second{setup.input, 2};
+    setup.Give(NpadIdType::Player1, *first);
+    auto* const p2 = setup.system.HIDCore().GetEmulatedController(NpadIdType::Player2);
+    p2->SetNpadStyleIndex(Core::HID::NpadStyleIndex::Fullkey);
+    p2->Connect();
+    for (const auto& [index, param] : setup.input.GetButtonMappingForDevice(second.Device())) {
+        Common::ParamPackage binding{InputCommon::GenerateKeyboardParam(0)};
+        binding.Set("alt", param.Serialize());
+        setup.players[1].buttons[static_cast<std::size_t>(index)] = binding.Serialize();
+        p2->SetButtonParam(static_cast<std::size_t>(index), binding);
+    }
+    p2->SaveCurrentConfig();
+    const auto saved_p1 = setup.Saved(NpadIdType::Player1);
+    const auto saved_p2 = setup.Saved(NpadIdType::Player2);
+
+    second.HoldA(true);
+    CHECK(setup.HoldsA(NpadIdType::Player2));
+    CHECK_FALSE(setup.HoldsA(NpadIdType::Player1));
+    second.HoldA(false);
+
+    first.reset();
+    setup.AutoAssign();
+    second.HoldA(true);
+    CHECK_FALSE(setup.HoldsA(NpadIdType::Player1));
+    CHECK(setup.HoldsA(NpadIdType::Player2));
+    second.HoldA(false);
+    setup.CheckSavedUnchanged(NpadIdType::Player1, saved_p1);
+    setup.CheckSavedUnchanged(NpadIdType::Player2, saved_p2);
+}
+
 TEST_CASE("Restoring a different controller releases held inputs", "[input_common]") {
     Setup setup;
     auto first = std::make_unique<VirtualPad>(setup.input, 1);

@@ -29,9 +29,15 @@ bool IsConnectedControllerEngine(std::string_view engine) {
 }
 
 bool MatchesDevice(const Common::ParamPackage& param, const Common::ParamPackage& device) {
-    return param.Get("engine", "") == device.Get("engine", "") &&
-           param.Get("guid", "") == device.Get("guid", "") &&
-           param.Get("port", -1) == device.Get("port", -1);
+    if (param.Get("engine", "") == device.Get("engine", "") &&
+        param.Get("guid", "") == device.Get("guid", "") &&
+        param.Get("port", -1) == device.Get("port", -1)) {
+        return true;
+    }
+    if (param.Has("alt")) {
+        return MatchesDevice(Common::ParamPackage{param.Get("alt", "")}, device);
+    }
+    return false;
 }
 
 bool MatchesDevice(const std::string& input, const Common::ParamPackage& device) {
