@@ -857,12 +857,22 @@ struct PayloadRuntime {
     static constexpr DAddr Base = 0x10000;
     std::array<u64, 2> host{};
     VideoCommon::GuestStreamer<PayloadRuntime> streamer{0, *this};
+    std::array<VideoCommon::SampleSource, 2> compared{};
 
     VideoCommon::StreamerInterface* GetStreamerInterface(VideoCommon::QueryType type) {
         return type == VideoCommon::QueryType::Payload ? &streamer : nullptr;
     }
     void Barriers(bool) {}
     void Bind3DEngine(Tegra::Engines::Maxwell3D*) {}
+    void EndHostConditionalRendering() {}
+    bool HostConditionalRenderingCompareValue(VideoCommon::LookupData, bool) {
+        return false;
+    }
+    bool HostConditionalRenderingCompareValues(VideoCommon::LookupData a, VideoCommon::LookupData b,
+                                               bool, bool) {
+        compared = {a.samples, b.samples};
+        return true;
+    }
     template <typename T>
     void SyncValues(std::span<T> values) {
         for (const auto& value : values) {
@@ -1248,6 +1258,42 @@ TEST_CASE("Storage binding cache does not reuse a destroyed address space", "[bu
     REQUIRE(f.memory->MapSerial() == serial);
     REQUIRE(f.memory->GetID() != owner);
     REQUIRE(f.Bind(true).device_addr == 0x30000);
+}
+
+TEST_CASE("A payload over a pending sample count disqualifies only the overwritten operand",
+          "[buffer_ports][query_cache]") {
+    using Flags = VideoCommon::QueryPropertiesFlags;
+    using Source = VideoCommon::SampleSource;
+    using Type = VideoCommon::QueryType;
+    using Enable = Tegra::Engines::Maxwell3D::Regs::RenderEnable;
+    const auto accuracy = Settings::values.current_gpu_accuracy;
+    SCOPE_EXIT { Settings::values.current_gpu_accuracy = accuracy; };
+    Settings::values.current_gpu_accuracy = Settings::GpuAccuracy::High;
+    Fixture f;
+    ReadRasterizer reads{*f.cache};
+    Tegra::Control::ChannelState state{0};
+    state.memory_manager = &*f.memory;
+    state.payload.emplace(f.system, *f.memory, state);
+    PayloadRuntime runtime;
+    VideoCommon::QueryCacheBase<PayloadRuntime> queries{f.gpu, reads, f.device, runtime};
+    queries.CreateChannel(state);
+    queries.BindToChannel(state.bind_id);
+
+    constexpr GPUVAddr addr = 0x100000;
+    const auto offset = GENERATE(4, 8);
+    const auto source = GENERATE(Source::ResetZero, Source::Buffer);
+    auto* streamer = runtime.GetStreamerInterface(Type::Payload);
+    queries.CounterReport(addr, Type::Payload, Flags::HasTimeout, 0, 0);
+    streamer->GetQuery(0)->samples = source;
+    queries.CounterReport(addr + offset, Type::Payload, {}, 1, 0);
+    queries.CounterReport(addr + 16, Type::Payload, Flags::HasTimeout, 0, 0);
+    streamer->GetQuery(2)->samples = Source::ResetZero;
+    auto& regs = state.payload->maxwell_3d.regs;
+    regs.render_enable_override = Enable::Override::UseRenderEnable;
+    regs.render_enable = {0, addr, Enable::Mode::IfNotEqual};
+    REQUIRE(queries.AccelerateHostConditionalRendering());
+    CHECK(runtime.compared[0] == (offset == 4 ? Source::Unavailable : source));
+    CHECK(runtime.compared[1] == Source::ResetZero);
 }
 
 TEST_CASE("A query semi-flush skips an unbacked device page", "[buffer_ports][query_cache]") {

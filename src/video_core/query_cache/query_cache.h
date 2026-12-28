@@ -658,23 +658,23 @@ bool QueryCacheBase<Traits>::AccelerateHostConditionalRendering() {
             return {.address = cpu_addr};
         }
         auto& sub_container = it1->second;
-        auto it_current = sub_container.find(cpu_addr & Core::DEVICE_PAGEMASK);
+        const u32 offset = cpu_addr & Core::DEVICE_PAGEMASK;
+        auto it_current = sub_container.find(offset);
 
         if (it_current == sub_container.end()) {
-            auto it_current_2 = sub_container.find((cpu_addr & Core::DEVICE_PAGEMASK) + 4);
-            if (it_current_2 == sub_container.end()) {
+            it_current = sub_container.find(offset + 4);
+            if (it_current == sub_container.end()) {
                 return {.address = cpu_addr};
             }
-            it_current = it_current_2;
         }
         const auto* query = impl->ObtainQuery(it_current->second);
         qc_dirty |= query->samples != SampleSource::Unavailable ||
                     (True(query->flags & QueryFlagBits::IsHostManaged) &&
                      False(query->flags & QueryFlagBits::IsGuestSynced));
-        return {.address = cpu_addr,
-                .found_query = true,
-                .samples = query->guest_address == cpu_addr ? query->samples
-                                                            : SampleSource::Unavailable};
+        const bool intact = query->samples != SampleSource::Unavailable &&
+                            query->guest_address == cpu_addr && !sub_container.contains(offset + 4);
+        return {.address = cpu_addr, .found_query = true,
+                .samples = intact ? query->samples : SampleSource::Unavailable};
     };
 
     auto& regs = maxwell3d->regs;
