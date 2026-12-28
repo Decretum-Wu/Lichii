@@ -115,7 +115,7 @@ public:
     }
 
     std::span<T> Read(u64 addr, std::size_t size,
-                      Common::ScratchBuffer<T>* backup = nullptr) noexcept {
+                      Common::ScratchBuffer<T>* backup = nullptr) {
         m_addr = addr;
         m_size = size;
         if (m_size == 0) {

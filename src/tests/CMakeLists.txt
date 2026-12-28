@@ -639,6 +639,18 @@ target_link_libraries(texture_conversion_oom_tests PRIVATE common stb Catch2::Ca
     ${PLATFORM_LIBRARIES} Threads::Threads)
 add_test(NAME texture_conversion_oom_tests COMMAND texture_conversion_oom_tests)
 
+add_executable(sw_blitter_memory_tests
+    core/scoped_system_test_context.cpp
+    video_core/sw_blitter_memory.cpp)
+target_link_libraries(sw_blitter_memory_tests PRIVATE common core audio_core input_common video_core
+    frontend_common tz ZLIB::ZLIB ${PLATFORM_LIBRARIES} Catch2::Catch2WithMain Threads::Threads
+    nlohmann_json::nlohmann_json OpenSSL::Crypto)
+if (NOT MSVC)
+    target_compile_options(sw_blitter_memory_tests PRIVATE -Wno-conversion -Wno-unused-variable
+        -Wno-unused-parameter -Wno-missing-field-initializers)
+endif()
+add_test(NAME sw_blitter_memory_tests COMMAND sw_blitter_memory_tests)
+
 add_executable(web_service_tests web_service/room_list_parse.cpp web_service/server_origin.cpp
     ../web_service/announce_room_json.cpp ../web_service/web_backend.cpp
     ../web_service/verify_login.cpp)

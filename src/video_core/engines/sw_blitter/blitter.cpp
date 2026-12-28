@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include <mutex>
+#include <new>
 #include <set>
 #include <algorithm>
 #include <cmath>
@@ -279,99 +280,113 @@ bool SoftwareBlitEngine::Blit(Fermi2D::Surface& src, Fermi2D::Surface& dst,
                   src_extent_x, src_extent_y, dst_extent_x, dst_extent_y);
         return false;
     }
-    const size_t src_size = get_surface_size(src, src_bytes_per_pixel);
-    const SubSurface src_part = CoveredRows(src, src_bytes_per_pixel, config.src_x0, config.src_y0,
-                                            src_extent_x, src_extent_y, src_size);
+    try {
+        const size_t src_size = get_surface_size(src, src_bytes_per_pixel);
+        const SubSurface src_part = CoveredRows(src, src_bytes_per_pixel, config.src_x0,
+                                                config.src_y0, src_extent_x, src_extent_y,
+                                                src_size);
 
-    Tegra::Memory::GpuGuestMemory<u8, Tegra::Memory::GuestMemoryFlags::SafeRead> tmp_buffer(
-        memory_manager, src.Address() + src_part.offset, src_part.size, &impl->tmp_buffer);
+        Tegra::Memory::GpuGuestMemory<u8, Tegra::Memory::GuestMemoryFlags::SafeRead> tmp_buffer(
+            memory_manager, src.Address() + src_part.offset, src_part.size, &impl->tmp_buffer);
 
-    const size_t src_copy_size = size_t{src_extent_x} * src_extent_y * src_bytes_per_pixel;
-    const size_t dst_copy_size = size_t{dst_extent_x} * dst_extent_y * dst_bytes_per_pixel;
+        const size_t src_copy_size = size_t{src_extent_x} * src_extent_y * src_bytes_per_pixel;
+        const size_t dst_copy_size = size_t{dst_extent_x} * dst_extent_y * dst_bytes_per_pixel;
 
-    impl->src_buffer.resize_destructive(src_copy_size);
+        impl->src_buffer.resize_destructive(src_copy_size);
 
-    const bool no_passthrough =
-        src.format != dst.format || src_extent_x != dst_extent_x || src_extent_y != dst_extent_y;
+        const bool no_passthrough = src.format != dst.format || src_extent_x != dst_extent_x ||
+                                    src_extent_y != dst_extent_y;
 
-    const auto conversion_phase_same_format = [&]() {
-        NearestNeighbor(impl->src_buffer, impl->dst_buffer, src_extent_x, src_extent_y,
-                        dst_extent_x, dst_extent_y, dst_bytes_per_pixel);
-    };
+        const auto conversion_phase_same_format = [&]() {
+            NearestNeighbor(impl->src_buffer, impl->dst_buffer, src_extent_x, src_extent_y,
+                            dst_extent_x, dst_extent_y, dst_bytes_per_pixel);
+        };
 
-    const auto conversion_phase_ir = [&]() {
-        auto* input_converter = impl->converter_factory.GetFormatConverter(src.format);
-        impl->intermediate_src.resize_destructive((src_copy_size / src_bytes_per_pixel) *
-                                                  ir_components);
-        impl->intermediate_dst.resize_destructive((dst_copy_size / dst_bytes_per_pixel) *
-                                                  ir_components);
-        input_converter->ConvertTo(impl->src_buffer, impl->intermediate_src);
+        const auto conversion_phase_ir = [&]() {
+            auto* input_converter = impl->converter_factory.GetFormatConverter(src.format);
+            impl->intermediate_src.resize_destructive((src_copy_size / src_bytes_per_pixel) *
+                                                      ir_components);
+            impl->intermediate_dst.resize_destructive((dst_copy_size / dst_bytes_per_pixel) *
+                                                      ir_components);
+            input_converter->ConvertTo(impl->src_buffer, impl->intermediate_src);
 
-        if (config.filter != Fermi2D::Filter::Bilinear) {
-            NearestNeighborFast(impl->intermediate_src, impl->intermediate_dst, src_extent_x,
-                                src_extent_y, dst_extent_x, dst_extent_y);
+            if (config.filter != Fermi2D::Filter::Bilinear) {
+                NearestNeighborFast(impl->intermediate_src, impl->intermediate_dst, src_extent_x,
+                                    src_extent_y, dst_extent_x, dst_extent_y);
+            } else {
+                Bilinear(impl->intermediate_src, impl->intermediate_dst, src_extent_x, src_extent_y,
+                         dst_extent_x, dst_extent_y);
+            }
+
+            auto* output_converter = impl->converter_factory.GetFormatConverter(dst.format);
+            output_converter->ConvertFrom(impl->intermediate_dst, impl->dst_buffer);
+        };
+
+        // Do actual Blit
+
+        if (no_passthrough) {
+            impl->dst_buffer.resize_destructive(dst_copy_size);
+        }
+        if (src.linear == Fermi2D::MemoryLayout::BlockLinear) {
+            UnswizzleSubrect(impl->src_buffer, tmp_buffer, src_bytes_per_pixel, src.width,
+                             src_part.height, src.depth, config.src_x0, src_part.origin_y,
+                             src_extent_x, src_extent_y, src.block_height, src.block_depth,
+                             src_extent_x * src_bytes_per_pixel,
+                             memory_manager.UsesNativeGobOrder());
         } else {
-            Bilinear(impl->intermediate_src, impl->intermediate_dst, src_extent_x, src_extent_y,
-                     dst_extent_x, dst_extent_y);
+            ProcessPitchLinear<false>(tmp_buffer, impl->src_buffer, src_extent_x, src_extent_y,
+                                      src.pitch, config.src_x0, src_part.origin_y,
+                                      src_bytes_per_pixel);
         }
 
-        auto* output_converter = impl->converter_factory.GetFormatConverter(dst.format);
-        output_converter->ConvertFrom(impl->intermediate_dst, impl->dst_buffer);
-    };
-
-    // Do actual Blit
-
-    impl->dst_buffer.resize_destructive(dst_copy_size);
-    if (src.linear == Fermi2D::MemoryLayout::BlockLinear) {
-        UnswizzleSubrect(impl->src_buffer, tmp_buffer, src_bytes_per_pixel, src.width,
-                         src_part.height, src.depth, config.src_x0, src_part.origin_y,
-                         src_extent_x, src_extent_y, src.block_height, src.block_depth,
-                         src_extent_x * src_bytes_per_pixel, memory_manager.UsesNativeGobOrder());
-    } else {
-        ProcessPitchLinear<false>(tmp_buffer, impl->src_buffer, src_extent_x, src_extent_y,
-                                  src.pitch, config.src_x0, src_part.origin_y, src_bytes_per_pixel);
-    }
-
-    // Conversion Phase
-    if (no_passthrough) {
-        if (src.format != dst.format || config.filter == Fermi2D::Filter::Bilinear) {
-            conversion_phase_ir();
-        } else {
-            conversion_phase_same_format();
+        // Conversion Phase
+        if (no_passthrough) {
+            if (src.format != dst.format || config.filter == Fermi2D::Filter::Bilinear) {
+                conversion_phase_ir();
+            } else {
+                conversion_phase_same_format();
+            }
         }
-    } else {
-        impl->dst_buffer.swap(impl->src_buffer);
-    }
 
-    const size_t dst_size = get_surface_size(dst, dst_bytes_per_pixel);
-    const SubSurface dst_part = CoveredRows(dst, dst_bytes_per_pixel, config.dst_x0, config.dst_y0,
-                                            dst_extent_x, dst_extent_y, dst_size);
-    {
-        Tegra::Memory::GpuGuestMemoryScoped<u8, Tegra::Memory::GuestMemoryFlags::SafeReadWrite>
-            tmp_buffer2(memory_manager, dst.Address() + dst_part.offset, dst_part.size,
-                        &impl->tmp_buffer);
+        auto& out_buffer = no_passthrough ? impl->dst_buffer : impl->src_buffer;
+        const size_t dst_size = get_surface_size(dst, dst_bytes_per_pixel);
+        const SubSurface dst_part = CoveredRows(dst, dst_bytes_per_pixel, config.dst_x0,
+                                                config.dst_y0, dst_extent_x, dst_extent_y,
+                                                dst_size);
+        {
+            Tegra::Memory::GpuGuestMemoryScoped<u8, Tegra::Memory::GuestMemoryFlags::SafeReadWrite>
+                tmp_buffer2(memory_manager, dst.Address() + dst_part.offset, dst_part.size,
+                            &impl->tmp_buffer);
 
-        if (dst.linear == Fermi2D::MemoryLayout::BlockLinear) {
-            SwizzleSubrect(tmp_buffer2, impl->dst_buffer, dst_bytes_per_pixel, dst.width,
-                           dst_part.height, dst.depth, config.dst_x0, dst_part.origin_y,
-                           dst_extent_x, dst_extent_y, dst.block_height, dst.block_depth,
-                           dst_extent_x * dst_bytes_per_pixel, memory_manager.UsesNativeGobOrder());
-        } else {
-            ProcessPitchLinear<true>(impl->dst_buffer, tmp_buffer2, dst_extent_x, dst_extent_y,
-                                     dst.pitch, config.dst_x0, dst_part.origin_y,
-                                     static_cast<size_t>(dst_bytes_per_pixel));
+            if (dst.linear == Fermi2D::MemoryLayout::BlockLinear) {
+                SwizzleSubrect(tmp_buffer2, out_buffer, dst_bytes_per_pixel, dst.width,
+                               dst_part.height, dst.depth, config.dst_x0, dst_part.origin_y,
+                               dst_extent_x, dst_extent_y, dst.block_height, dst.block_depth,
+                               dst_extent_x * dst_bytes_per_pixel,
+                               memory_manager.UsesNativeGobOrder());
+            } else {
+                ProcessPitchLinear<true>(out_buffer, tmp_buffer2, dst_extent_x, dst_extent_y,
+                                         dst.pitch, config.dst_x0, dst_part.origin_y,
+                                         static_cast<size_t>(dst_bytes_per_pixel));
+            }
+        } // tmp_buffer2 writes the destination back here
+        if (written_native_range != nullptr && dst.linear == Fermi2D::MemoryLayout::BlockLinear &&
+            memory_manager.UsesNativeGobOrder() && dst.depth == 1 &&
+            config.src_x1 > config.src_x0 && config.src_y1 > config.src_y0 &&
+            config.dst_x1 > config.dst_x0 && config.dst_y1 > config.dst_y0 &&
+            config.dst_x0 == 0 && dst_extent_x == dst.width && dst_part.origin_y == 0 &&
+            (dst_extent_y == dst_part.height ||
+             (config.dst_y0 == 0 && dst_extent_y == dst.height))) {
+            *written_native_range = {dst.Address() + dst_part.offset, dst_part.size};
         }
-    } // tmp_buffer2 writes the destination back here
-    if (written_native_range != nullptr && dst.linear == Fermi2D::MemoryLayout::BlockLinear &&
-        memory_manager.UsesNativeGobOrder() && dst.depth == 1 && config.src_x1 > config.src_x0 &&
-        config.src_y1 > config.src_y0 && config.dst_x1 > config.dst_x0 &&
-        config.dst_y1 > config.dst_y0 && config.dst_x0 == 0 && dst_extent_x == dst.width &&
-        dst_part.origin_y == 0 &&
-        (dst_extent_y == dst_part.height || (config.dst_y0 == 0 && dst_extent_y == dst.height))) {
-        *written_native_range = {dst.Address() + dst_part.offset, dst_part.size};
+        impl->ReleaseLargeBuffers();
+        return true;
+    } catch (const std::bad_alloc&) {
+        impl->ReleaseLargeBuffers();
+        LOG_ERROR(HW_GPU, "SoftwareBlit: no host memory for {}x{} to {}x{}, skipping it",
+                  src_extent_x, src_extent_y, dst_extent_x, dst_extent_y);
+        return false;
     }
-    impl->ReleaseLargeBuffers();
-    return true;
 }
 
 } // namespace Tegra::Engines::Blitter
