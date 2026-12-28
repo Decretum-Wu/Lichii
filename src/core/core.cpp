@@ -18,6 +18,7 @@
 #include "common/cpu_features.h"
 #include "audio_core/audio_core.h"
 #include "common/fs/fs.h"
+#include "common/game_presets.h"
 #include "common/literals.h"
 #include "common/logging.h"
 #include "common/memory_detect.h"
@@ -93,6 +94,7 @@
 #include "core/internal_network/network_interface.h"
 #include "core/loader/deconstructed_rom_directory.h"
 #include "core/loader/loader.h"
+#include "core/loader/nup.h"
 #include "core/loader/nx.h"
 #include "core/memory.h"
 #include "core/memory/cheat_engine.h"
@@ -614,8 +616,15 @@ struct System::Impl {
         }
 
         const auto file = GetGameFileFromPath(virtual_filesystem, filepath);
-        const auto switch2_program_id =
+        auto switch2_program_id =
             FindSwitch2Program(system, file, params.program_id, params.program_index);
+        std::unique_ptr<Loader::AppLoader> prepared_loader;
+        if (switch2_program_id == Settings::MarioPartyJamboreeNx2ProgramId &&
+            (params.program_index == 0 || params.program_index == 1) &&
+            FileSys::NupContainer::IsNupFile(file)) {
+            prepared_loader = std::make_unique<Loader::AppLoader_NUP>(file, params.program_index);
+            switch2_program_id = prepared_loader->ReadSwitch2ProgramId(params.program_id);
+        }
         const bool switch2_program = switch2_program_id.has_value();
         Common::Nx2Activity::BeginSession(fmt::format(
             "Started loading {:016X}", switch2_program_id.value_or(params.program_id)));
@@ -698,6 +707,7 @@ struct System::Impl {
         // Create the application process
         Loader::ResultStatus load_result{};
         std::vector<u8> control;
+        app_loader = std::move(prepared_loader);
         auto process = Service::AM::CreateApplicationProcess(control, app_loader, load_result, system, file, params.program_id, params.program_index);
         if (load_result != Loader::ResultStatus::Success) {
             LOG_CRITICAL(Core, "Failed to load ROM (Error {})!", load_result);

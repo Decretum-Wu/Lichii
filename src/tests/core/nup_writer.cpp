@@ -19,6 +19,7 @@
 
 #include "common/cpu_features.h"
 #include "common/fs/file.h"
+#include "common/hex_util.h"
 #include "common/scope_exit.h"
 #include "common/settings.h"
 #include "core/core.h"
@@ -30,6 +31,7 @@
 #include "core/file_sys/registered_cache.h"
 #include "core/file_sys/romfs.h"
 #include "core/file_sys/romfs_factory.h"
+#include "core/file_sys/savedata_factory.h"
 #include "core/file_sys/vfs/vfs_real.h"
 #include "core/file_sys/vfs/vfs_vector.h"
 #include "core/frontend/emu_window.h"
@@ -2602,6 +2604,152 @@ TEST_CASE("NUP mounts sibling program/1/romfs when exefs_dir already points to p
     REQUIRE(tree != nullptr);
     REQUIRE(tree->GetFile("dummy.bin") != nullptr);
     CHECK(Read(tree->GetFile("dummy.bin")) == "dummy");
+}
+
+TEST_CASE("Jamboree Edition starts its pipe launcher and follows ExecuteProgram",
+          "[nup][boot-inputs][jamboree]") {
+    constexpr u64 LauncherId = 0x0100965017338000ULL;
+    constexpr u64 TvId = 0x0400965017338001ULL;
+    auto build = Common::HexStringToArray<16>("a48358d03301b958fbf997bf3cb2dc86");
+    bool tv_first = false;
+    bool launch_tv = false;
+    bool tv_update = false;
+    bool launcher_romfs = true;
+    u64 launcher_package_id = LauncherId;
+    u64 launcher_npdm_id = LauncherId;
+    Service::AM::FrontendAppletParameters params{};
+    params.launch_type = Service::AM::LaunchType::ApplicationInitiated;
+    SECTION("Open File without an icon") {}
+    SECTION("Library entry with TV first") {
+        tv_first = true;
+        params.program_id = TvId;
+    }
+    SECTION("Enter TV") {
+        params.program_id = LauncherId;
+        params.program_index = 1;
+        launch_tv = true;
+    }
+    SECTION("Return to the launcher") {
+        params.program_id = TvId;
+        params.previous_program_index = 1;
+    }
+    SECTION("Retail 2.3.0 has no launcher") {
+        build = Common::HexStringToArray<16>("d70ce1726c979e45ed4200e9c2b23b2a");
+        launch_tv = true;
+    }
+    SECTION("No launcher data") {
+        launcher_romfs = false;
+        launch_tv = true;
+    }
+    SECTION("No matching program 0 package") {
+        tv_first = true;
+        launcher_package_id += 0x2000;
+        launch_tv = true;
+    }
+    SECTION("Mismatched launcher NPDM") {
+        launcher_npdm_id += 0x2000;
+        launch_tv = true;
+    }
+    SECTION("TV update does not replace launcher data") {
+        tv_update = true;
+    }
+    SECTION("Enter updated TV") {
+        tv_update = true;
+        params.program_id = LauncherId;
+        params.program_index = 1;
+        launch_tv = true;
+    }
+    TempDir t;
+    const auto root = t.path / "dump";
+    std::string main(0x100, '\0');
+    main.replace(0, 4, "NSO0");
+    std::copy(build.begin(), build.end(), main.begin() + 0x40);
+    Put(root / "base/exefs/main", main);
+    Put(root / "base/exefs/main.npdm", BootNpdm(launcher_npdm_id, false));
+    if (launcher_romfs) {
+        Put(root / "base/romfs/data", "launcher");
+    }
+    main[0x40] = 'T';
+    Put(root / "updates/65536/exefs/main", main);
+    Put(root / "updates/65536/exefs/main.npdm", BootNpdm(TvId, true));
+    Put(root / "updates/65536/romfs/data", "tv");
+    if (tv_update) {
+        main[0x40] = 'U';
+        Put(root / "updates/131072/exefs/main", main);
+        Put(root / "updates/131072/exefs/main.npdm", BootNpdm(TvId, true));
+        Put(root / "updates/131072/romfs/data", "updated");
+    }
+    const auto archive = t.path / "edition.nup";
+    REQUIRE(FileSys::Nup::PackDump(root, archive) == FileSys::Nup::PackResult::Success);
+    const auto file = PatchArchive(ReadAll(archive), [&](std::string& bytes, u64 toc) {
+        const auto first = toc + 0x30;
+        const auto second = first + 0x40;
+        SetLe(bytes, first, launcher_package_id, 8);
+        SetLe(bytes, second, TvId, 8);
+        SetLe(bytes, second + 0x14, 0, 4);
+        bytes[second + 0x18] = 0;
+        if (tv_update) {
+            SetLe(bytes, second + 0x40, TvId, 8);
+        }
+        if (tv_first) {
+            bytes.replace(first, 0x80, bytes.substr(second, 0x40) + bytes.substr(first, 0x40));
+        }
+    });
+    Put(archive, Read(file));
+    ScopedSystemTestContext context;
+    Core::System system;
+    system.SetFilesystem(std::make_shared<FileSys::RealVfsFilesystem>());
+    system.SetContentProvider(std::make_unique<FileSys::ContentProviderUnion>());
+    const auto entry = Loader::GetLoader(system, file);
+    REQUIRE(entry);
+    u64 id{};
+    REQUIRE(entry->ReadProgramId(id) == Loader::ResultStatus::Success);
+    CHECK(id == TvId);
+    CHECK(entry->ReadSwitch2ProgramId(id) == TvId);
+    CHECK(Core::FindSwitch2Program(file, id, 0) == TvId);
+    Loader::AppLoader_NUP boot{file, params.program_index};
+    REQUIRE(boot.ReadProgramId(id) == Loader::ResultStatus::Success);
+    CHECK(id == (launch_tv ? TvId : LauncherId));
+    const auto save = FileSys::SaveDataFactory::GetFullPath(
+        id, std::make_shared<FileSys::VectorVfsDirectory>(), FileSys::SaveDataSpaceId::User,
+        FileSys::SaveDataType::Account, 0, {}, 0);
+    CHECK(save.ends_with(launch_tv ? "/0400965017338001" : "/0100965017338000"));
+    std::array<u8, 0x20> loaded_build{};
+    REQUIRE(boot.ReadMainBuildId(system, loaded_build) == Loader::ResultStatus::Success);
+    CHECK(loaded_build.front() == (launch_tv ? (tv_update ? 'U' : 'T') : build.front()));
+    FileSys::VirtualFile romfs;
+    REQUIRE(boot.ReadRomFS(romfs) == Loader::ResultStatus::Success);
+    const auto tree = FileSys::ExtractRomFS(romfs);
+    REQUIRE(tree);
+    REQUIRE(tree->GetFile("data"));
+    const auto expected = launch_tv ? (tv_update ? "updated" : "tv") : "launcher";
+    CHECK(Read(tree->GetFile("data")) == expected);
+
+    struct TestWindow final : Core::Frontend::EmuWindow {
+        std::unique_ptr<Core::Frontend::GraphicsContext> CreateSharedContext() const override {
+            FAIL("Allocation failure must not initialize the renderer");
+            return {};
+        }
+        bool IsShown() const override {
+            return false;
+        }
+    } window;
+    const bool previous_switch2 = Settings::CurrentProgramIsSwitch2();
+    const auto previous_frequency = Common::g_wall_clock.GetGuestCNTFRQ();
+    const auto previous_global = Settings::values.memory_layout_mode.UsingGlobal();
+    SCOPE_EXIT {
+        Settings::SetCurrentProgramIsSwitch2(previous_switch2);
+        Common::g_wall_clock.SetGuestCNTFRQ(previous_frequency);
+        Settings::values.memory_layout_mode.SetGlobal(previous_global);
+        Kernel::KSystemControl::SetApplicationProgramId(0);
+    };
+    Settings::values.memory_layout_mode.SetGlobal(false);
+    Common::HostMemoryTestAccess allocations;
+    REQUIRE(system.Load(window, Common::FS::PathToUTF8String(archive), params) ==
+            Core::SystemResultStatus::ErrorMemoryAllocation);
+    CHECK(Settings::CurrentProgramIsSwitch2() == launch_tv);
+    CHECK(Common::g_wall_clock.GetGuestCNTFRQ() ==
+          (launch_tv ? Common::WallClock::Switch2CNTFRQ : Common::WallClock::CNTFRQ));
 }
 
 TEST_CASE("Multi-program Switch 2 Edition NUP mounts distinct RomFS per program index",
