@@ -28,7 +28,6 @@
 #include "video_core/renderer_vulkan/vk_staging_buffer_pool.h"
 #include "video_core/renderer_vulkan/vk_texture_cache.h"
 #include "video_core/renderer_vulkan/vk_update_descriptor.h"
-#include "video_core/renderer_vulkan/present/util.h"
 #include "video_core/vulkan_common/vulkan_memory_allocator.h"
 
 namespace {
@@ -591,15 +590,13 @@ u32 PackedWord(PixelFormat format, u32 depth, u32 stencil) {
 std::vector<u32> DownloadWords(PlainHarness& h, Vulkan::Image& image,
                                std::span<const VideoCommon::BufferImageCopy> copies,
                                size_t bytes) {
-    auto download =
-        Vulkan::CreateWrappedBuffer(h.allocator, bytes, Vulkan::MemoryUsage::Download);
-    std::ranges::fill(download.Mapped().first(bytes), u8{0});
-    download.Flush();
-    image.DownloadMemory(*download, 0, copies);
+    const Vulkan::StagingBufferRef map =
+        h.staging.Request(bytes, Vulkan::MemoryUsage::Download);
+    std::ranges::fill(map.mapped_span.first(bytes), u8{0});
+    image.DownloadMemory(map.buffer, map.offset, copies);
     h.scheduler.Finish();
-    download.Invalidate();
     std::vector<u32> words(bytes / sizeof(u32));
-    std::memcpy(words.data(), download.Mapped().data(), bytes);
+    std::memcpy(words.data(), map.mapped_span.data(), bytes);
     return words;
 }
 
@@ -766,8 +763,11 @@ TEST_CASE("Plain readback of a 4-sample D24S8 image follows its copy rectangle a
     constexpr u32 Rows = 9;
     constexpr u32 Width = 9;
     constexpr u32 Height = 7;
+    const VkDeviceSize storage_alignment = h.test.device->GetStorageBufferAlignment();
+    const size_t buffer_offset =
+        static_cast<size_t>((std::max)(storage_alignment, VkDeviceSize{4})) + 16;
     VideoCommon::BufferImageCopy copy{
-        .buffer_offset = 16,
+        .buffer_offset = buffer_offset,
         .buffer_size = size_t{2} * Rows * RowLength * sizeof(u32),
         .buffer_row_length = RowLength,
         .buffer_image_height = Rows,
@@ -775,19 +775,15 @@ TEST_CASE("Plain readback of a 4-sample D24S8 image follows its copy rectangle a
         .image_offset = {2, 3, 0},
         .image_extent = {Width, Height, 1},
     };
-    constexpr size_t Bytes = 256 * sizeof(u32);
-    auto download =
-        Vulkan::CreateWrappedBuffer(h.allocator, Bytes, Vulkan::MemoryUsage::Download);
+    constexpr size_t Bytes = 4096;
+    const Vulkan::StagingBufferRef map =
+        h.staging.Request(Bytes, Vulkan::MemoryUsage::Download);
     constexpr u32 Sentinel = 0xdeadbeef;
-    std::ranges::fill(download.Mapped().first(Bytes), u8{0});
-    auto* const mapped = reinterpret_cast<u32*>(download.Mapped().data());
-    std::ranges::fill(std::span{mapped, Bytes / sizeof(u32)}, Sentinel);
-    download.Flush();
-    image.DownloadMemory(*download, 0, std::span{&copy, 1});
+    std::vector<u32> words(Bytes / sizeof(u32), Sentinel);
+    std::memcpy(map.mapped_span.data(), words.data(), Bytes);
+    image.DownloadMemory(map.buffer, map.offset, std::span{&copy, 1});
     h.scheduler.Finish();
-    download.Invalidate();
-    std::vector<u32> words(Bytes / sizeof(u32));
-    std::memcpy(words.data(), download.Mapped().data(), Bytes);
+    std::memcpy(words.data(), map.mapped_span.data(), Bytes);
     const u32 expected[2] = {
         PackedWord(format, 0x400000, 0x11),
         PackedWord(format, 0xbfffff, 0x5a),
