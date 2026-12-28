@@ -378,7 +378,11 @@ bool ShaderCache::RefreshStages(std::array<u64, 6>& unique_hashes) try {
         return last_shaders_valid;
     }
     if (!cache_valid) {
-        stage_addr_cache = {};
+        for (StageAddrEntry& entry : stage_addr_cache) {
+            if (entry.info) {
+                entry = {};
+            }
+        }
     }
     seen_removal_serial = removals;
     seen_map_serial = map_serial;
@@ -414,16 +418,14 @@ bool ShaderCache::RefreshStages(std::array<u64, 6>& unique_hashes) try {
         const size_t cache_idx =
             static_cast<size_t>(((shader_addr >> 6) * 0x9E3779B97F4A7C15ULL) >> 54);
         StageAddrEntry& cache_entry = stage_addr_cache[cache_idx];
-        std::shared_ptr<const ShaderInfo> shader_info =
-            cache_entry.gpu_addr == shader_addr ? cache_entry.info : nullptr;
-        if (!shader_info) {
+        if (!cache_entry.info || cache_entry.gpu_addr != shader_addr) {
             const std::optional<VAddr> cpu_shader_addr{gpu_memory->GpuToCpuAddress(shader_addr)};
             if (!cpu_shader_addr) {
                 LOG_ERROR(HW_GPU, "Invalid GPU address for shader {:#016x}", shader_addr);
                 last_shaders_valid = false;
                 return false;
             }
-            shader_info = TryGet(*cpu_shader_addr);
+            auto shader_info = TryGet(*cpu_shader_addr);
             if (!shader_info) {
                 if (LookupRejection(*cpu_shader_addr, shader_addr, seen_map_serial)) {
                     // A rejected program skips draws without throwing again.
@@ -498,10 +500,14 @@ bool ShaderCache::RefreshStages(std::array<u64, 6>& unique_hashes) try {
                     throw;
                 }
             }
-            cache_entry = {shader_addr, shader_info};
+            cache_entry = {shader_addr, std::move(shader_info)};
         }
+        const auto& shader_info = cache_entry.info;
         unique_hashes[index] = shader_info->unique_hash;
-        shader_infos[index] = std::move(shader_info);
+        // A stage that keeps its program leaves the reference count alone.
+        if (shader_infos[index] != shader_info) {
+            shader_infos[index] = shader_info;
+        }
         if (mesh && (program == Tegra::Engines::Maxwell3D::Regs::ShaderType::VertexB ||
                      program == Tegra::Engines::Maxwell3D::Regs::ShaderType::Tessellation)) {
             unique_hashes[index] ^= MeshStateHash();
