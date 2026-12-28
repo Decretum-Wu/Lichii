@@ -1442,7 +1442,7 @@ ComputePipelineLookupKey PipelineCache::DispatchLookupKey(
 ComputePipeline* PipelineCache::CurrentComputePipeline(u64& native_key) {
     VideoCommon::GpuSplit::BackOwned("PipelineCache::CurrentComputePipeline");
 
-    const ShaderInfo* const shader{ComputeShader()};
+    const auto shader{ComputeShader()};
     if (!shader) {
         return nullptr;
     }
@@ -1483,7 +1483,7 @@ ComputePipeline* PipelineCache::CurrentComputePipeline(u64& native_key) {
     }
     const bool is_new{it == compute_cache.end()};
     if (is_new) {
-        auto created{CreateComputePipeline(key, shader)};
+        auto created{CreateComputePipeline(key, shader.get())};
         const auto stored_key =
             created.pipeline ? TranslatedComputeKey(lookup, created.depends_on_local_memory_layout)
                              : lookup;
@@ -1524,7 +1524,7 @@ ComputePipeline* PipelineCache::CurrentComputePipeline(u64& native_key) {
         // apart from the rebuilds PublishComputeRebuild counts.
         const u32 rebuilds = entry->rebuilds;
         const u32 retries = entry->handle_bank_retries + 1;
-        replace(CreateComputePipeline(key, shader));
+        replace(CreateComputePipeline(key, shader.get()));
         entry->rebuilds = rebuilds;
         entry->handle_bank_retries = retries;
     } else if (!entry->null_pointer_slots.empty() && entry->rebuilds < MaxComputeRebuilds &&
@@ -1532,7 +1532,7 @@ ComputePipeline* PipelineCache::CurrentComputePipeline(u64& native_key) {
         // The translation dropped accesses through a pointer that was null back then. Which slots
         // the game fills depends on the area, so the new one keeps binding every pointer this one
         // binds, null now or not: a null pointer binds nothing.
-        auto rebuilt{CreateComputePipeline(key, shader, entry->mapped_pointers)};
+        auto rebuilt{CreateComputePipeline(key, shader.get(), entry->mapped_pointers)};
         // The current translation keeps running until the new one's driver compile is done.
         if (rebuilt.pipeline && entry->pipeline && !rebuilt.pipeline->IsBuilt()) {
             entry->pending_rebuild =
@@ -1590,7 +1590,7 @@ ComputePipeline* PipelineCache::CurrentComputePipeline(u64& native_key) {
 
 ComputePipeline* PipelineCache::UnlentComputePipeline(u64& native_key) {
     VideoCommon::GpuSplit::BackOwned("PipelineCache::UnlentComputePipeline");
-    const ShaderInfo* const shader{KnownComputeShader()};
+    const auto shader{KnownComputeShader()};
     if (!shader) {
         return nullptr;
     }
@@ -1608,7 +1608,7 @@ ComputePipeline* PipelineCache::UnlentComputePipeline(u64& native_key) {
     if (!entry.pipeline || entry.pending_rebuild ||
         (!entry.null_pointer_slots.empty() && entry.rebuilds < MaxComputeRebuilds &&
          StaleNullPointerSlot(entry)) ||
-        !KnownComputeShaderChecks(shader)) {
+        !KnownComputeShaderChecks(shader.get())) {
         return nullptr;
     }
     native_key = shader->lowered_native ? shader->lowered_native->native_program_key : 0;
@@ -3353,7 +3353,7 @@ VideoCommon::DepthFeedback PipelineCache::CurrentDepthFeedback() const noexcept 
     if (graphics_key.unique_hashes[vertex_index] == 0) {
         return VideoCommon::DepthFeedback::None;
     }
-    const VideoCommon::ShaderInfo* const info = shader_infos[vertex_index];
+    const auto& info = shader_infos[vertex_index];
     if (!info || !info->lowered_native) {
         return VideoCommon::DepthFeedback::None;
     }
