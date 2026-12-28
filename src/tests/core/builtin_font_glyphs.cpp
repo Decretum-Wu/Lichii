@@ -44,6 +44,17 @@ int CurrentProcessId() {
 #endif
 }
 
+bool HasAllFonts(const std::filesystem::path& fonts) {
+    std::error_code ec;
+    for (const char* name : {"noto_sans_jp.ttf", "noto_sans_kr.ttf", "noto_sans_sc.ttf",
+                             "noto_sans_tc.ttf"}) {
+        if (!std::filesystem::is_regular_file(fonts / name, ec) || ec) {
+            return false;
+        }
+    }
+    return true;
+}
+
 // The build stages the fonts next to the tests program. When the program is copied elsewhere (to
 // compare test files, for example), put the source fonts next to the copy before main, as the
 // product expects them there. In the build's own folder missing fonts are a build fault that the
@@ -51,7 +62,7 @@ int CurrentProcessId() {
 bool StageFontsNextToProgram() {
     const auto exe = Common::FS::GetExeDirectory();
     const auto fonts = exe / "fonts";
-    if (std::filesystem::is_regular_file(fonts / "noto_sans_jp.ttf")) {
+    if (HasAllFonts(fonts)) {
         return true;
     }
     std::error_code expected_ec;
@@ -64,7 +75,7 @@ bool StageFontsNextToProgram() {
     }
     const std::filesystem::path source{LICHII_NOTO_SANS_DIR};
     std::error_code ec;
-    if (!std::filesystem::is_directory(source)) {
+    if (!std::filesystem::is_directory(source, ec) || ec) {
         return false;
     }
     std::filesystem::create_directories(fonts, ec);
@@ -75,16 +86,18 @@ bool StageFontsNextToProgram() {
     for (const char* name : {"noto_sans_jp.ttf", "noto_sans_kr.ttf", "noto_sans_sc.ttf",
                              "noto_sans_tc.ttf"}) {
         const auto destination = fonts / name;
-        if (std::filesystem::is_regular_file(destination)) {
+        std::error_code exists_ec;
+        if (std::filesystem::is_regular_file(destination, exists_ec) && !exists_ec) {
             continue;
         }
+        std::error_code copy_ec;
         std::filesystem::copy_file(source / name, temporary,
-                                   std::filesystem::copy_options::overwrite_existing, ec);
-        if (ec) {
+                                   std::filesystem::copy_options::overwrite_existing, copy_ec);
+        if (copy_ec) {
             continue;
         }
-        std::filesystem::rename(temporary, destination, ec);
-        if (ec) {
+        std::filesystem::rename(temporary, destination, copy_ec);
+        if (copy_ec) {
             std::error_code ignored;
             std::filesystem::remove(temporary, ignored);
         }
