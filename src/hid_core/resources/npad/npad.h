@@ -185,7 +185,8 @@ private:
                                                Core::HID::NpadStyleTag supported) const {
             using Core::HID::NpadStyleIndex;
             using Core::HID::NpadStyleSet;
-            // One style bit: GetVibrationDeviceHandles aborts when the shared-memory tag has more.
+            // Publish one style identifier. Combined legacy/Joy-Con 2 masks are lookup masks, and
+            // the SDK's GetVibrationDeviceHandles asserts a one-bit style.
             switch (type) {
             case NpadStyleIndex::JoyconDual:
                 return HasCompleteJoyDualPair() && supported.RequestsJoyDual2()
