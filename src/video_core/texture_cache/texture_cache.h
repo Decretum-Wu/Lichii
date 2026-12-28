@@ -6929,8 +6929,12 @@ ImageId TextureCache<P>::JoinImages(const ImageInfo& info, GPUVAddr gpu_addr, DA
         if (solution) {
             gpu_addr = solution->gpu_addr;
             cpu_addr = solution->cpu_addr;
+            // A lone layer's stride isn't one between layers: it can lack the alignment.
+            const bool lone_layer = new_info.resources.layers == 1 &&
+                                    overlap.info.resources.layers > 1 &&
+                                    overlap.info.layer_stride != 0;
             new_info.resources = solution->resources;
-            if (new_info.layer_stride == 0 && new_info.resources.layers > 1) {
+            if (lone_layer || (new_info.layer_stride == 0 && new_info.resources.layers > 1)) {
                 new_info.layer_stride = overlap.info.layer_stride;
                 new_info.maybe_unaligned_layer_stride = overlap.info.maybe_unaligned_layer_stride;
             }

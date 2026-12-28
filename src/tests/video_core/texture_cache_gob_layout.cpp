@@ -6232,6 +6232,45 @@ TEST_CASE("Render targets stay at one scale when a target's alias gets no memory
     }
 }
 
+TEST_CASE("A lone layer's target that joins an array takes the array's stride",
+          "[video_core][texture_cache][join_layer_pitch]") {
+    using namespace VideoCommon;
+    constexpr GPUVAddr gpu_addr = 0x100000;
+    constexpr DAddr cpu_addr = 0x10000;
+    const u32 layer = GENERATE(0U, 2U);
+    CAPTURE(layer);
+    ImageInfo array = MakeInfo();
+    array.size = {128, 128, 1};
+    array.block = {0, 4, 0};
+    array.resources = {8, 6};
+    array.layer_stride = CalculateLayerStride(array);
+    array.maybe_unaligned_layer_stride = CalculateLayerSize(array);
+    REQUIRE(array.maybe_unaligned_layer_stride < array.layer_stride);
+
+    Fixture f{0xA0000};
+    f.runtime.image_copies.emplace();
+    const ImageId id = Access::Insert(*f.cache, array, gpu_addr, cpu_addr);
+    Access::RegisterAllocation(*f.cache, id);
+    Access::WriteGpu(*f.cache, id, {});
+
+    // With one layer, nothing asks the game to align the distance to the next one.
+    Tegra::Engines::Maxwell3D::Regs::RenderTargetConfig rt{};
+    rt.width = array.size.width;
+    rt.height = array.size.height;
+    rt.format = Tegra::RenderTargetFormat::A8B8G8R8_UNORM;
+    rt.tile_mode.block_height.Assign(array.block.height);
+    rt.depth.Assign(1);
+    rt.array_pitch = array.maybe_unaligned_layer_stride / 4;
+    const ImageInfo target{rt, Tegra::Texture::MsaaMode::Msaa1x1};
+    const u32 offset = layer * array.layer_stride;
+    const ImageId joined = Access::Join(*f.cache, target, gpu_addr + offset, cpu_addr + offset);
+    const auto& image = Access::Image(*f.cache, joined);
+    CHECK(image.gpu_addr == gpu_addr);
+    CHECK(image.info.resources == array.resources);
+    CHECK(image.info.layer_stride == array.layer_stride);
+    CHECK(image.guest_size_bytes == CalculateGuestSizeInBytes(array));
+}
+
 TEST_CASE("A texture of a multisampled target's samples gets what each frame drew",
           "[video_core][texture_cache][msaa_alias]") {
     using namespace VideoCommon;
