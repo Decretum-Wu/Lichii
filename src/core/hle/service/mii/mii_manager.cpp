@@ -158,10 +158,8 @@ Result MiiManager::Append(DatabaseSessionMetadata& metadata, const CharInfo& cha
 
 bool MiiManager::IsBrokenWithClearFlag(DatabaseSessionMetadata& metadata) {
     const bool is_broken = is_broken_with_clear_flag;
-    if (is_broken_with_clear_flag) {
-        is_broken_with_clear_flag = false;
-        database_manager.Format(metadata);
-        database_manager.SaveDatabase();
+    if (is_broken) {
+        Format(metadata);
     }
     return is_broken;
 }
@@ -176,12 +174,9 @@ Result MiiManager::DeleteFile() {
 }
 
 Result MiiManager::Format(DatabaseSessionMetadata& metadata) {
-    database_manager.Format(metadata);
-
-    if (!database_manager.IsModified()) {
-        return ResultNotUpdated;
-    }
-    return database_manager.SaveDatabase();
+    R_TRY(database_manager.Format(metadata));
+    is_broken_with_clear_flag = false;
+    return ResultSuccess;
 }
 
 Result MiiManager::ConvertV3ToCharInfo(CharInfo& out_char_info, const Ver3StoreData& mii_v3) const {

@@ -81,6 +81,7 @@ Result DatabaseManager::Initialize(DatabaseSessionMetadata& metadata, bool& is_d
     const auto result = database.CheckIntegrity();
 
     if (result.IsError()) {
+        is_database_broken = true;
         LOG_ERROR(Service_Mii, "Mii database is corrupted {:#0x}", result.raw);
         database.CleanDatabase();
         return result;
@@ -388,11 +389,26 @@ Result DatabaseManager::DeleteFile() {
     return result ? ResultSuccess : ResultUnknown;
 }
 
-void DatabaseManager::Format(DatabaseSessionMetadata& metadata) {
-    database.CleanDatabase();
-    is_moddified = true;
-    update_counter++;
-    metadata.update_counter = update_counter;
+Result DatabaseManager::Format(DatabaseSessionMetadata& metadata) {
+    R_UNLESS(is_save_data_mounted, ResultUnknown);
+    if (!can_save) {
+        const auto backup = system_save_dir /
+                            ("MiiDatabase-" + Common::UUID::MakeRandom().RawString() + ".broken");
+        std::error_code error;
+        if (!std::filesystem::copy_file(Common::FS::NativePath(system_save_dir / DbFileName),
+                                        Common::FS::NativePath(backup), error)) {
+            LOG_ERROR(Service_Mii, "Failed to back up mii database: {}", error.message());
+            return ResultUnknown;
+        }
+    }
+
+    auto pending = *this;
+    pending.database.CleanDatabase();
+    pending.can_save = true;
+    R_TRY(pending.SaveDatabase());
+    *this = std::move(pending);
+    metadata.update_counter = ++update_counter;
+    return ResultSuccess;
 }
 
 Result DatabaseManager::SaveDatabase() {

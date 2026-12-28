@@ -125,6 +125,25 @@ TEST_CASE("A failed Mii editor save keeps the last good database", "[core][mii]"
         REQUIRE(reopened.Initialize(session).IsFailure());
         CHECK(reopened.AddOrReplace(session, first).IsFailure());
         CHECK(ReadDatabase(path) == saved.substr(0, saved.size() - 1));
+        const auto unavailable = environment.Directory() / "unavailable";
+        std::filesystem::rename(path, unavailable);
+        CHECK(reopened.IsBrokenWithClearFlag(session));
+        CHECK(reopened.AddOrReplace(session, first).IsFailure());
+        CHECK_FALSE(std::filesystem::exists(path));
+        std::filesystem::rename(unavailable, path);
+        REQUIRE(reopened.IsBrokenWithClearFlag(session));
+        REQUIRE(reopened.AddOrReplace(session, first).IsSuccess());
+        CHECK_FALSE(reopened.IsBrokenWithClearFlag(session));
+        MiiManager recovered;
+        REQUIRE(recovered.Initialize(session).IsSuccess());
+        CHECK(recovered.GetCount(session, SourceFlag::Database) == 1);
+        bool preserved{};
+        for (const auto& entry : std::filesystem::directory_iterator(path.parent_path())) {
+            if (entry.path().extension() == ".broken") {
+                preserved = ReadDatabase(entry.path()) == saved.substr(0, saved.size() - 1);
+            }
+        }
+        CHECK(preserved);
     }
     SECTION("the database checksum is wrong") {
         std::fstream file{path, std::ios::binary | std::ios::in | std::ios::out};
@@ -137,6 +156,8 @@ TEST_CASE("A failed Mii editor save keeps the last good database", "[core][mii]"
         REQUIRE(reopened.Initialize(session) == ResultInvalidDatabaseChecksum);
         CHECK(reopened.AddOrReplace(session, first).IsFailure());
         CHECK(ReadDatabase(path) == damaged);
+        REQUIRE(reopened.Format(session).IsSuccess());
+        REQUIRE(reopened.AddOrReplace(session, first).IsSuccess());
     }
 }
 

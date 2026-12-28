@@ -40,7 +40,7 @@ public:
 
     Result DestroyFile(DatabaseSessionMetadata& metadata);
     Result DeleteFile();
-    void Format(DatabaseSessionMetadata& metadata);
+    Result Format(DatabaseSessionMetadata& metadata);
 
     Result SaveDatabase();
 
