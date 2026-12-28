@@ -267,6 +267,26 @@ struct HostIndex {
     VkIndexType type{VK_INDEX_TYPE_UINT32};
 };
 
+class DrawBankRefs {
+public:
+    void Reset() {
+        used = 0;
+    }
+
+    VkDescriptorBufferInfo& operator[](u32 stage) {
+        const u32 bit = 1u << stage;
+        if ((used & bit) == 0) {
+            refs[stage] = {};
+            used |= bit;
+        }
+        return refs[stage];
+    }
+
+private:
+    u32 used{};
+    std::array<VkDescriptorBufferInfo, BIND_STAGES> refs{};
+};
+
 struct TextureSlot {
     u32 id{~0u};
     TextureInfo info{};
@@ -1171,6 +1191,9 @@ private:
     u64 alias_noted_seq{~u64{0}};
     u64 alias_noted_generation{~u64{0}};
     DrawCounters& counters{resources.counters};
+    std::array<BufferRef, MAX_VERTEX_STREAMS> scratch_vertex{};
+    DrawBankRefs driver_bank;
+    DrawBankRefs handle_bank;
     std::vector<VkWriteDescriptorSet> scratch_writes;
     std::vector<VkDescriptorBufferInfo> scratch_buffers;
     std::vector<VkDescriptorImageInfo> scratch_images;

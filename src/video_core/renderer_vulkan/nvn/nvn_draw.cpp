@@ -3742,7 +3742,7 @@ bool DrawContext::PrepareDraw(u32 mode, u32 element_count, const IndexRange* ind
         }
         return true;
     };
-    std::array<BufferRef, MAX_VERTEX_STREAMS> vertex{};
+    auto& vertex = scratch_vertex;
     const u32 used_streams = active->mesh ? 0u : vertex_input.used_streams;
     u32 inpass_arena_streams = 0;
     for (u32 mask = used_streams; mask != 0; mask &= mask - 1) {

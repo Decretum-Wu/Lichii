@@ -26,6 +26,27 @@ namespace {
 
 using Vulkan::Nvn::PassBoundState;
 
+TEST_CASE("NVN scratch banks only reuse descriptors within the same draw and stage",
+          "[nvn][draw-scratch]") {
+    using namespace Vulkan::Nvn;
+    DrawBankRefs driver;
+    DrawBankRefs handles;
+    const VkBuffer buffer = reinterpret_cast<VkBuffer>(uintptr_t{1});
+    driver[7] = {buffer, 256, 4096};
+    handles[7] = {buffer, 512, 128};
+    CHECK(driver[7].offset == 256);
+    CHECK(handles[7].offset == 512);
+    CHECK_FALSE(driver[0].buffer);
+    driver[0] = {buffer, 0, 1024};
+    driver.Reset();
+    handles.Reset();
+    CHECK_FALSE(driver[7].buffer);
+    CHECK_FALSE(driver[0].buffer);
+    CHECK_FALSE(handles[7].buffer);
+    driver[7] = {buffer, 2048, 4096};
+    CHECK(driver[7].offset == 2048);
+}
+
 TEST_CASE("NVN texture slots revalidate collisions, erasures and rebound snapshots",
           "[nvn][texture-slots]") {
     using namespace Vulkan::Nvn;

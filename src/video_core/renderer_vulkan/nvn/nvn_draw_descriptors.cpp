@@ -1053,10 +1053,10 @@ bool DrawContext::BuildDescriptors(PipelineBase& pipe, DrawPlan& plan, bool grap
     scratch_views.clear();
     scratch_template_ok = pipe.update_template != VK_NULL_HANDLE;
     prof_zero_size = false;
-    std::array<VkDescriptorBufferInfo, BIND_STAGES> driver_bank{};
+    driver_bank.Reset();
+    handle_bank.Reset();
     alignas(64) std::array<u8, DRIVER_BANK_SIZE> bank;
     bool mesh_indirect_bank_filled = false;
-    std::array<VkDescriptorBufferInfo, BIND_STAGES> handle_bank{};
     const Context::Impl::RawGlobalTable* raw_table = nullptr;
     u64 coverage_ring = 0;
     const Context::Impl::RawWriteThroughTable* alias_table = nullptr;
