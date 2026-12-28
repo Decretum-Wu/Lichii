@@ -3668,7 +3668,8 @@ GraphicsPipeline* PipelineCache::BuiltPipeline(GraphicsPipeline* pipeline) noexc
 }
 
 bool PipelineCache::SkipUnbuiltDispatch(ComputePipeline& pipeline, bool outputs_hold_gpu_data) {
-    if (!use_asynchronous_shaders) {
+    if (!use_asynchronous_shaders ||
+        DispatchMustRun(Settings::GetCurrentProgramID(), pipeline.ShaderHash())) {
         return false;
     }
     const NativePendingMode mode = NativeMode();
