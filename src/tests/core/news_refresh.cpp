@@ -144,6 +144,9 @@ TEST_CASE("The news refresh leaves nothing running in the news after its session
         StopBuiltinNewsRefresh();
         stopped = true;
     }};
+    SCOPE_EXIT {
+        hold_import = false;
+    };
     WaitFor([&] { return stop_entered.load(); });
     CHECK_FALSE(stopped);
     hold_import = false;
