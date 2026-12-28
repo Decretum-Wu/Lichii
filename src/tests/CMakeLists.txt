@@ -696,6 +696,8 @@ endif()
 target_compile_definitions(tests PRIVATE
     LICHII_NX_FIXTURE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/core/nx_fixtures"
     LICHII_NEXTENDO_FIXTURE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/common/nextendo_fixtures"
+    LICHII_NOTO_SANS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/../core/file_sys/system_archive/data"
+    LICHII_TESTS_BIN_DIR="$<TARGET_FILE_DIR:tests>"
     LICHII_TESTS_LOG_DIR="${CMAKE_CURRENT_BINARY_DIR}/test-log")
 
 # Shard the Catch2 test binary across 16 CTest jobs instead of running the full suite serially in one
