@@ -3074,14 +3074,17 @@ inline LoweredProgram LowerToMaxwellWith(std::span<const Instruction> code, u32 
             // An array depth gather with an offset has five values, too many to pack (bit 60
             // clear): layer, x and y in Ra, the offset and the reference in Rb.
             const bool unpacked = bindless && array && offsets && depth;
+            const bool packed_array_offset = bindless && array && offsets && !depth;
             if (bindless && array) {
                 const u32 count = static_cast<u32>(std::popcount(mask));
                 const u32 first_count = second_dest == 255 ? count : std::min(count, 2U);
                 const u32 second_count = count - first_count;
+                const u32 mode = unpacked ? 0x081e5000U : offsets ? 0x081e1000U : 0x081e0000U;
                 if (insn.Bits(60, 1) == static_cast<u32>(unpacked) ||
-                    (insn.words[2] & ~0x05800fffU) != (unpacked ? 0x081e5000U : 0x081e0000U) ||
+                    (insn.words[2] & ~0x05800fffU) != mode ||
+                    (packed_array_offset && (mask != 15 || dest == 255 || second_dest == 255)) ||
                     source_a + (unpacked ? 3U : 2U) > register_limit ||
-                    source_b + (unpacked ? 2U : 1U) > register_limit ||
+                    source_b + (offsets ? 2U : 1U) > register_limit ||
                     (dest != 255 && dest + first_count > register_limit) ||
                     (second_dest != 255 && second_dest + second_count > register_limit) ||
                     (dest != 255 && second_dest != 255 && second_count != 0 &&
@@ -3107,7 +3110,7 @@ inline LoweredProgram LowerToMaxwellWith(std::span<const Instruction> code, u32 
                           dest >= register_limit ||
                           // Up to two taps pack into dest alone (mask 3 with no second register).
                           (std::popcount(mask) > 2 && second_dest >= register_limit))) ||
-                (offsets && !unpacked && ((bindless && (array || source_a + 2 > register_limit || source_b >= register_limit)) ||
+                (offsets && !array && ((bindless && (source_a + 2 > register_limit || source_b >= register_limit)) ||
                              source_b == 255 ||
                              (source_a != 255 && source_a >= 245))) ||
                 (per_tap && (bindless || depth || insn.Bits(80, 1) || insn.Bits(91, 1))) ||
@@ -3251,8 +3254,10 @@ inline LoweredProgram LowerToMaxwellWith(std::span<const Instruction> code, u32 
                 // Meta registers as in the second-buffer form: the handle, then the AOFFI offsets
                 // and the depth reference.
                 emit(0x5c98000000000000ULL | predicate | 246 | (u64{15} << 39) | (u64{handle} << 20));
-                if (offsets)
-                    emit(0x5c98000000000000ULL | predicate | 247 | (u64{15} << 39) | (u64{source_b} << 20));
+                if (offsets) {
+                    const u32 offset_source = packed_array_offset ? source_b + 1 : source_b;
+                    emit(0x5c98000000000000ULL | predicate | 247 | (u64{15} << 39) | (u64{offset_source} << 20));
+                }
                 if (depth)
                     emit(0x5c98000000000000ULL | predicate | 248 | (u64{15} << 39) | (u64{source_b + 1} << 20));
                 emit(0xdec0000000000000ULL | predicate | 250 | (u64{250} << 8) | (u64{246} << 20) |
