@@ -147,6 +147,7 @@ bool Inst::MayHaveSideEffects() const noexcept {
     case Opcode::GlobalAtomicOr64:
     case Opcode::GlobalAtomicXor64:
     case Opcode::GlobalAtomicExchange64:
+    case Opcode::GlobalAtomicCompareExchange64:
     case Opcode::GlobalAtomicIAdd32x2:
     case Opcode::GlobalAtomicSMin32x2:
     case Opcode::GlobalAtomicUMin32x2:
@@ -184,6 +185,7 @@ bool Inst::MayHaveSideEffects() const noexcept {
     case Opcode::StorageAtomicOr64:
     case Opcode::StorageAtomicXor64:
     case Opcode::StorageAtomicExchange64:
+    case Opcode::StorageAtomicCompareExchange64:
     case Opcode::StorageAtomicIAdd32x2:
     case Opcode::StorageAtomicSMin32x2:
     case Opcode::StorageAtomicUMin32x2:

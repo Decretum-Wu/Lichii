@@ -129,13 +129,13 @@ public:
     [[nodiscard]] Value LoadGlobal64(const U64& address, bool coherent = false);
     [[nodiscard]] Value LoadGlobal128(const U64& address, bool coherent = false);
 
-    void WriteGlobalU8(const U64& address, const U32& value);
-    void WriteGlobalS8(const U64& address, const U32& value);
-    void WriteGlobalU16(const U64& address, const U32& value);
-    void WriteGlobalS16(const U64& address, const U32& value);
-    void WriteGlobal32(const U64& address, const U32& value);
-    void WriteGlobal64(const U64& address, const IR::Value& vector);
-    void WriteGlobal128(const U64& address, const IR::Value& vector);
+    void WriteGlobalU8(const U64& address, const U32& value, bool coherent = false);
+    void WriteGlobalS8(const U64& address, const U32& value, bool coherent = false);
+    void WriteGlobalU16(const U64& address, const U32& value, bool coherent = false);
+    void WriteGlobalS16(const U64& address, const U32& value, bool coherent = false);
+    void WriteGlobal32(const U64& address, const U32& value, bool coherent = false);
+    void WriteGlobal64(const U64& address, const IR::Value& vector, bool coherent = false);
+    void WriteGlobal128(const U64& address, const IR::Value& vector, bool coherent = false);
 
     [[nodiscard]] U32 LoadLocal(const U32& word_offset);
     void WriteLocal(const U32& word_offset, const U32& value);
@@ -294,6 +294,8 @@ public:
     [[nodiscard]] U32U64 GlobalAtomicExchange(const U64& pointer_offset, const U32U64& value);
     [[nodiscard]] U32 GlobalAtomicCompareExchange(const U64& pointer_offset, const U32& comparator,
                                                   const U32& value);
+    [[nodiscard]] U64 GlobalAtomicCompareExchange(const U64& pointer_offset, const U64& comparator,
+                                                  const U64& value);
 
     [[nodiscard]] F32 GlobalAtomicF32Add(const U64& pointer_offset, const Value& value,
                                          const FpControl control = {});

@@ -392,6 +392,8 @@ Id EmitStorageAtomicExchange32(EmitContext& ctx, const IR::Value& binding, const
                                Id value);
 Id EmitStorageAtomicCompareExchange32(EmitContext& ctx, const IR::Value& binding,
                                       const IR::Value& offset, Id comparator, Id value);
+Id EmitStorageAtomicCompareExchange64(EmitContext& ctx, const IR::Value& binding,
+                                      const IR::Value& offset, Id comparator, Id value);
 Id EmitStorageAtomicIAdd64(EmitContext& ctx, const IR::Value& binding, const IR::Value& offset,
                            Id value);
 Id EmitStorageAtomicSMin64(EmitContext& ctx, const IR::Value& binding, const IR::Value& offset,
@@ -466,6 +468,7 @@ Id EmitGlobalAtomicAnd64(EmitContext& ctx);
 Id EmitGlobalAtomicOr64(EmitContext& ctx);
 Id EmitGlobalAtomicXor64(EmitContext& ctx);
 Id EmitGlobalAtomicExchange64(EmitContext& ctx);
+Id EmitGlobalAtomicCompareExchange64(EmitContext& ctx);
 Id EmitGlobalAtomicIAdd32x2(EmitContext& ctx);
 Id EmitGlobalAtomicSMin32x2(EmitContext& ctx);
 Id EmitGlobalAtomicUMin32x2(EmitContext& ctx);

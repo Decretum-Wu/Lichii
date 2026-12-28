@@ -153,6 +153,8 @@ inline LoweredProgram LowerToMaxwellWith(std::span<const Instruction> code, u32 
             return instruction.Bits(75, 2) == 3 ? 2U : 1U;
         case 0x305:
             return instruction.Bits(75, 2) == 3 ? 2U : 1U;
+        case 0x3a9:
+            return instruction.Bits(73, 3) == 2 ? 2U : 1U;
         case 0x83b:
             return instruction.Bits(72, 2) == 3 ? std::nullopt : std::optional<u32>{1U << instruction.Bits(72, 2)};
         case 0x381: case 0x980: case 0x981: case 0x984: case 0xb82: {
@@ -1755,6 +1757,26 @@ inline LoweredProgram LowerToMaxwellWith(std::span<const Instruction> code, u32 
             }
             break;
         }
+        case 0x3a9: {
+            const u32 address = insn.Bits(24, 8), compare = insn.Bits(32, 8), value = insn.Bits(64, 8);
+            const s32 offset = static_cast<s32>(insn.Bits(40, 24) << 8) >> 8;
+            const bool wide = insn.Bits(73, 3) == 2;
+            const auto pair = [](u32 reg) { return reg == 255 || (!(reg & 1) && reg < 246); };
+            if ((insn.words[2] & ~0x4ffU) != 0x001ee100 || (address & 1) || address >= 246 ||
+                offset < -0x80000 || offset > 0x7ffff ||
+                (wide && (!pair(dest) || !pair(compare) || !pair(value))))
+                return fail(index, "native global compare-and-swap mode");
+            const u32 count = wide ? 2 : 1;
+            for (u32 i = 0; i < count * 2; ++i) {
+                const u32 source = i < count ? compare : value;
+                const u32 reg = source == 255 ? 255 : source + i % count;
+                emit(0x5c98000000000000ULL | predicate | (248 + i) | (u64{reg} << 20) | (u64{15} << 39));
+            }
+            emit(0xeef0000000000000ULL | predicate | dest | (u64{address} << 8) |
+                 (u64{248} << 20) | (u64{static_cast<u32>(offset) & 0xfffff} << 28) |
+                 (u64{1} << 48) | (u64{wide} << 49));
+            break;
+        }
         case 0x3a8: { // ATOMG.E.STRONG.GPU U32 at a 64-bit register address plus an offset.
             const u32 address = insn.Bits(24, 8), operation = insn.Bits(87, 4);
             const s32 offset = static_cast<s32>(insn.Bits(40, 24) << 8) >> 8;
@@ -2490,12 +2512,14 @@ inline LoweredProgram LowerToMaxwellWith(std::span<const Instruction> code, u32 
             }
             u32 address = insn.Bits(24, 8);
             bool extended = insn.Bits(72, 1) != 0;
+            const bool strong_gpu = opcode == 0x986 && insn.Bits(77, 4) == 7;
             if (opcode == 0x986) {
                 const u32 uniform_address = uniform_register(insn.Bits(64, 6));
                 // desc[URn][Ra.64]: the uniform pair is a memory (cache policy) descriptor and
                 // Ra the whole address.
                 const bool descriptor_address = (insn.words[2] & ~(0x3fU | 0xe00U)) == 0x0c101100;
-                if ((!descriptor_address && (insn.words[2] & ~(0x04000000U | 0x3fU | 0xe00U)) != 0x0810a100) ||
+                const u32 mode = insn.words[2] & ~(0x04000000U | 0x3fU | 0xe00U);
+                if ((!descriptor_address && mode != 0x0810a100 && mode != 0x0810e100) ||
                     uniform_address == ~0U || (uniform_address & 1) || !extended)
                     return fail(index, "native global store uniform addressing mode");
                 if (descriptor_address) {
@@ -2517,7 +2541,7 @@ inline LoweredProgram LowerToMaxwellWith(std::span<const Instruction> code, u32 
             }
             emit(0xeed8000000000000ULL | predicate | data |
                 (u64{address} << 8) | (u64{insn.Bits(40, 24)} << 20) |
-                (u64{extended} << 45) | (u64{size} << 48));
+                (u64{extended} << 45) | (u64{strong_gpu} << 46) | (u64{size} << 48));
             break;
         }
         case 0x95b: // Fragment discard; execution predicate is preserved.
