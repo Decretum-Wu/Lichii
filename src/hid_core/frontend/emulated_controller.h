@@ -526,6 +526,10 @@ private:
     /// creates input devices from params
     void LoadDevices();
 
+    /// Releases buttons, sticks and triggers still owned by bindings that the new params replace.
+    /// Must be called with load_mutex held before the param arrays are changed.
+    void NeutralizeReplacedInput(const ButtonParams& buttons, const StickParams& sticks);
+
     /// The motion device at `index` and the output devices, for a call from any thread. The call
     /// is made outside device_mutex: the callbacks it can reach take other locks.
     std::shared_ptr<Common::Input::InputDevice> LoadMotionDevice(std::size_t index) const;

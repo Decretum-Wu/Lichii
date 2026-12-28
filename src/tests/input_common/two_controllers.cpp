@@ -75,6 +75,12 @@ public:
         input.PumpEvents();
     }
 
+    void HoldLeftStick(bool right) {
+        REQUIRE(SDL_SetJoystickVirtualAxis(SDL_GetJoystickFromID(id), SDL_GAMEPAD_AXIS_LEFTX,
+                                           right ? 32767 : 0));
+        input.PumpEvents();
+    }
+
 private:
     InputCommon::InputSubsystem& input;
     SDL_JoystickID id{};
@@ -351,7 +357,7 @@ TEST_CASE("Opening controls during a temporary replacement keeps the saved mappi
           "[input_common]") {
     Setup setup;
     auto first = std::make_unique<VirtualPad>(setup.input, 1);
-    VirtualPad second{setup.input, 2};
+    VirtualPad second{setup.input, 2, XboxOneSNewFirmware};
     setup.Give(NpadIdType::Player1, *first);
     setup.players[1].connected = false;
     const auto saved_p1 = setup.Saved(NpadIdType::Player1);
@@ -361,8 +367,9 @@ TEST_CASE("Opening controls during a temporary replacement keeps the saved mappi
     first.reset();
     setup.AutoAssign();
     second.HoldA(true);
+    second.HoldLeftStick(true);
     CHECK(setup.HoldsA(NpadIdType::Player1));
-    second.HoldA(false);
+    CHECK(controller->GetSticks().left.x > 0);
     CHECK(setup.LiveUsesPad(NpadIdType::Player1, second));
 
     // What the controls page does before it shows the saved bindings.
@@ -370,9 +377,13 @@ TEST_CASE("Opening controls during a temporary replacement keeps the saved mappi
     setup.CheckSavedUnchanged(NpadIdType::Player1, saved_p1);
     controller->EnableConfiguration();
     controller->ReloadFromSettings();
+    CHECK_FALSE(setup.HoldsA(NpadIdType::Player1));
+    CHECK(controller->GetSticks().left.x == 0);
     controller->DisableConfiguration();
     controller->RestoreConfig();
     setup.CheckSavedUnchanged(NpadIdType::Player1, saved_p1);
+    second.HoldA(false);
+    second.HoldLeftStick(false);
 
     setup.AutoAssign();
     second.HoldA(true);
@@ -444,6 +455,35 @@ TEST_CASE("A temporary replacement keeps a keyboard stick", "[input_common]") {
             ->GetStickParam(0);
     CHECK(live_stick.Get("engine", "") == "analog_from_button");
     CHECK(live_stick.Get("up", "") == keyboard_stick.Get("up", ""));
+    setup.CheckSavedUnchanged(NpadIdType::Player1, saved_p1);
+}
+
+TEST_CASE("Restoring a different controller releases held inputs", "[input_common]") {
+    Setup setup;
+    auto first = std::make_unique<VirtualPad>(setup.input, 1);
+    VirtualPad second{setup.input, 2, XboxOneSNewFirmware};
+    REQUIRE(first->Device().Get("guid", "") != second.Device().Get("guid", ""));
+    setup.Give(NpadIdType::Player1, *first);
+    setup.players[1].connected = false;
+    const auto saved_p1 = setup.Saved(NpadIdType::Player1);
+
+    first.reset();
+    setup.AutoAssign();
+    second.HoldA(true);
+    second.HoldLeftStick(true);
+    auto* const controller =
+        setup.system.HIDCore().GetEmulatedController(NpadIdType::Player1);
+    CHECK(setup.HoldsA(NpadIdType::Player1));
+    CHECK(controller->GetSticks().left.x > 0);
+
+    first = std::make_unique<VirtualPad>(setup.input, 1);
+    setup.AutoAssign();
+    CHECK_FALSE(setup.HoldsA(NpadIdType::Player1));
+    CHECK(controller->GetSticks().left.x == 0);
+    second.HoldA(false);
+    second.HoldLeftStick(false);
+    CHECK_FALSE(setup.HoldsA(NpadIdType::Player1));
+    CHECK(controller->GetSticks().left.x == 0);
     setup.CheckSavedUnchanged(NpadIdType::Player1, saved_p1);
 }
 
