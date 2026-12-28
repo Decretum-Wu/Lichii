@@ -28,6 +28,7 @@
 #include "core/hle/kernel/kernel.h"
 #include "core/loader/loader.h"
 #include "core/loader/nca.h"
+#include "core/loader/nsp.h"
 #include "core/loader/nx.h"
 #include "tests/core/system_test_context.h"
 
@@ -417,6 +418,48 @@ TEST_CASE("NX: a native base supports external updates and version disabling",
                   base->GetRomFS());
         }
     }
+}
+
+TEST_CASE("Packed update follows its version when disabled in Add-Ons",
+          "[core][nx][external]") {
+    ScopedSystemTestContext environment;
+    Core::System system;
+    system.SetContentProvider(std::make_unique<FileSys::ContentProviderUnion>());
+    FileSys::ManualContentProvider provider;
+    system.RegisterContentProvider(FileSys::ContentProviderUnionSlot::FrontendManual, &provider);
+    const auto file = OpenFixture("packed_update.nsp");
+    REQUIRE(provider.AddEntriesFromContainer(file));
+    Loader::AppLoader_NSP loader{file, system.GetFileSystemController(),
+                                 system.GetContentProvider(), ApplicationId, 0};
+    const auto update_raw = provider.GetEntryForVersion(
+        FileSys::GetUpdateTitleID(ApplicationId), FileSys::ContentRecordType::Program, 2);
+    REQUIRE(update_raw != nullptr);
+    FileSys::RomFSFactory factory{loader, system.GetContentProvider(),
+                                  system.GetFileSystemController()};
+    factory.SetPackedUpdate(update_raw);
+    const auto data_byte = [&] {
+        const auto romfs = factory.OpenCurrentProcess(ApplicationId);
+        REQUIRE(romfs != nullptr);
+        const auto tree = FileSys::ExtractRomFS(romfs);
+        REQUIRE(tree != nullptr);
+        const auto data = tree->GetFile("data.bin");
+        REQUIRE(data != nullptr);
+        const auto bytes = data->ReadAllBytes();
+        REQUIRE(bytes.size() == 4096);
+        return bytes.front();
+    };
+    const auto previous = Settings::values.disabled_addons[ApplicationId];
+    SCOPE_EXIT {
+        Settings::values.disabled_addons[ApplicationId] = previous;
+    };
+    Settings::values.disabled_addons[ApplicationId].clear();
+    CHECK(data_byte() == 0x33);
+    Settings::values.disabled_addons[ApplicationId] = {"Update@2"};
+    CHECK(data_byte() == 0x11);
+    Settings::values.disabled_addons[ApplicationId] = {"Update@131072"};
+    CHECK(data_byte() == 0x33);
+    Settings::values.disabled_addons[ApplicationId] = {"Update"};
+    CHECK(data_byte() == 0x11);
 }
 
 TEST_CASE("Boot version follows the enabled update source and version", "[boot-version]") {

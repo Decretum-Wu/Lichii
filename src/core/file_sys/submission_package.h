@@ -6,6 +6,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <set>
 #include <vector>
 #include "common/common_types.h"
@@ -57,6 +58,7 @@ public:
     VirtualFile GetNCAFile(u64 title_id, ContentRecordType type,
                            TitleType title_type = TitleType::Application) const;
     VirtualFile GetPackedUpdateFile(u64 program_id) const;
+    std::optional<u32> GetPackedUpdateVersion(u64 program_id) const;
     VirtualFile GetNCAFileById(const std::array<u8, 16>& id) const;
 
     std::vector<VirtualFile> GetFiles() const override;

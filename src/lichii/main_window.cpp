@@ -4825,16 +4825,20 @@ void MainWindow::OnGameListDumpRomFS(u64 program_id, const std::string& game_pat
             return;
         }
 
+        std::optional<u32> packed_update_version;
         const FileSys::NCA update_nca{packed_update_raw, nullptr};
         if (type != FileSys::ContentRecordType::Program ||
             update_nca.GetStatus() != Loader::ResultStatus::ErrorMissingBKTRBaseRomFS ||
             update_nca.GetTitleId() != FileSys::GetUpdateTitleID(title_id)) {
             packed_update_raw = {};
+        } else {
+            packed_update_version = loader->ReadPackedUpdateVersion();
         }
 
         const FileSys::PatchManager pm{title_id, QtCommon::system->GetFileSystemController(),
                                        installed};
-        romfs = pm.PatchRomFS(base_nca.get(), base_nca->GetRomFS(), type, packed_update_raw, false);
+        romfs = pm.PatchRomFS(base_nca.get(), base_nca->GetRomFS(), type, packed_update_raw, false,
+                              packed_update_version);
     }
     if (romfs == nullptr) {
         failed();

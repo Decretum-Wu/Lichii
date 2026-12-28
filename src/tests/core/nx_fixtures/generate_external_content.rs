@@ -18,6 +18,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     for (path, spec) in [(&base_path, &base), (&internal_path, &internal), (&out.join("external_update.nsp"), &external), (&out.join("external_dlc.nsp"), &dlc)] {
         fs::write(path, dnsp(&title_entries(spec)))?;
     }
+    let mut packed_entries = title_entries(&base);
+    packed_entries.extend(title_entries(&external));
+    fs::write(out.join("packed_update.nsp"), dnsp(&packed_entries))?;
     let opts = InventoryOptions::default();
     let inv = inventory(&[base_path.clone()], &opts)?;
     convert_inventory(&inv, &out.join("native_external_base.nx"), &opts, IntegrityPolicy::Strict, &WriterOptions::default())?;

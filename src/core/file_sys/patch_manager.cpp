@@ -1963,7 +1963,8 @@ void PatchManager::ApplyLayeredFS(VirtualFile& romfs, ContentRecordType type) co
 
 VirtualFile PatchManager::PatchRomFS(const NCA* base_nca, VirtualFile base_romfs,
                                      ContentRecordType type, VirtualFile packed_update_raw,
-                                     bool apply_layeredfs) const {
+                                     bool apply_layeredfs,
+                                     std::optional<u32> packed_update_version) const {
     const auto log_string = fmt::format("Patching RomFS for title_id={:016X}, type={:02X}",
                                         title_id, static_cast<u8>(type));
     if (type == ContentRecordType::Program || type == ContentRecordType::Data) {
@@ -1984,7 +1985,7 @@ VirtualFile PatchManager::PatchRomFS(const NCA* base_nca, VirtualFile base_romfs
             romfs = patched.GetRomFS();
         }
     } else if (!update && packed_update_raw && base_nca &&
-               std::ranges::find(disabled, "Update") == disabled.end()) {
+               !IsUpdateDisabled(disabled, packed_update_version.value_or(0))) {
         const NCA packed{packed_update_raw, base_nca};
         if (packed.GetStatus() == Loader::ResultStatus::Success && packed.GetRomFS()) {
             LOG_INFO(Loader, "    RomFS: Update (PACKED) applied successfully");

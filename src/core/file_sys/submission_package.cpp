@@ -231,6 +231,36 @@ VirtualFile NSP::GetPackedUpdateFile(u64 program_id) const {
     return GetNCAFile(update_id, ContentRecordType::Program, TitleType::Application);
 }
 
+std::optional<u32> NSP::GetPackedUpdateVersion(u64 program_id) const {
+    if (extracted) {
+        return std::nullopt;
+    }
+    const auto update_id = GetUpdateTitleID(program_id);
+    const auto it = ncas.find(update_id);
+    if (it == ncas.end()) {
+        return std::nullopt;
+    }
+    for (const auto& [type_pair, nca] : it->second) {
+        if (type_pair.second != ContentRecordType::Meta || !nca) {
+            continue;
+        }
+        const auto subdirs = nca->GetSubdirectories();
+        if (subdirs.empty()) {
+            continue;
+        }
+        for (const auto& inner_file : subdirs[0]->GetFiles()) {
+            if (inner_file->GetExtension() != "cnmt") {
+                continue;
+            }
+            const CNMT cnmt(inner_file);
+            if (cnmt.GetTitleID() == update_id && cnmt.GetTitleVersion() != 0) {
+                return cnmt.GetTitleVersion();
+            }
+        }
+    }
+    return std::nullopt;
+}
+
 std::vector<VirtualFile> NSP::GetFiles() const {
     return pfs->GetFiles();
 }
