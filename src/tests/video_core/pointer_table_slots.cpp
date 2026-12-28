@@ -14,6 +14,7 @@
 #include "core/hle/kernel/kernel.h"
 #include "core/memory.h"
 #include "shader_recompiler/shader_info.h"
+#include "tests/common/committed_guest_memory.h"
 #include "tests/core/system_test_context.h"
 #include "video_core/gpu.h"
 #include "video_core/memory_manager.h"
@@ -98,6 +99,7 @@ TEST_CASE("A pointer-table entry that held no buffer at translation is watched u
     table.Resize(20, 12);
     constexpr u64 Size = MappedEnd - Table;
     f.backing = f.physical.GetPointerFromRaw<u8>(0x10000);
+    Tests::CommitFixtureMemory(f.physical);
     std::memset(f.backing, 0, Size);
     for (u64 page = 0; page < Size / 0x1000; ++page) {
         table.entries.GetAndFault(4 + page)

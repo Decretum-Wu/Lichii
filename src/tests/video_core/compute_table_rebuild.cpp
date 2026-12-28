@@ -24,6 +24,7 @@
 #include "core/hle/kernel/kernel.h"
 #include "core/memory.h"
 #include "shader_recompiler/frontend/ampere/instruction.h"
+#include "tests/common/committed_guest_memory.h"
 #include "tests/common/restore_eden_path.h"
 #include "tests/core/system_test_context.h"
 #include "tests/video_core/rejected_program.h"
@@ -108,6 +109,7 @@ struct Guest {
         auto& table = process->GetPageTable().GetImpl();
         table.Resize(20, 12);
         backing = physical.GetPointerFromRaw<u8>(0x10000);
+        Tests::CommitFixtureMemory(physical);
         std::memset(backing, 0, Pages * 0x1000);
         for (u64 page = 0; page < Pages; ++page) {
             table.entries.GetAndFault(4 + page)
