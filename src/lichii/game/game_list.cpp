@@ -481,7 +481,6 @@ void GameList::ShowSelectedGameMenu(const QPoint& position) {
         if (!pending_context_menu_connection) {
             pending_context_menu_connection =
                 connect(this, &GameList::PopulatingCompleted, this, [this] {
-                    pending_context_menu_connection = {};
                     if (!pending_context_menu) {
                         return;
                     }
