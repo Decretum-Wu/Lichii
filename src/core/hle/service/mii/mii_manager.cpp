@@ -72,43 +72,34 @@ u32 MiiManager::GetCount(const DatabaseSessionMetadata& metadata, SourceFlag sou
     return mii_count;
 }
 
-Result MiiManager::Move(DatabaseSessionMetadata& metadata, u32 index,
-                        const Common::UUID& create_id) {
-    const auto result = database_manager.Move(metadata, index, create_id);
-
-    if (result.IsFailure()) {
-        return result;
-    }
-
-    if (!database_manager.IsModified()) {
-        return ResultNotUpdated;
-    }
-
-    return database_manager.SaveDatabase();
-}
-
-Result MiiManager::AddOrReplace(DatabaseSessionMetadata& metadata, const StoreData& store_data) {
+Result MiiManager::SaveChanges(DatabaseSessionMetadata& metadata, auto change) {
     auto pending = database_manager;
     auto session = metadata;
-    R_TRY(pending.AddOrReplace(session, store_data));
+    R_TRY(change(pending, session));
+    R_UNLESS(pending.IsModified(), ResultNotUpdated);
     R_TRY(pending.SaveDatabase());
     database_manager = std::move(pending);
     metadata = session;
     return ResultSuccess;
 }
 
+Result MiiManager::Move(DatabaseSessionMetadata& metadata, u32 index,
+                        const Common::UUID& create_id) {
+    return SaveChanges(metadata, [&](auto& pending, auto& session) {
+        return pending.Move(session, index, create_id);
+    });
+}
+
+Result MiiManager::AddOrReplace(DatabaseSessionMetadata& metadata, const StoreData& store_data) {
+    return SaveChanges(metadata, [&](auto& pending, auto& session) {
+        return pending.AddOrReplace(session, store_data);
+    });
+}
+
 Result MiiManager::Delete(DatabaseSessionMetadata& metadata, const Common::UUID& create_id) {
-    const auto result = database_manager.Delete(metadata, create_id);
-
-    if (result.IsFailure()) {
-        return result;
-    }
-
-    if (!database_manager.IsModified()) {
-        return ResultNotUpdated;
-    }
-
-    return database_manager.SaveDatabase();
+    return SaveChanges(metadata, [&](auto& pending, auto& session) {
+        return pending.Delete(session, create_id);
+    });
 }
 
 s32 MiiManager::FindIndex(const Common::UUID& create_id, bool is_special) const {
@@ -143,17 +134,9 @@ Result MiiManager::GetIndex(const DatabaseSessionMetadata& metadata, const CharI
 }
 
 Result MiiManager::Append(DatabaseSessionMetadata& metadata, const CharInfo& char_info) {
-    const auto result = database_manager.Append(metadata, char_info);
-
-    if (result.IsError()) {
-        return ResultNotFound;
-    }
-
-    if (!database_manager.IsModified()) {
-        return ResultNotUpdated;
-    }
-
-    return database_manager.SaveDatabase();
+    return SaveChanges(metadata, [&](auto& pending, auto& session) {
+        return pending.Append(session, char_info).IsError() ? ResultNotFound : ResultSuccess;
+    });
 }
 
 bool MiiManager::IsBrokenWithClearFlag(DatabaseSessionMetadata& metadata) {

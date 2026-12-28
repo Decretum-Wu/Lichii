@@ -71,6 +71,7 @@ public:
                u32& out_count, SourceFlag source_flag) const;
 
 private:
+    Result SaveChanges(DatabaseSessionMetadata& metadata, auto change);
     Result BuildDefault(std::span<CharInfoElement> out_elements, u32& out_count,
                         SourceFlag source_flag) const;
     Result BuildDefault(std::span<CharInfo> out_char_info, u32& out_count,

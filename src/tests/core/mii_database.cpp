@@ -14,6 +14,7 @@
 #include "core/hle/service/mii/mii_manager.h"
 #include "core/hle/service/mii/mii_result.h"
 #include "core/hle/service/mii/mii_util.h"
+#include "core/hle/service/mii/types/char_info.h"
 #include "tests/core/system_test_context.h"
 
 namespace {
@@ -177,4 +178,45 @@ TEST_CASE("A full Mii database reopens without losing the last record", "[core][
     CHECK(reopened.FindIndex(mii.GetCreateId(), false) == MaxDatabaseLength - 1);
     mii.BuildDefault(0);
     CHECK(reopened.AddOrReplace(session, mii) == ResultDatabaseFull);
+}
+
+TEST_CASE("A later save cannot publish a rejected Mii edit", "[core][mii]") {
+    ScopedSystemTestContext environment;
+    MiiManager manager;
+    DatabaseSessionMetadata session{};
+    REQUIRE(manager.Initialize(session).IsSuccess());
+    StoreData first{};
+    first.BuildDefault(0);
+    StoreData second{};
+    second.BuildDefault(1);
+    REQUIRE(manager.AddOrReplace(session, first).IsSuccess());
+    REQUIRE(manager.AddOrReplace(session, second).IsSuccess());
+    const auto before = session.update_counter;
+
+    const auto dir = environment.Directory() / "system/save/8000000000000030";
+    const auto moved = environment.Directory() / "moved";
+    std::filesystem::rename(dir, moved);
+    SECTION("delete") {
+        CHECK(manager.Delete(session, first.GetCreateId()) == ResultUnknown);
+    }
+    SECTION("move") {
+        CHECK(manager.Move(session, 1, first.GetCreateId()) == ResultUnknown);
+    }
+    SECTION("append") {
+        CharInfo info{};
+        manager.BuildDefault(info, 2);
+        CHECK(manager.Append(session, info) == ResultUnknown);
+    }
+    CHECK(session.update_counter == before);
+    CHECK_FALSE(manager.IsUpdated(session, SourceFlag::Database));
+    CHECK(manager.GetCount(session, SourceFlag::Database) == 2);
+    CHECK(manager.FindIndex(first.GetCreateId(), false) == 0);
+
+    std::filesystem::rename(moved, dir);
+    REQUIRE(manager.AddOrReplace(session, second).IsSuccess());
+    MiiManager reopened;
+    REQUIRE(reopened.Initialize(session).IsSuccess());
+    CHECK(reopened.GetCount(session, SourceFlag::Database) == 2);
+    CHECK(reopened.FindIndex(first.GetCreateId(), false) == 0);
+    CHECK(reopened.FindIndex(second.GetCreateId(), false) == 1);
 }
