@@ -17,6 +17,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <span>
 #include <string>
 #include <tuple>
 #include <type_traits>
@@ -50,6 +51,10 @@
 
 namespace Core {
 class System;
+}
+
+namespace Shader {
+struct RuntimeInfo;
 }
 
 namespace Shader::IR {
@@ -196,6 +201,14 @@ class Device;
 class PipelineStatistics;
 class RenderPassCache;
 class Scheduler;
+
+/// The state a stage of a graphics pipeline is emitted with. previous_program is the stage before
+/// it, or null.
+[[nodiscard]] Shader::RuntimeInfo MakeRuntimeInfo(std::span<const Shader::IR::Program> programs,
+                                                  const GraphicsPipelineCacheKey& key,
+                                                  const Shader::IR::Program& program,
+                                                  const Shader::IR::Program* previous_program,
+                                                  const Device& device);
 
 using VideoCommon::ShaderInfo;
 

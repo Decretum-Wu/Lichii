@@ -244,6 +244,8 @@ void PruneUnreadGeometryOutputs(Shader::IR::Program& geometry, const Shader::IR:
     }
 }
 
+} // Anonymous namespace
+
 Shader::RuntimeInfo MakeRuntimeInfo(std::span<const Shader::IR::Program> programs,
                                     const GraphicsPipelineCacheKey& key,
                                     const Shader::IR::Program& program,
@@ -269,6 +271,11 @@ Shader::RuntimeInfo MakeRuntimeInfo(std::span<const Shader::IR::Program> program
     }
     const Shader::Stage stage{program.stage};
     const bool has_geometry{key.unique_hashes[4] != 0 && !programs[4].is_geometry_passthrough};
+    // The geometry stage GenerateGeometryPassthrough adds: it converts depth and captures
+    const bool generates_geometry{
+        key.unique_hashes[4] == 0 &&
+        std::ranges::any_of(programs.first((std::min)(programs.size(), size_t{4})),
+                            [](const auto& p) { return p.info.requires_layer_emulation; })};
     const bool gl_ndc{key.state.ndc_minus_one_to_one != 0};
     const float point_size{std::bit_cast<float>(key.state.point_size)};
     if (stage != Shader::Stage::Fragment && key.state.viewport_relative_layer != 0) {
@@ -282,7 +289,7 @@ Shader::RuntimeInfo MakeRuntimeInfo(std::span<const Shader::IR::Program> program
             if (key.state.topology == Maxwell::PrimitiveTopology::Points) {
                 info.fixed_state_point_size = point_size;
             }
-            if (key.state.xfb_enabled) {
+            if (key.state.xfb_enabled && !generates_geometry) {
                 if (device.IsExtTransformFeedbackSupported()) {
                     auto [varyings, count] =
                         VideoCommon::MakeTransformFeedbackVaryings(key.state.xfb_state);
@@ -292,7 +299,7 @@ Shader::RuntimeInfo MakeRuntimeInfo(std::span<const Shader::IR::Program> program
                     LOG_WARNING(Render_Vulkan, "XFB requested in pipeline key but device lacks VK_EXT_transform_feedback; ignoring XFB decorations");
                 }
             }
-            info.convert_depth_mode = gl_ndc;
+            info.convert_depth_mode = gl_ndc && !generates_geometry;
         }
         if (key.state.dynamic_vertex_input) {
             for (size_t index = 0; index < Maxwell::NumVertexAttributes; ++index) {
@@ -466,6 +473,7 @@ Shader::RuntimeInfo MakeRuntimeInfo(std::span<const Shader::IR::Program> program
     return info;
 }
 
+namespace {
 /// SPIR-V emission of run-time pipelines: graphics on the GPU thread, graphics on workers and
 /// compute on workers (shader cache v2)
 std::array<std::atomic<std::chrono::nanoseconds::rep>, 3> runtime_spirv_ns{};

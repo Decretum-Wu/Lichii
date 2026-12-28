@@ -452,6 +452,64 @@ TEST_CASE("Transform feedback captures Position before the host converts depth",
         const auto code = EmitSpirv(gs, "xfb_geometry_limit", runtime);
         CHECK(Decorated(code, DecorationXfbBuffer, 1).empty());
     }
+    /// Emitted vertices whose raw position is put back before the shader goes on
+    const auto restored = [](const std::vector<u32>& code) {
+        constexpr u32 OpEmitVertex = 218;
+        const auto copies = Decorated(code, DecorationXfbBuffer, 1);
+        REQUIRE(copies.size() == 1);
+        const auto positions = Decorated(code, DecorationBuiltIn, BuiltInPosition);
+        std::vector<u32> outputs;
+        u32 raw{};
+        bool emitted = false;
+        std::pair<size_t, size_t> vertices{};
+        for (size_t i = 5; i < code.size(); i += code[i] >> 16) {
+            const u32 op = code[i] & 0xffff;
+            if (op == OpVariable && code[i + 3] == StorageClassOutput) {
+                outputs.push_back(code[i + 2]);
+            } else if (op == OpEmitVertex) {
+                ++vertices.first;
+                emitted = true;
+            } else if (op == OpStore && code[i + 1] == copies[0]) {
+                raw = code[i + 2];
+            } else if (op == OpStore && emitted && Contains(positions, code[i + 1]) &&
+                       Contains(outputs, code[i + 1])) {
+                vertices.second += code[i + 2] == raw;
+                emitted = false;
+            }
+        }
+        return vertices;
+    };
+    SECTION("A geometry shader keeps the raw depth it does not write again") {
+        constexpr u64 EmitVertex = 0xfbe000800ff70002ULL;
+        HandWrittenEnvironment geometry{
+            Stage::Geometry, false,
+            {StoreAttribute(PositionXAddress), StoreAttribute(PositionXAddress + 4),
+             StoreAttribute(PositionXAddress + 8), StoreAttribute(PositionXAddress + 12),
+             EmitVertex, StoreAttribute(PositionXAddress), EmitVertex, Exit}};
+        auto gs = translation.Translate(geometry);
+        runtime.convert_depth_mode = true;
+        const auto code = EmitSpirv(gs, "xfb_geometry_emit_twice", runtime);
+        CHECK(restored(code) == std::pair<size_t, size_t>{2, 2});
+    }
+    SECTION("A generated layer stage captures the vertex shader's own position") {
+        HandWrittenEnvironment layered{
+            Stage::VertexB, false,
+            {StoreAttribute(LayerAddress), StoreAttribute(PositionXAddress),
+             StoreAttribute(PositionXAddress + 4), StoreAttribute(PositionXAddress + 8),
+             StoreAttribute(PositionXAddress + 12), Exit}};
+        layered.viewport_transform = 1;
+        auto vs = translation.Translate(layered);
+        REQUIRE(vs.info.requires_layer_emulation);
+        auto gs = Shader::Maxwell::GenerateGeometryPassthrough(
+            translation.inst_pool, translation.block_pool, {}, vs,
+            Shader::OutputTopology::TriangleStrip);
+        runtime.convert_depth_mode = true;
+        const auto code = EmitSpirv(gs, "xfb_generated_layer", runtime);
+        CHECK(restored(code) == std::pair<size_t, size_t>{3, 3});
+        const Shader::RuntimeInfo unconverted{};
+        const auto vertex = EmitSpirv(vs, "xfb_layer_source", unconverted);
+        CHECK(Decorated(vertex, DecorationXfbBuffer, 1).empty());
+    }
     SECTION("A stride too short for XYZW leaves the capture untouched") {
         runtime.xfb_varyings[position].stride = 28;
         const auto code = EmitSpirv(program, "xfb_short_stride", runtime);
