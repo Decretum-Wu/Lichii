@@ -589,6 +589,12 @@ void SwizzleBlockLinearImage(Tegra::MemoryManager& gpu_memory, GPUVAddr gpu_addr
     ASSERT(host_offset - copy.buffer_offset == copy.buffer_size);
 }
 
+/// Bytes from one layer to the next. One level of a mipmapped array keeps the array's stride, which
+/// its own size doesn't tell.
+[[nodiscard]] u32 GuestLayerStride(const ImageInfo& info) {
+    return info.layer_stride != 0 ? info.layer_stride : CalculateLayerStride(info);
+}
+
 } // Anonymous namespace
 
 bool GuestBytesArePixels(const ImageInfo& info) noexcept {
@@ -609,8 +615,10 @@ u64 CalculateGuestSizeInBytes(const ImageInfo& info) noexcept {
         return info.pitch * Common::DivCeil(info.size.height, DefaultBlockHeight(info.format));
     }
     if (info.resources.layers > 1) {
-        ASSERT(info.layer_stride != 0);
-        return u64{info.layer_stride} * static_cast<u64>(info.resources.layers);
+        // The game sets the stride, and one smaller than a layer leaves the last layer past it.
+        const u64 stride = GuestLayerStride(info);
+        const u64 layers = static_cast<u64>(info.resources.layers);
+        return (std::max)(stride * layers, stride * (layers - 1) + CalculateLayerSize(info));
     } else {
         return CalculateLayerSize(info);
     }
@@ -1424,9 +1432,7 @@ boost::container::small_vector<BufferImageCopy, 16> UnswizzleImage(
     const s32 num_levels = info.resources.levels;
     const std::array level_sizes = CalculateLevelSizes(level_info, num_levels);
     const Extent2D gob = GobSize(bpp_log2, info.block.height, info.tile_width_spacing);
-    const u32 layer_size = CalculateLevelBytes(level_sizes, num_levels);
-    const u32 layer_stride = AlignLayerSize(layer_size, size, level_info.block, tile_size.height,
-                                            info.tile_width_spacing);
+    const u32 layer_stride = GuestLayerStride(info);
     size_t guest_offset = 0;
     u32 host_offset = 0;
     boost::container::small_vector<BufferImageCopy, 16> copies(num_levels - first_level);
@@ -1748,9 +1754,7 @@ UnswizzlePlan PlanUnswizzleImageRows(
     const s32 num_levels = info.resources.levels;
     const std::array level_sizes = CalculateLevelSizes(level_info, num_levels);
     [[maybe_unused]] const Extent2D gob = GobSize(bpp_log2, info.block.height, info.tile_width_spacing);
-    const u32 layer_size = CalculateLevelBytes(level_sizes, num_levels);
-    const u32 layer_stride = AlignLayerSize(layer_size, info.size, level_info.block, tile_size.height,
-                                            info.tile_width_spacing);
+    const u32 layer_stride = GuestLayerStride(info);
     // Tiles across one GOB (64 bytes). Runs of blocks are unswizzled one GOB aligned: tile width
     // spacing only pads the end of each block row.
     const u32 gob_tiles = 1U << (GOB_SIZE_X_SHIFT - bpp_log2);
@@ -2245,8 +2249,7 @@ void SwizzleImage(Tegra::MemoryManager& gpu_memory, GPUVAddr gpu_addr, const Ima
     const LevelInfo level_info = MakeLevelInfo(info);
     const LevelArray sizes = CalculateLevelSizes(level_info, info.resources.levels);
     const size_t layer_size = CalculateLevelBytes(sizes, info.resources.levels);
-    const size_t layer_stride = AlignLayerSize(layer_size, info.size, level_info.block,
-                                               level_info.tile_size.height, info.tile_width_spacing);
+    const size_t layer_stride = GuestLayerStride(info);
     const size_t mapped_size = static_cast<size_t>(info.resources.layers - 1) * layer_stride +
                                layer_size;
     u8* const direct = gpu_memory.GetSpan(gpu_addr, mapped_size);
