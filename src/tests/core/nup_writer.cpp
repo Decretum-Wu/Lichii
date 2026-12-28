@@ -1471,6 +1471,111 @@ TEST_CASE("NUP edit propagates display version to the newest update", "[nup]") {
             FileSys::Nup::EditResult::NoChange);
 }
 
+TEST_CASE("NUP metadata edit follows the update Add-Ons leave on", "[nup][metadata]") {
+    TempDir t;
+    const auto root = t.path / "Game";
+    MakeDump(root);
+    const auto archive = t.path / "Game.nup";
+    REQUIRE(FileSys::Nup::PackDump(root, archive) == FileSys::Nup::PackResult::Success);
+
+    const auto previous_disabled = Settings::values.disabled_addons;
+    SCOPE_EXIT { Settings::values.disabled_addons = previous_disabled; };
+    Settings::values.disabled_addons.erase(TitleId);
+
+    const auto loader_version = [](const fs::path& path) {
+        FileSys::RealVfsFilesystem real;
+        Loader::AppLoader_NUP loader{real.OpenFile(path.string(), FileSys::OpenMode::Read)};
+        std::string version;
+        REQUIRE(loader.ReadDisplayVersion(version) == Loader::ResultStatus::Success);
+        return version;
+    };
+    const auto package_version = [](const fs::path& path, std::size_t index) {
+        FileSys::RealVfsFilesystem real;
+        FileSys::NupContainer nup{real.OpenFile(path.string(), FileSys::OpenMode::Read)};
+        REQUIRE(nup.GetStatus() == Loader::ResultStatus::Success);
+        return nup.GetPackages()[index].DisplayVersion();
+    };
+
+    SECTION("newest update switched off") {
+        Settings::values.disabled_addons[TitleId] = {"Update@131072"};
+        REQUIRE(loader_version(archive) == "1.1.0");
+        REQUIRE(FileSys::Nup::ProbeNupMetadata(archive).display_version == "1.1.0");
+
+        FileSys::Nup::MetadataEdit edit;
+        edit.display_version = "7.7.7";
+        std::string error;
+        REQUIRE(FileSys::Nup::EditNupMetadata(archive, edit, &error) ==
+                FileSys::Nup::EditResult::Success);
+        INFO(error);
+        REQUIRE(FileSys::Nup::ProbeNupMetadata(archive).display_version == "7.7.7");
+        REQUIRE(loader_version(archive) == "7.7.7");
+        CHECK(package_version(archive, 0) == "7.7.7");
+        CHECK(package_version(archive, 1) == "7.7.7");
+        CHECK(package_version(archive, 2) == "2.0.0");
+    }
+
+    SECTION("all updates switched off") {
+        Settings::values.disabled_addons[TitleId] = {"Update"};
+        REQUIRE(loader_version(archive) == "1.0.0");
+        REQUIRE(FileSys::Nup::ProbeNupMetadata(archive).display_version == "1.0.0");
+
+        FileSys::Nup::MetadataEdit same;
+        same.display_version = "1.0.0";
+        std::string error;
+        REQUIRE(FileSys::Nup::EditNupMetadata(archive, same, &error) ==
+                FileSys::Nup::EditResult::NoChange);
+
+        FileSys::Nup::MetadataEdit edit;
+        edit.display_version = "8.8.8";
+        REQUIRE(FileSys::Nup::EditNupMetadata(archive, edit, &error) ==
+                FileSys::Nup::EditResult::Success);
+        INFO(error);
+        REQUIRE(FileSys::Nup::ProbeNupMetadata(archive).display_version == "8.8.8");
+        REQUIRE(loader_version(archive) == "8.8.8");
+        CHECK(package_version(archive, 0) == "8.8.8");
+        CHECK(package_version(archive, 1) == "1.1.0");
+        CHECK(package_version(archive, 2) == "2.0.0");
+    }
+
+    SECTION("no updates bundled") {
+        fs::remove_all(root / "updates");
+        fs::remove_all(root / "dlc");
+        const auto single = t.path / "Single.nup";
+        REQUIRE(FileSys::Nup::PackDump(root, single) == FileSys::Nup::PackResult::Success);
+        REQUIRE(loader_version(single) == "1.0.0");
+        REQUIRE(FileSys::Nup::ProbeNupMetadata(single).display_version == "1.0.0");
+
+        FileSys::Nup::MetadataEdit edit;
+        edit.display_version = "9.9.9";
+        std::string error;
+        REQUIRE(FileSys::Nup::EditNupMetadata(single, edit, &error) ==
+                FileSys::Nup::EditResult::Success);
+        INFO(error);
+        REQUIRE(FileSys::Nup::ProbeNupMetadata(single).display_version == "9.9.9");
+        REQUIRE(loader_version(single) == "9.9.9");
+    }
+
+    SECTION("standalone updates ignore add-on settings") {
+        fs::remove_all(root / "Base");
+        fs::remove_all(root / "base");
+        fs::remove_all(root / "updates/131072");
+        const auto standalone = t.path / "Standalone.nup";
+        REQUIRE(FileSys::Nup::PackDump(root, standalone) == FileSys::Nup::PackResult::Success);
+        Settings::values.disabled_addons[TitleId] = {"Update"};
+        REQUIRE(loader_version(standalone) == "1.1.0");
+        REQUIRE(FileSys::Nup::ProbeNupMetadata(standalone).display_version == "1.1.0");
+
+        FileSys::Nup::MetadataEdit edit;
+        edit.display_version = "6.6.6";
+        std::string error;
+        REQUIRE(FileSys::Nup::EditNupMetadata(standalone, edit, &error) ==
+                FileSys::Nup::EditResult::Success);
+        INFO(error);
+        REQUIRE(FileSys::Nup::ProbeNupMetadata(standalone).display_version == "6.6.6");
+        REQUIRE(loader_version(standalone) == "6.6.6");
+    }
+}
+
 TEST_CASE("NUP preserves authored Edition control data separately from display metadata",
           "[nup][nup-control-identity]") {
     TempDir tmp;

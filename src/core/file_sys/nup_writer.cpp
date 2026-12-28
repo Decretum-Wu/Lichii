@@ -2322,21 +2322,6 @@ std::vector<u8> SerializeLocalizedTitles(
     return out;
 }
 
-// Highest-version Update package, if any. Pack and load treat this as the effective update.
-std::optional<size_t> NewestUpdateIndex(
-    const std::vector<FileSys::NupContainer::PackageInfo>& packages) {
-    std::optional<size_t> best;
-    for (size_t i = 0; i < packages.size(); ++i) {
-        if (packages[i].kind != FileSys::NupContainer::PackageKind::Update) {
-            continue;
-        }
-        if (!best || packages[i].version > packages[*best].version) {
-            best = i;
-        }
-    }
-    return best;
-}
-
 // Base package, or the first package when the container has no base: the same target the
 // packer attaches application metadata to.
 size_t NupEditTargetIndex(const std::vector<FileSys::NupContainer::PackageInfo>& packages) {
@@ -2377,8 +2362,9 @@ Metadata ProbeNupMetadata(const fs::path& archive) {
     out.icon = package.icon;
     out.publisher = EditorPublisher(package);
     out.localized_titles = package.localized_titles;
-    // Prefill the version the loader actually displays: the newest update's when one exists.
-    out.display_version = packages[NewestUpdateIndex(packages).value_or(target)].DisplayVersion();
+    // Prefill the version the loader actually displays: the enabled update's when one exists.
+    out.display_version =
+        packages[nup.FindEnabledUpdatePackage().value_or(target)].DisplayVersion();
     out.version_source = "NUP";
     return out;
 }
@@ -2404,7 +2390,7 @@ EditResult EditNupMetadata(const fs::path& archive, const MetadataEdit& edit,
     // The probe objects hold the archive open; release them before rewriting it so the
     // replace below never runs against an open handle.
     size_t target = 0;
-    // The newest update when it is not the target itself; NoUpdate otherwise.
+    // The enabled update when it is not the target itself; NoUpdate otherwise.
     constexpr size_t NoUpdate = std::numeric_limits<size_t>::max();
     size_t update = NoUpdate;
     size_t package_total = 0;
@@ -2428,7 +2414,7 @@ EditResult EditNupMetadata(const fs::path& archive, const MetadataEdit& edit,
         }
         const auto& packages = nup.GetPackages();
         target = NupEditTargetIndex(packages);
-        update = NewestUpdateIndex(packages).value_or(NoUpdate);
+        update = nup.FindEnabledUpdatePackage().value_or(NoUpdate);
         if (update == target) {
             update = NoUpdate;
         }

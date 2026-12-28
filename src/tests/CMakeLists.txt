@@ -62,6 +62,7 @@ add_executable(tests
     video_core/wait_stall.cpp
     video_core/present_recovery.cpp
     video_core/present_submitted.cpp
+    core/mii_database.cpp
     core/mii_model.cpp
     core/news_msgpack.cpp
     core/mii_ver3_tables.cpp
@@ -447,6 +448,7 @@ add_executable(tests
     common/committed_guest_memory.h
     common/host_memory_test_access.h
     core/host_memory_failure.cpp
+    core/failed_load_cleanup.cpp
     common/input_device_callback.cpp
     common/library_exceptions.cpp
     common/memory_detect.cpp
