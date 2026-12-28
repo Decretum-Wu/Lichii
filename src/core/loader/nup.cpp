@@ -35,12 +35,13 @@ namespace {
 
 using FileSys::NupContainer;
 
-std::optional<NupContainer::ProgramSelection> FindJamboreeLauncher(NupContainer& nup) {
+std::optional<NupContainer::ProgramSelection> FindJamboreeLauncher(NupContainer& nup,
+                                                                   std::size_t selected_index) {
     constexpr u64 LauncherId = 0x0100965017338000ULL;
     constexpr auto LauncherBuild = Common::HexStringToArray<16>("a48358d03301b958fbf997bf3cb2dc86");
     const auto base = nup.FindPackage(NupContainer::PackageKind::Base, LauncherId);
-    if (!base || !nup.FindPackage(NupContainer::PackageKind::Base,
-                                  Settings::MarioPartyJamboreeNx2ProgramId)) {
+    if (!base || nup.GetPackages()[selected_index].title_id !=
+                     Settings::MarioPartyJamboreeNx2ProgramId) {
         return std::nullopt;
     }
     const auto exefs = nup.GetExeFSDir(*base);
@@ -155,9 +156,10 @@ AppLoader_NUP::AppLoader_NUP(FileSys::VirtualFile file_, std::optional<std::size
     switch2_program_id = FileSys::ProgramMetadata::ReadSwitch2ProgramId(selected->exefs);
     if (launch_index == 0 && switch2_program_id == Settings::MarioPartyJamboreeNx2ProgramId &&
         (!update_index || packages[*update_index].title_id == *switch2_program_id)) {
-        if (auto launcher = FindJamboreeLauncher(*nup)) {
+        if (auto launcher = FindJamboreeLauncher(*nup, selected->package_index)) {
             selected = std::move(launcher);
             switch2_program_id.reset();
+            jamboree_launcher = true;
         }
     }
     const bool boot_is_base = packages[selected->package_index].kind == NupContainer::PackageKind::Base;
@@ -336,14 +338,13 @@ ResultStatus AppLoader_NUP::ReadRomFS(FileSys::VirtualFile& out_file) {
     if (update_index && boot_base_package && *update_index != boot_program_package) {
         const auto& packages = nup->GetPackages();
         const u64 update_tid = packages[*update_index].title_id;
-        if (update_tid != base_title_id) {
-            for (std::size_t i = 0; i < packages.size(); ++i) {
-                if (i != *boot_base_package && packages[i].kind == NupContainer::PackageKind::Base &&
-                    packages[i].title_id == update_tid) {
-                    update_index.reset();
-                    break;
-                }
-            }
+        if (update_tid != base_title_id &&
+            (jamboree_launcher ||
+             std::ranges::any_of(packages, [update_tid](const auto& package) {
+                 return package.kind == NupContainer::PackageKind::Base &&
+                        package.title_id == update_tid;
+             }))) {
+            update_index.reset();
         }
     }
     const auto update_romfs =
