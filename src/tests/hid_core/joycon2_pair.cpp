@@ -213,4 +213,43 @@ TEST_CASE("A Joy-Con 2 pair request keeps the JoyDual layout and two connected s
         CHECK(next_state.style_tag.raw == NpadStyleSet::JoyDual2);
         CHECK(controller->IsConnected());
     }
+
+    SECTION("Legacy and mixed pair requests publish one bit and accept vibration handles") {
+        REQUIRE(npad.SetSupportedNpadStyleSet(kernel, aruid, NpadStyleSet::JoyDual).IsSuccess());
+        controller->EnableConfiguration();
+        controller->SetNpadStyleIndex(NpadStyleIndex::JoyconDual);
+        controller->Connect(true);
+        controller->DisableConfiguration();
+        REQUIRE(controller->IsConnected());
+        CHECK(state.style_tag.raw == NpadStyleSet::JoyDual);
+        CHECK(std::has_single_bit(static_cast<u32>(state.style_tag.raw)));
+        const Core::HID::VibrationDeviceHandle left_vibration{
+            .npad_type = NpadStyleIndex::JoyconDual,
+            .npad_id = static_cast<u8>(player),
+            .device_index = Core::HID::DeviceIndex::Left,
+        };
+        const Core::HID::VibrationDeviceHandle right_vibration{
+            .npad_type = NpadStyleIndex::JoyconDual,
+            .npad_id = static_cast<u8>(player),
+            .device_index = Core::HID::DeviceIndex::Right,
+        };
+        CHECK(IsVibrationHandleValid(left_vibration).IsSuccess());
+        CHECK(IsVibrationHandleValid(right_vibration).IsSuccess());
+        CHECK(npad.GetVibrationDevice(left_vibration) != nullptr);
+        CHECK(npad.GetVibrationDevice(right_vibration) != nullptr);
+
+        REQUIRE(npad.SetSupportedNpadStyleSet(
+                         kernel, aruid, NpadStyleSet::JoyDual | NpadStyleSet::JoyDual2)
+                    .IsSuccess());
+        CHECK(state.style_tag.raw == NpadStyleSet::JoyDual2);
+        CHECK(std::has_single_bit(static_cast<u32>(state.style_tag.raw)));
+        CHECK(npad.GetVibrationDevice(left_vibration) != nullptr);
+        CHECK(npad.GetVibrationDevice(right_vibration) != nullptr);
+
+        REQUIRE(npad.SetSupportedNpadStyleSet(kernel, aruid, NpadStyleSet::All).IsSuccess());
+        CHECK(state.style_tag.raw == NpadStyleSet::JoyDual);
+        CHECK(std::has_single_bit(static_cast<u32>(state.style_tag.raw)));
+        CHECK(npad.GetVibrationDevice(left_vibration) != nullptr);
+        CHECK(npad.GetVibrationDevice(right_vibration) != nullptr);
+    }
 }
