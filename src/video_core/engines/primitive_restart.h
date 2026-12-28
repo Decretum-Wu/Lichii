@@ -8,6 +8,25 @@
 
 namespace Tegra::Engines {
 
+// Adapted from ScarletNX src/nx/gpu/maxwell/maxwell3d.c at e1ceb819bd2b48d11322bafc7852584c6c0a5c84
+inline Maxwell3D::Regs::PrimitiveTopology EffectiveTopology(
+    const Maxwell3D::Regs& regs, Maxwell3D::Regs::PrimitiveTopology topology) {
+    using Regs = Maxwell3D::Regs;
+    if (regs.primitive_topology_control != Regs::PrimitiveTopologyControl::UseSeparateState) {
+        return topology;
+    }
+    switch (regs.topology_override) {
+    case Regs::PrimitiveTopologyOverride::None:
+        return topology;
+    case Regs::PrimitiveTopologyOverride::Points:
+        return Regs::PrimitiveTopology::Points;
+    case Regs::PrimitiveTopologyOverride::Lines:
+        return Regs::PrimitiveTopology::Lines;
+    default:
+        return static_cast<Regs::PrimitiveTopology>(regs.topology_override);
+    }
+}
+
 constexpr u32 CustomRestartIndex(Maxwell3D::Regs::PrimitiveRestart restart,
                                  Maxwell3D::Regs::PrimitiveTopology topology,
                                  Maxwell3D::Regs::IndexFormat format) {

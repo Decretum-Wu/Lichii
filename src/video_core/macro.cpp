@@ -1749,13 +1749,15 @@ void MacroEngine::Execute(Core::System& system, Engines::Maxwell3D& maxwell3d, u
             maxwell3d.Rasterizer().NeedsRestartIndexRebase()) [[unlikely]] {
             maxwell3d.RefreshParameters();
             const size_t topology_word = std::holds_alternative<HLE_DrawIndexedIndirect>(cached) ? 0 : 2;
-            if (parameters.size() > topology_word &&
-                Engines::CustomRestartIndex(regs.primitive_restart,
-                    static_cast<Maxwell3D::Regs::PrimitiveTopology>(parameters[topology_word]),
-                    regs.index_buffer.format) != ~0U) {
-                MacroInterpreterImpl{uploaded_macro_code.at(method)}.Execute(
-                    system, maxwell3d, parameters, method);
-                return;
+            if (parameters.size() > topology_word) {
+                const auto topology = Engines::EffectiveTopology(
+                    regs, static_cast<Maxwell3D::Regs::PrimitiveTopology>(parameters[topology_word]));
+                if (Engines::CustomRestartIndex(regs.primitive_restart, topology,
+                                               regs.index_buffer.format) != ~0U) {
+                    MacroInterpreterImpl{uploaded_macro_code.at(method)}.Execute(
+                        system, maxwell3d, parameters, method);
+                    return;
+                }
             }
         }
         if (std::holds_alternative<MacroInterpreterImpl>(cached) ||

@@ -14,6 +14,7 @@
 #include "video_core/engines/maxwell_3d.h"
 #include "video_core/engines/maxwell_dma.h"
 #include "video_core/gpu_split.h"
+#include "video_core/macro.h"
 #include "video_core/memory_manager.h"
 #include "video_core/nx2_fast_draw.h"
 #include "video_core/rasterizer_interface.h"
@@ -44,6 +45,7 @@ public:
     u32 conditions = 0;
 
     void Draw(bool, u32) override { draws.push_back(FastDraw::Serial()); }
+    bool NeedsRestartIndexRebase() const override { return true; }
     void DrawTexture() override {}
     void Clear(u32) override {}
     void DispatchCompute() override {}
@@ -759,4 +761,48 @@ TEST_CASE("Fast draw keeps unread, front-only DMA and enabled dynamic state regi
     CHECK(light(rast_en));
     CHECK(light(blend_en));
     CHECK(light(MAXWELL3D_REG_INDEX(blend_per_target[0].color_op)));
+}
+
+TEST_CASE("Indexed macro restart fallback follows the effective topology", "[video_core][restart]") {
+    using Regs = Maxwell3D::Regs;
+    using Topology = Regs::PrimitiveTopology;
+    using Override = Regs::PrimitiveTopologyOverride;
+    using Control = Regs::PrimitiveTopologyControl;
+    FastDrawFixture f;
+    auto& regs = f.maxwell3d.regs;
+    regs.index_buffer.format = Regs::IndexFormat::UnsignedInt;
+    Tegra::MacroEngine engine{true};
+    Tegra::Macro::Opcode method{};
+    method.operation.Assign(Tegra::Macro::Operation::AddImmediate);
+    method.result_operation.Assign(Tegra::Macro::ResultOperation::MoveAndSetMethod);
+    method.immediate.Assign(MAXWELL3D_REG_INDEX(primitive_restart.index));
+    method.is_exit.Assign(1);
+    Tegra::Macro::Opcode send{};
+    send.operation.Assign(Tegra::Macro::Operation::AddImmediate);
+    send.result_operation.Assign(Tegra::Macro::ResultOperation::MoveAndSend);
+    send.immediate.Assign(9);
+    for (const bool multi : {false, true}) {
+        CAPTURE(multi);
+        auto& program = engine.macro_cache[0].program;
+        if (multi) {
+            program.emplace<Tegra::HLE_MultiDrawIndexedIndirectCount>();
+        } else {
+            program.emplace<Tegra::HLE_DrawIndexedIndirect>(false);
+        }
+        engine.uploaded_macro_code[0] = {0, 0, 0, 0, 0, method.raw, send.raw};
+        const auto interpreted = [&](Topology topology, Override override_topology) {
+            regs.primitive_restart = {.enabled = 1, .index = 8};
+            regs.topology_override = override_topology;
+            std::array<u32, 6> args{};
+            args[multi ? 2 : 0] = static_cast<u32>(topology);
+            engine.Execute(f.system, f.maxwell3d, 0, args);
+            return regs.primitive_restart.index == 9;
+        };
+        regs.primitive_topology_control = Control::UseSeparateState;
+        CHECK(interpreted(Topology::Triangles, Override::LineStrip));
+        CHECK_FALSE(interpreted(Topology::TriangleStrip, Override::Triangles));
+        CHECK(interpreted(Topology::TriangleStrip, Override::None));
+        regs.primitive_topology_control = Control::UseInBeginMethods;
+        CHECK_FALSE(interpreted(Topology::Triangles, Override::LineStrip));
+    }
 }
