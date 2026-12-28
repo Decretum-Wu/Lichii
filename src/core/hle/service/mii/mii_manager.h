@@ -76,9 +76,9 @@ private:
     Result BuildDefault(std::span<CharInfo> out_char_info, u32& out_count,
                         SourceFlag source_flag) const;
     Result BuildDefault(std::span<StoreDataElement> out_char_info, u32& out_count,
-                        SourceFlag source_flag) const;
+                        SourceFlag source_flag, const Common::UUID& author_id) const;
     Result BuildDefault(std::span<StoreData> out_char_info, u32& out_count,
-                        SourceFlag source_flag) const;
+                        SourceFlag source_flag, const Common::UUID& author_id) const;
 
     DatabaseManager database_manager{};
 

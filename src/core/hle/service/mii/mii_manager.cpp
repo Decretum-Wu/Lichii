@@ -20,9 +20,8 @@ constexpr std::size_t DefaultMiiCount{RawData::DefaultMii.size()};
 MiiManager::MiiManager() {}
 
 Result MiiManager::Initialize(DatabaseSessionMetadata& metadata) {
-    database_manager.MountSaveData();
-    database_manager.Initialize(metadata, is_broken_with_clear_flag);
-    return ResultSuccess;
+    R_TRY(database_manager.MountSaveData());
+    return database_manager.Initialize(metadata, is_broken_with_clear_flag);
 }
 
 void MiiManager::BuildDefault(CharInfo& out_char_info, u32 index) const {
@@ -89,17 +88,13 @@ Result MiiManager::Move(DatabaseSessionMetadata& metadata, u32 index,
 }
 
 Result MiiManager::AddOrReplace(DatabaseSessionMetadata& metadata, const StoreData& store_data) {
-    const auto result = database_manager.AddOrReplace(metadata, store_data);
-
-    if (result.IsFailure()) {
-        return result;
-    }
-
-    if (!database_manager.IsModified()) {
-        return ResultNotUpdated;
-    }
-
-    return database_manager.SaveDatabase();
+    auto pending = database_manager;
+    auto session = metadata;
+    R_TRY(pending.AddOrReplace(session, store_data));
+    R_TRY(pending.SaveDatabase());
+    database_manager = std::move(pending);
+    metadata = session;
+    return ResultSuccess;
 }
 
 Result MiiManager::Delete(DatabaseSessionMetadata& metadata, const Common::UUID& create_id) {
@@ -279,7 +274,7 @@ Result MiiManager::UpdateLatest(const DatabaseSessionMetadata& metadata, StoreDa
     }
 
     if (metadata.IsInterfaceVersionSupported(1)) {
-        if (store_data.IsValid() != ValidationResult::NoErrors) {
+        if (store_data.IsValid(metadata.author_id) != ValidationResult::NoErrors) {
             return ResultInvalidCharInfo;
         }
     }
@@ -358,7 +353,7 @@ Result MiiManager::Get(const DatabaseSessionMetadata& metadata,
                        std::span<StoreDataElement> out_elements, u32& out_count,
                        SourceFlag source_flag) const {
     if ((source_flag & SourceFlag::Database) == SourceFlag::None) {
-        return BuildDefault(out_elements, out_count, source_flag);
+        return BuildDefault(out_elements, out_count, source_flag, metadata.author_id);
     }
 
     const auto mii_count = database_manager.GetCount(metadata);
@@ -377,13 +372,13 @@ Result MiiManager::Get(const DatabaseSessionMetadata& metadata,
     }
 
     // Include default Mii at the end of the list
-    return BuildDefault(out_elements, out_count, source_flag);
+    return BuildDefault(out_elements, out_count, source_flag, metadata.author_id);
 }
 
 Result MiiManager::Get(const DatabaseSessionMetadata& metadata, std::span<StoreData> out_store_data,
                        u32& out_count, SourceFlag source_flag) const {
     if ((source_flag & SourceFlag::Database) == SourceFlag::None) {
-        return BuildDefault(out_store_data, out_count, source_flag);
+        return BuildDefault(out_store_data, out_count, source_flag, metadata.author_id);
     }
 
     const auto mii_count = database_manager.GetCount(metadata);
@@ -401,7 +396,7 @@ Result MiiManager::Get(const DatabaseSessionMetadata& metadata, std::span<StoreD
     }
 
     // Include default Mii at the end of the list
-    return BuildDefault(out_store_data, out_count, source_flag);
+    return BuildDefault(out_store_data, out_count, source_flag, metadata.author_id);
 }
 Result MiiManager::BuildDefault(std::span<CharInfoElement> out_elements, u32& out_count,
                                 SourceFlag source_flag) const {
@@ -449,7 +444,7 @@ Result MiiManager::BuildDefault(std::span<CharInfo> out_char_info, u32& out_coun
 }
 
 Result MiiManager::BuildDefault(std::span<StoreDataElement> out_elements, u32& out_count,
-                                SourceFlag source_flag) const {
+                                SourceFlag source_flag, const Common::UUID& author_id) const {
     if ((source_flag & SourceFlag::Default) == SourceFlag::None) {
         return ResultSuccess;
     }
@@ -460,6 +455,7 @@ Result MiiManager::BuildDefault(std::span<StoreDataElement> out_elements, u32& o
         }
 
         out_elements[out_count].store_data.BuildDefault(static_cast<u32>(index));
+        out_elements[out_count].store_data.SetDeviceChecksum(author_id);
         out_elements[out_count].source = Source::Default;
         out_count++;
     }
@@ -468,7 +464,7 @@ Result MiiManager::BuildDefault(std::span<StoreDataElement> out_elements, u32& o
 }
 
 Result MiiManager::BuildDefault(std::span<StoreData> out_char_info, u32& out_count,
-                                SourceFlag source_flag) const {
+                                SourceFlag source_flag, const Common::UUID& author_id) const {
     if ((source_flag & SourceFlag::Default) == SourceFlag::None) {
         return ResultSuccess;
     }
@@ -479,6 +475,7 @@ Result MiiManager::BuildDefault(std::span<StoreData> out_char_info, u32& out_cou
         }
 
         out_char_info[out_count].BuildDefault(static_cast<u32>(index));
+        out_char_info[out_count].SetDeviceChecksum(author_id);
         out_count++;
     }
 

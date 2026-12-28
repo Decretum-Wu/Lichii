@@ -51,6 +51,7 @@ private:
 
     bool is_moddified{};
     bool is_save_data_mounted{};
+    bool can_save{};
     u64 update_counter{};
     NintendoFigurineDatabase database{};
 
