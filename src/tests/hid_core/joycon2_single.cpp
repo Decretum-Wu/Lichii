@@ -267,6 +267,7 @@ TEST_CASE("Single Joy-Con 2 input reaches only its own guest rings", "[hid][npad
         CHECK(pad.ReadCurrentEntry().state.npad_buttons.raw == NpadButton::None);
         hid.SetNmouseHostActive(true);
         sample();
+        CHECK(pad.ReadCurrentEntry().state.npad_buttons.raw == clicks);
         controller->Disconnect();
         controller->SetNpadStyleIndex(left ? NpadStyleIndex::JoyconRight
                                            : NpadStyleIndex::JoyconLeft);
@@ -288,10 +289,17 @@ TEST_CASE("Single Joy-Con 2 input reaches only its own guest rings", "[hid][npad
         REQUIRE(npad->SetSupportedNpadStyleSet(kernel, aruid, single).IsSuccess());
         CHECK(signaled());
         CHECK(state.style_tag.raw == (single | legacy));
+        sample();
+        CHECK(pad.ReadCurrentEntry().state.npad_buttons.raw == clicks);
         mouse->ReleaseButton(MouseButton::Left);
         mouse->ReleaseButton(MouseButton::Right);
         mouse->ReleaseButton(MouseButton::Wheel);
         mouse->ReleaseButton(MouseButton::Backward);
+        controller->Disconnect();
+        controller->Connect();
+        REQUIRE(controller->IsConnected());
+        npad->OnUpdate(kernel, false);
+        CHECK(pad.ReadCurrentEntry().state.npad_buttons.raw == NpadButton::None);
         sample();
         CHECK(pad.ReadCurrentEntry().state.npad_buttons.raw == NpadButton::None);
         REQUIRE(npad->SetSupportedNpadStyleSet(kernel, aruid, NpadStyleSet::All).IsSuccess());
@@ -305,6 +313,8 @@ TEST_CASE("Single Joy-Con 2 input reaches only its own guest rings", "[hid][npad
         frontend.ReconfigureControllers([&](bool success) { accepted = success; }, Request(mask));
         return accepted;
     };
+    REQUIRE(npad->SetSupportedNpadStyleSet(kernel, aruid, NpadStyleSet::Fullkey).IsSuccess());
+    CHECK_FALSE(select(0x18));
     const auto right_only = static_cast<NpadStyleSet>(0x4000);
     REQUIRE(npad->SetSupportedNpadStyleSet(kernel, aruid, right_only).IsSuccess());
     CHECK_FALSE(select(0x2000));

@@ -244,8 +244,10 @@ private:
 
     std::atomic<u64> press_state{};
     std::array<std::array<NpadControllerData, MaxSupportedNpadIdTypes>, AruidIndexMax> controller_data{};
+    std::atomic<u64> p1_connection_generation{};
     /// The mouse buttons of each applet's last timer update, for the present-path update.
     struct MouseSample {
+        u64 generation{};
         Core::HID::NpadStyleIndex type{Core::HID::NpadStyleIndex::None};
         Core::HID::NpadButton buttons{};
     };

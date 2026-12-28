@@ -535,7 +535,7 @@ void NPad::OnUpdate(Kernel::KernelCore& kernel, bool step_status) {
         // The present path keeps the timer's mouse buttons: the samplers keep their own
         // schedule, and a sampler can release kernel objects while the lock is held.
         if (step_status) {
-            mouse = {};
+            mouse = {.generation = p1_connection_generation.load()};
             const auto& p1 = controller_data[aruid_index][0];
             if (data->flag.enable_pad_input && p1.is_active && p1.is_connected &&
                 p1.device->IsConnected()) {
@@ -593,7 +593,8 @@ void NPad::OnUpdate(Kernel::KernelCore& kernel, bool step_status) {
             auto& pad_state = controller.npad_pad_state;
             auto& libnx_state = controller.npad_libnx_state;
             auto& trigger_state = controller.npad_trigger_state;
-            if (i == 0 && controller_type == mouse.type) {
+            if (i == 0 && controller_type == mouse.type &&
+                mouse.generation == p1_connection_generation.load()) {
                 pad_state.npad_buttons.raw |= mouse.buttons;
             }
 
@@ -933,6 +934,9 @@ Result NPad::DisconnectNpad(Kernel::KernelCore& kernel, u64 aruid, Core::HID::Np
     controller.is_dual_left_connected = true;
     controller.is_dual_right_connected = true;
     controller.is_connected = false;
+    if (npad_id == Core::HID::NpadIdType::Player1) {
+        ++p1_connection_generation;
+    }
     controller.device->Disconnect();
     npad_resource.SignalStyleSetUpdateEvent(kernel, aruid, npad_id);
     WriteEmptyEntry(shared_memory);

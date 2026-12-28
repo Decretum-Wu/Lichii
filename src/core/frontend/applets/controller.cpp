@@ -3,7 +3,6 @@
 
 // SPDX-License-Identifier: GPL-2.0-or-later
 
-#include "common/assert.h"
 #include "common/logging.h"
 #include "common/settings.h"
 #include "common/settings_enums.h"
@@ -100,11 +99,9 @@ void DefaultControllerApplet::ReconfigureControllers(ReconfigureCallback callbac
             // We should *never* reach here under any normal circumstances.
             controller->SetNpadStyleIndex(Core::HID::NpadStyleIndex::Handheld);
             controller->Connect(true);
-        } else if (parameters.require_left_joycon_2 || parameters.require_right_joycon_2) {
+        } else {
             callback(false);
             return;
-        } else {
-            ASSERT_MSG(false, "Unable to add a new controller based on the given parameters!");
         }
     }
 
