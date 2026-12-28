@@ -35,6 +35,7 @@
 #include "hid_core/resources/npad/npad.h"
 #include "hid_core/resources/shared_memory_format.h"
 #include "hid_core/resources/six_axis/six_axis.h"
+#include "input_common/drivers/mouse.h"
 #include "input_common/main.h"
 #include "lichii/bootmanager.h"
 #include "lichii/main_window.h"
@@ -49,11 +50,20 @@ void MainWindow::OnTasStateChanged() {}
 namespace {
 
 void SendMouse(QWidget& widget, QEvent::Type type, const QPointF& local, Qt::MouseButton button,
-               Qt::MouseButtons buttons, Qt::MouseEventSource source = Qt::MouseEventNotSynthesized) {
+               Qt::MouseButtons buttons, Qt::MouseEventSource source = Qt::MouseEventNotSynthesized,
+               bool flush = true) {
     const auto global = QPointF{widget.mapToGlobal(local.toPoint())};
     QMouseEvent event{type, local, local, global, button, buttons, Qt::NoModifier, source};
     QApplication::sendEvent(&widget, &event);
-    QCoreApplication::processEvents();
+    if (flush) {
+        QCoreApplication::processEvents();
+    }
+}
+
+void SendHover(QWidget& widget, const QPointF& local) {
+    const auto global = QPointF{widget.mapToGlobal(local.toPoint())};
+    QHoverEvent event{QEvent::HoverMove, local, global, local};
+    QApplication::sendEvent(&widget, &event);
 }
 
 class Environment final {
@@ -71,6 +81,8 @@ public:
         };
         old_panning = Settings::values.mouse_panning.GetValue();
         Settings::values.mouse_panning.SetValue(false);
+        old_mouse_enabled = Settings::values.mouse_enabled.GetValue();
+        Settings::values.mouse_enabled.SetValue(false);
         old_backend = Settings::values.renderer_backend.GetValue();
         Settings::values.renderer_backend.SetValue(Settings::RendererBackend::Null);
         old_multicore = Settings::values.use_multi_core.GetValue();
@@ -83,6 +95,7 @@ public:
         Settings::values.memory_layout_mode.SetValue(old_memory);
         Settings::values.use_multi_core.SetValue(old_multicore);
         Settings::values.renderer_backend.SetValue(old_backend);
+        Settings::values.mouse_enabled.SetValue(old_mouse_enabled);
         Settings::values.mouse_panning.SetValue(old_panning);
         restore_paths();
     }
@@ -95,6 +108,7 @@ private:
     QTemporaryDir temp;
     std::function<void()> restore_paths;
     bool old_panning{};
+    bool old_mouse_enabled{};
     Settings::RendererBackend old_backend{};
     bool old_multicore{};
     Settings::MemoryLayout old_memory{};
@@ -147,6 +161,39 @@ private slots:
         const auto ignored = devices->GetMousePosition();
         QVERIFY(std::abs(ignored.x - 400.0f / 1280.0f) < 0.01f);
         QVERIFY(std::abs(ignored.y - 200.0f / 720.0f) < 0.01f);
+    }
+
+    void HoverDoesNotDoubleCountMousePanning() {
+        Environment environment;
+        QVERIFY(environment.Valid());
+        Settings::values.mouse_panning.SetValue(true);
+
+        auto input = std::make_shared<InputCommon::InputSubsystem>();
+        QtCommon::system = std::make_unique<Core::System>();
+        QtCommon::emu_thread = std::make_unique<EmuThread>();
+        GRenderWindow window(nullptr, input);
+        window.resize(1280, 720);
+        window.OnFramebufferSizeChanged();
+        window.show();
+        window.activateWindow();
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        QTRY_VERIFY(window.isActiveWindow());
+        window.installEventFilter(&window);
+        window.setAttribute(Qt::WA_Hover, true);
+
+        SendMouse(window, QEvent::MouseMove, QPointF{650, 360}, Qt::NoButton, Qt::NoButton,
+                  Qt::MouseEventNotSynthesized, false);
+        SendHover(window, QPointF{650, 360});
+        QCoreApplication::processEvents();
+
+        const PadIdentifier panning_identifier{.guid = Common::UUID{}, .port = 0, .pad = 0};
+        auto* mouse = input->GetMouse();
+        mouse->NotifyChanged();
+        QVERIFY(std::abs(mouse->GetAxis(panning_identifier, 0) - 0.5f) < 0.01f);
+
+        SendHover(window, QPointF{660, 360});
+        mouse->NotifyChanged();
+        QVERIFY(mouse->GetAxis(panning_identifier, 0) > 1.0f);
     }
 
     void SyntheticQtMouseReachesSelectedJoyCon2Side() {

@@ -494,10 +494,20 @@ void GRenderWindow::mouseMoveEvent(QMouseEvent* event) {
     UpdateMousePosition(event->globalPosition());
 }
 
-void GRenderWindow::UpdateMousePosition(const QPointF& global_position) {
+void GRenderWindow::UpdateMousePosition(const QPointF& global_position, bool from_hover) {
     // Use the position of the event itself: Qt can report parent coordinates in position(), and
     // synthetic events need not match the current OS cursor position.
     const auto pos = mapFromGlobal(global_position.toPoint());
+    if (last_mouse_update_position == pos && (from_hover || last_mouse_update_was_hover)) {
+        if (!from_hover) {
+            last_mouse_update_was_hover = false;
+        }
+        mouse_constrain_timer.stop();
+        emit MouseActivity();
+        return;
+    }
+    last_mouse_update_position = pos;
+    last_mouse_update_was_hover = from_hover;
     const auto [x, y] = ScaleTouch(pos);
     const auto [touch_x, touch_y] = MapToTouchScreen(x, y);
     const int center_x = width() / 2;
@@ -716,6 +726,8 @@ bool GRenderWindow::event(QEvent* event) {
     if ((event->type() == QEvent::Leave || event->type() == QEvent::WindowDeactivate) &&
         QtCommon::system) {
         QtCommon::system->HIDCore().SetNmouseHostActive(false);
+        last_mouse_update_position.reset();
+        last_mouse_update_was_hover = false;
         joycon2_last_cursor.reset();
     }
     if (event->type() == QEvent::ShortcutOverride &&
@@ -744,6 +756,8 @@ void GRenderWindow::focusOutEvent(QFocusEvent* event) {
     if (QtCommon::system) {
         QtCommon::system->HIDCore().SetNmouseHostActive(false);
     }
+    last_mouse_update_position.reset();
+    last_mouse_update_was_hover = false;
     joycon2_last_cursor.reset();
     input_subsystem->GetKeyboard()->ReleaseAllKeys();
     input_subsystem->GetTouchScreen()->ReleaseAllTouch();
@@ -752,6 +766,8 @@ void GRenderWindow::focusOutEvent(QFocusEvent* event) {
 
 void GRenderWindow::resizeEvent(QResizeEvent* event) {
     QWidget::resizeEvent(event);
+    last_mouse_update_position.reset();
+    last_mouse_update_was_hover = false;
     OnFramebufferSizeChanged();
 }
 
@@ -899,7 +915,7 @@ void GRenderWindow::showEvent(QShowEvent* event) {
 bool GRenderWindow::eventFilter(QObject* object, QEvent* event) {
     if (event->type() == QEvent::HoverMove) {
         if (Settings::values.mouse_panning || Settings::values.mouse_enabled) {
-            UpdateMousePosition(static_cast<const QHoverEvent*>(event)->globalPosition());
+            UpdateMousePosition(static_cast<const QHoverEvent*>(event)->globalPosition(), true);
             return false;
         }
         emit MouseActivity();
