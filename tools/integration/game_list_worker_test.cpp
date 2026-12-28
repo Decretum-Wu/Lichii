@@ -197,8 +197,9 @@ void WriteBytes(const QString& path, const std::vector<u8>& bytes) {
 void CheckLaunchPathLengths(const QString& root) {
     const auto vfs = std::make_shared<RealVfsFilesystem>();
     const auto bytes = MakeGame(0x0100123456780000ULL, 0x55, false);
-    for (int length : {259, 260, 261}) {
-        const QString suffix = QStringLiteral("/game.nsp");
+    const QString suffix = QStringLiteral("/game.nsp");
+    const auto first = std::max<qsizetype>(259, root.size() + suffix.size() + 2);
+    for (const auto length : {first, first + 1, first + 2}) {
         const auto padding = length - root.size() - suffix.size() - 1;
         Check(padding > 0);
         const QString dir = root + u'/' + QString(padding, u'g');

@@ -182,14 +182,19 @@ bool Config::WriteToIni() const {
     // write: a process that ends during the save keeps the old config. A config behind a symlink
     // is written at the link's target, and a config that exists but can't be written is kept.
     std::error_code error;
-    auto target = FS::NativePath(FS::ToU8String(config_loc));
-    for (int links = 0; links < 40 && std::filesystem::is_symlink(target, error); ++links) {
-        const std::filesystem::path link = std::filesystem::read_symlink(target, error);
+    std::filesystem::path location{FS::ToU8String(config_loc)};
+    for (int links = 0; links < 40; ++links) {
+        const auto path = FS::NativePath(location);
+        if (!std::filesystem::is_symlink(path, error)) {
+            break;
+        }
+        const auto link = std::filesystem::read_symlink(path, error);
         if (error) {
             break;
         }
-        target = link.is_absolute() ? link : target.parent_path() / link;
+        location = link.is_absolute() ? link : location.parent_path() / link;
     }
+    const auto target = FS::NativePath(location);
 #ifdef _WIN32
     const bool writable = _waccess(target.c_str(), 2) == 0;
 #else

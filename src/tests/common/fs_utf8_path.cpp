@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Copyright 2026 Lichii Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <filesystem>
@@ -43,7 +44,9 @@ TEST_CASE("Host file operations across path length boundaries", "[fs][long-path]
         1023, 1024, 1100,
 #endif
     };
-    for (const size_t length : lengths) {
+    const size_t extra = std::max(lengths[0], dir.root.native().size() + 11) - lengths[0];
+    for (const size_t boundary : lengths) {
+        const size_t length = boundary + extra;
         CAPTURE(length);
         auto parent = dir.root;
         while (parent.native().size() + 200 < length) {
