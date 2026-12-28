@@ -3037,6 +3037,23 @@ void RasterizerVulkan::CollectIndirectTrace() {
     }
 }
 
+bool ClipDrawTexture(DrawTextureState& state, const Region2D& dst, const Maxwell& regs,
+                     bool rescaled) {
+    // A flipped destination has its left or top edge at its end.
+    if (!regs.scissor_test[0].enable && (std::min)(dst.start.x, dst.end.x) >= 0 &&
+        (std::min)(dst.start.y, dst.end.y) >= 0) {
+        return true;
+    }
+    const auto& scale = Settings::values.resolution_info;
+    const auto bounds = GetScissorState(regs, 0, rescaled ? scale.up_scale : 1,
+                                        rescaled ? scale.down_shift : 0);
+    // A reversed guest scissor is empty; its extent is a negative value stored unsigned.
+    if (static_cast<s32>(bounds.extent.width) <= 0 || static_cast<s32>(bounds.extent.height) <= 0) {
+        return false;
+    }
+    return state.Clip(dst, bounds);
+}
+
 void RasterizerVulkan::DrawTexture() {
     if (VideoCommon::GpuSplit::Unlends()) {
         VideoCommon::GpuSplit::Get().NoteLent(VideoCommon::GpuSplit::UnlendReason::Texture);
@@ -3101,13 +3118,8 @@ void RasterizerVulkan::DrawTexture() {
     // Adapted from ScarletNX src/nx/gpu/vk/render.c at e1ceb819bd2b48d11322bafc7852584c6c0a5c84
     const auto& regs = maxwell3d->regs;
     DrawTextureState state;
-    if (regs.scissor_test[0].enable || dst_region.start.x < 0 || dst_region.start.y < 0) {
-        const auto& scale = Settings::values.resolution_info;
-        const auto bounds = GetScissorState(regs, 0, dst_rescaling ? scale.up_scale : 1,
-                                             dst_rescaling ? scale.down_shift : 0);
-        if (!state.Clip(dst_region, bounds)) {
-            return;
-        }
+    if (!ClipDrawTexture(state, dst_region, regs, dst_rescaling)) {
+        return;
     }
     if (regs.alpha_test_enabled) {
         state.alpha_compare = MaxwellToVK::ComparisonOp(regs.alpha_test_func);

@@ -66,6 +66,10 @@ struct FramebufferTextureInfo;
 
 class StateTracker;
 
+/// Limits a DrawTexture to the guest scissor and the target's top left. False when nothing is left.
+[[nodiscard]] bool ClipDrawTexture(DrawTextureState& state, const Region2D& dst,
+                                   const Tegra::Engines::Maxwell3D::Regs& regs, bool rescaled);
+
 class AccelerateDMA : public Tegra::Engines::AccelerateDMAInterface {
 public:
     explicit AccelerateDMA(BufferCache& buffer_cache, TextureCache& texture_cache,

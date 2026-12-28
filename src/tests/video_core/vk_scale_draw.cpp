@@ -20,6 +20,7 @@
 #include "video_core/renderer_vulkan/blit_image.h"
 #include "video_core/renderer_vulkan/maxwell_to_vk.h"
 #include "video_core/renderer_vulkan/vk_descriptor_pool.h"
+#include "video_core/renderer_vulkan/vk_rasterizer.h"
 #include "video_core/renderer_vulkan/vk_render_pass_cache.h"
 #include "video_core/renderer_vulkan/vk_scheduler.h"
 #include "video_core/renderer_vulkan/vk_staging_buffer_pool.h"
@@ -341,6 +342,36 @@ TEST_CASE("Nothing is recorded for the scaled image of stencil alone, which is n
     CHECK(image.Handle() == original);
     h.Finish();
     CHECK(h.watch.BarrierImages() == images);
+}
+
+TEST_CASE("DrawTexture clips flipped ends and rejects reversed scissors",
+          "[video_core][vulkan][scale_draw][draw_texture_bounds]") {
+    using Regs = Tegra::Engines::Maxwell3D::Regs;
+    Regs regs{};
+    Vulkan::DrawTextureState state;
+    SECTION("disabled scissor still clips either negative end") {
+        const bool flip_x = GENERATE(false, true);
+        const Vulkan::Region2D dst{{32, 32}, {flip_x ? -4 : 8, flip_x ? 8 : -4}};
+        REQUIRE(Vulkan::ClipDrawTexture(state, dst, regs, false));
+        REQUIRE(state.scissor);
+        CHECK(state.scissor->offset.x == (flip_x ? 0 : 8));
+        CHECK(state.scissor->offset.y == (flip_x ? 8 : 0));
+        CHECK(state.scissor->extent.width == (flip_x ? 32 : 24));
+        CHECK(state.scissor->extent.height == (flip_x ? 24 : 32));
+    }
+    SECTION("a reversed guest axis gives an empty intersection") {
+        const bool reverse_x = GENERATE(false, true);
+        const ScopedResolution resolution{Settings::ResolutionSetup::Res1_2X};
+        const bool rescaled = GENERATE(false, true);
+        regs.window_origin.mode.Assign(Regs::WindowOrigin::Mode::UpperLeft);
+        auto& scissor = regs.scissor_test[0];
+        scissor.enable = 1;
+        scissor.min_x.Assign(32);
+        scissor.min_y.Assign(32);
+        scissor.max_x.Assign(reverse_x ? 16 : 48);
+        scissor.max_y.Assign(reverse_x ? 48 : 16);
+        CHECK_FALSE(Vulkan::ClipDrawTexture(state, {{0, 0}, {64, 64}}, regs, rescaled));
+    }
 }
 
 TEST_CASE("DrawTexture clips the scissor without changing its sampling rectangle",
