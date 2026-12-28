@@ -70,6 +70,13 @@ class StateTracker;
 [[nodiscard]] bool ClipDrawTexture(DrawTextureState& state, const Region2D& dst,
                                    const Tegra::Engines::Maxwell3D::Regs& regs, bool rescaled);
 
+/// A destination edge of a DrawTexture on the host target. It may be left of or above the target.
+[[nodiscard]] s32 ScaleDrawTextureEdge(s32 edge, bool rescaled);
+
+/// Sets the channel mask and blending of the target a DrawTexture writes.
+void SetDrawTextureBlend(DrawTextureState& state, const Tegra::Engines::Maxwell3D::Regs& regs,
+                         bool integer_target);
+
 class AccelerateDMA : public Tegra::Engines::AccelerateDMAInterface {
 public:
     explicit AccelerateDMA(BufferCache& buffer_cache, TextureCache& texture_cache,

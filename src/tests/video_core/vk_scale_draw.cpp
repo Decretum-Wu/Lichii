@@ -374,6 +374,61 @@ TEST_CASE("DrawTexture clips flipped ends and rejects reversed scissors",
     }
 }
 
+TEST_CASE("DrawTexture scales an edge outside the target without moving it inside",
+          "[video_core][vulkan][scale_draw][draw_texture_bounds]") {
+    SECTION("scaling up") {
+        const ScopedResolution resolution{Settings::ResolutionSetup::Res2X};
+        CHECK(Vulkan::ScaleDrawTextureEdge(-16, false) == -16);
+        CHECK(Vulkan::ScaleDrawTextureEdge(-16, true) == -32);
+        CHECK(Vulkan::ScaleDrawTextureEdge(0, true) == 0);
+        CHECK(Vulkan::ScaleDrawTextureEdge(8, true) == 16);
+
+        const Tegra::Engines::Maxwell3D::Regs regs{};
+        const Vulkan::Region2D dst{
+            {Vulkan::ScaleDrawTextureEdge(-16, true), Vulkan::ScaleDrawTextureEdge(0, true)},
+            {Vulkan::ScaleDrawTextureEdge(8, true), Vulkan::ScaleDrawTextureEdge(8, true)}};
+        Vulkan::DrawTextureState state;
+        REQUIRE(Vulkan::ClipDrawTexture(state, dst, regs, true));
+        REQUIRE(state.scissor);
+        CHECK(state.scissor->offset.x == 0);
+        CHECK(state.scissor->extent.width == 16);
+    }
+    SECTION("scaling down") {
+        const ScopedResolution resolution{Settings::ResolutionSetup::Res1_2X};
+        CHECK(Vulkan::ScaleDrawTextureEdge(-16, true) == -8);
+        CHECK(Vulkan::ScaleDrawTextureEdge(-1, true) == -1);
+        CHECK(Vulkan::ScaleDrawTextureEdge(1, true) == 1);
+    }
+}
+
+TEST_CASE("DrawTexture takes the mask and blending of the target it writes",
+          "[video_core][vulkan][scale_draw][draw_texture_target]") {
+    using Regs = Tegra::Engines::Maxwell3D::Regs;
+    Regs regs{};
+    const u32 mapped = GENERATE(0u, 1u);
+    regs.rt_control.count.Assign(2);
+    regs.rt_control.target0.Assign(mapped);
+    regs.color_mask[0].raw = 0x1111;
+    regs.color_mask[1].raw = 0x0001;
+    regs.blend.enable[0] = 1;
+    regs.blend.enable[1] = 0;
+    regs.blend.color_op = Regs::Blend::Equation::Add_D3D;
+    regs.blend.alpha_op = Regs::Blend::Equation::Add_D3D;
+    regs.blend.color_source = Regs::Blend::Factor::One_D3D;
+    regs.blend.alpha_source = Regs::Blend::Factor::One_D3D;
+    regs.blend.color_dest = Regs::Blend::Factor::One_D3D;
+    regs.blend.alpha_dest = Regs::Blend::Factor::One_D3D;
+    regs.blend_color.r = 0.25f;
+
+    Vulkan::DrawTextureState state;
+    Vulkan::SetDrawTextureBlend(state, regs, false);
+    Vulkan::FixedPipelineState::BlendingAttachment written;
+    written.Refresh(regs, 0);
+    CHECK(state.blend_attachment == written.raw);
+    CHECK((state.blend_attachment & 0xf) == 0xf);
+    CHECK(state.blend_constants[0] == 0.25f);
+}
+
 TEST_CASE("DrawTexture clips the scissor without changing its sampling rectangle",
           "[video_core][vulkan][scale_draw][draw_texture]") {
     Vulkan::DrawTextureState state;

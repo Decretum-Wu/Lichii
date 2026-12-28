@@ -3054,6 +3054,38 @@ bool ClipDrawTexture(DrawTextureState& state, const Region2D& dst, const Maxwell
     return state.Clip(dst, bounds);
 }
 
+s32 ScaleDrawTextureEdge(s32 edge, bool rescaled) {
+    if (!rescaled) {
+        return edge;
+    }
+    const auto& scale = Settings::values.resolution_info;
+    // ScaleUp gives at least 1, which would move an edge left of or above the target inside it.
+    return edge < 0 ? (edge * static_cast<s32>(scale.up_scale)) >> scale.down_shift
+                    : scale.ScaleUp(edge);
+}
+
+void SetDrawTextureBlend(DrawTextureState& state, const Maxwell& regs, bool integer_target) {
+    FixedPipelineState::BlendingAttachment blend;
+    // The blit writes attachment 0, which is target 0 here as in ordinary draws
+    blend.Refresh(regs, 0);
+    if (blend.enable) {
+        using Factor = Maxwell::Blend::Factor;
+        constexpr auto add = Maxwell::Blend::Equation::Add_D3D;
+        const bool copy = blend.EquationRGB() == add && blend.EquationAlpha() == add &&
+                          blend.SourceRGBFactor() == Factor::One_D3D &&
+                          blend.SourceAlphaFactor() == Factor::One_D3D &&
+                          blend.DestRGBFactor() == Factor::Zero_D3D &&
+                          blend.DestAlphaFactor() == Factor::Zero_D3D;
+        if (copy || integer_target) {
+            blend.raw &= 0xf;
+        } else {
+            const auto& c = regs.blend_color;
+            state.blend_constants = {c.r, c.g, c.b, c.a};
+        }
+    }
+    state.blend_attachment = blend.raw;
+}
+
 void RasterizerVulkan::DrawTexture() {
     if (VideoCommon::GpuSplit::Unlends()) {
         VideoCommon::GpuSplit::Get().NoteLent(VideoCommon::GpuSplit::UnlendReason::Texture);
@@ -3091,8 +3123,7 @@ void RasterizerVulkan::DrawTexture() {
     };
 
     const auto ScaleDst = [&](auto dim_f) -> s32 {
-        auto dim = static_cast<s32>(dim_f);
-        return dst_rescaling ? Settings::values.resolution_info.ScaleUp(dim) : dim;
+        return ScaleDrawTextureEdge(static_cast<s32>(dim_f), dst_rescaling);
     };
 
     Region2D dst_region = {Offset2D{.x = ScaleDst(draw_texture_state.dst_x0),
@@ -3125,24 +3156,8 @@ void RasterizerVulkan::DrawTexture() {
         state.alpha_compare = MaxwellToVK::ComparisonOp(regs.alpha_test_func);
         state.alpha_reference = regs.alpha_test_ref;
     }
-    FixedPipelineState::BlendingAttachment blend;
-    blend.Refresh(regs, regs.rt_control.Map(0));
-    if (blend.enable) {
-        using Factor = Maxwell::Blend::Factor;
-        constexpr auto add = Maxwell::Blend::Equation::Add_D3D;
-        const bool copy = blend.EquationRGB() == add && blend.EquationAlpha() == add &&
-                          blend.SourceRGBFactor() == Factor::One_D3D &&
-                          blend.SourceAlphaFactor() == Factor::One_D3D &&
-                          blend.DestRGBFactor() == Factor::Zero_D3D &&
-                          blend.DestAlphaFactor() == Factor::Zero_D3D;
-        if (copy || IsPixelFormatInteger(framebuffer->RenderPassKeyBase().color_formats[0])) {
-            blend.raw &= 0xf;
-        } else {
-            const auto& c = regs.blend_color;
-            state.blend_constants = {c.r, c.g, c.b, c.a};
-        }
-    }
-    state.blend_attachment = blend.raw;
+    SetDrawTextureBlend(state, regs,
+                        IsPixelFormatInteger(framebuffer->RenderPassKeyBase().color_formats[0]));
     blit_image.BlitColor(framebuffer, texture.RenderTarget(), texture.ImageHandle(),
                          sampler->Handle(), dst_region, src_region, src_size, state);
 }
