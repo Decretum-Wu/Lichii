@@ -110,6 +110,7 @@ DrawContext::~DrawContext() {
 void DrawContext::BeginSubmission(DrawHost& host_, const VC::Submission& submission_) {
     host = &host_;
     submission = &submission_;
+    texture_slots.Begin(submission_.texture_pool_snapshot);
     usnap.Reset(submission_.uniform_snapshot.get(), submission_.seq);
     impl.uniform_snapshots.Activate(usnap);
     submission_scanned = false;
@@ -192,14 +193,7 @@ void DrawContext::EndSubmission() {
     ClearStagedVertex();
     extra_uses.clear();
     set_pool.reset();
-    if (texture_slots_cleaned_epoch != impl.texture_epoch) {
-        for (TextureSlot& slot : texture_slots) {
-            if (slot.texture && !slot.texture->live) {
-                slot = {};
-            }
-        }
-        texture_slots_cleaned_epoch = impl.texture_epoch;
-    }
+    texture_slots.End(impl.texture_epoch);
 }
 
 void DrawContext::OnSegmentBegin(bool keep_shadows) {

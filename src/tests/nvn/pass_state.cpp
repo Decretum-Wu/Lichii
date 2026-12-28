@@ -9,6 +9,7 @@
 #include <initializer_list>
 #include <memory>
 #include <tuple>
+#include <unordered_map>
 #include <vector>
 
 #include <catch2/catch_test_macros.hpp>
@@ -24,6 +25,50 @@
 namespace {
 
 using Vulkan::Nvn::PassBoundState;
+
+TEST_CASE("NVN texture slots revalidate collisions, erasures and rebound snapshots",
+          "[nvn][texture-slots]") {
+    using namespace Vulkan::Nvn;
+    auto slots = std::make_unique<TextureSlots>();
+    auto first = std::make_shared<Texture>();
+    auto second = std::make_shared<Texture>();
+    std::unordered_map<u64, std::shared_ptr<Texture>> textures{{1, first}, {2, second}};
+    u64 epoch = 1;
+    const auto get = [&](u32 id) { return slots->Lookup(id, epoch, textures).texture; };
+    CHECK_FALSE(get(1));
+    slots->End(epoch);
+    std::vector<u64> ids(4098);
+    ids[1] = 1;
+    ids[3] = 3;
+    ids[4097] = 2;
+    VC::IdSnapshot table{std::make_shared<const std::vector<u64>>(ids)};
+    slots->Begin(table);
+    CHECK_FALSE(get(0));
+    CHECK_FALSE(get(2));
+    CHECK_FALSE(get(4098));
+    CHECK(get(1) == first);
+    CHECK(get(1) == first);
+    CHECK(get(4097) == second);
+    CHECK(get(1) == first);
+    CHECK_FALSE(get(3));
+    textures.emplace(3, second);
+    CHECK(get(3) == second);
+    first->live = false;
+    textures.erase(1);
+    ++epoch;
+    CHECK_FALSE(get(1));
+    slots->End(epoch);
+    CHECK_FALSE(get(3));
+    CHECK(first.use_count() == 1);
+    ids[1] = 2;
+    table = VC::IdSnapshot{std::make_shared<const std::vector<u64>>(ids)};
+    slots->Begin(table);
+    CHECK(get(1) == second);
+    ids[1] = 0;
+    table = VC::IdSnapshot{std::make_shared<const std::vector<u64>>(ids)};
+    slots->Begin(table);
+    CHECK_FALSE(get(1));
+}
 
 TEST_CASE("NVN staged input rejects distant writes and keeps physical aliases", "[nvn][vertex]") {
     Vulkan::Nvn::StagedVertexPages pages;

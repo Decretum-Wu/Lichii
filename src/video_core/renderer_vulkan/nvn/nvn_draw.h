@@ -267,6 +267,32 @@ struct HostIndex {
     VkIndexType type{VK_INDEX_TYPE_UINT32};
 };
 
+struct TextureSlot {
+    u32 id{~0u};
+    TextureInfo info{};
+    u64 serial{};
+    std::shared_ptr<Texture> texture;
+    u64 generation{};
+};
+
+class TextureSlots {
+public:
+    void Begin(const VC::IdSnapshot& table) {
+        snapshot = &table;
+        ++generation;
+    }
+
+    void End(u64 epoch);
+    [[nodiscard]] const TextureSlot& Lookup(
+        u32 id, u64 epoch, const std::unordered_map<u64, std::shared_ptr<Texture>>& textures);
+
+private:
+    const VC::IdSnapshot* snapshot{};
+    u64 generation{};
+    u64 cleaned_epoch{};
+    std::array<TextureSlot, 4096> slots{};
+};
+
 class DrawContext {
 public:
     DrawContext(Context::Impl& impl, u32 queue);
@@ -761,16 +787,11 @@ private:
     [[nodiscard]] BufferBinding ResolveStorageBinding(const VC::DescriptorBinding& binding,
                                                       u32 element) const;
     mutable HandleStorageMemo<VC::HandleProgramBuffer> handle_storage_memo;
-    struct TextureSlot {
-        u32 id{~0u};
-        TextureInfo info{};
-        u64 serial{};
-        std::shared_ptr<Texture> texture;
-    };
-    [[nodiscard]] const TextureSlot& LookupTexture(u32 id) const;
+    [[nodiscard]] const TextureSlot& LookupTexture(u32 id) const {
+        return texture_slots.Lookup(id, impl.texture_epoch, impl.textures);
+    }
     [[nodiscard]] const std::shared_ptr<Texture>& TextureOfId(u32 id) const;
-    mutable std::array<TextureSlot, 4096> texture_slots{};
-    u64 texture_slots_cleaned_epoch{0};
+    mutable TextureSlots texture_slots;
     [[nodiscard]] u64 SamplerSerialOfId(u32 id) const;
     void NoteFallback(bool graphics, DescReason reason, const std::string& detail = {});
     void LogUnboundStorage(bool graphics, const PipelineBase& pipe,

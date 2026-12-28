@@ -232,26 +232,46 @@ TextureInfo InfoOfTexture(const Texture& texture) {
 
 }
 
-const DrawContext::TextureSlot& DrawContext::LookupTexture(u32 id) const {
+void TextureSlots::End(u64 epoch) {
+    snapshot = nullptr;
+    if (cleaned_epoch != epoch) {
+        for (TextureSlot& slot : slots) {
+            if (slot.texture && !slot.texture->live) {
+                slot = {};
+            }
+        }
+        cleaned_epoch = epoch;
+    }
+}
+
+const TextureSlot& TextureSlots::Lookup(
+    u32 id, u64 epoch, const std::unordered_map<u64, std::shared_ptr<Texture>>& textures) {
     static const TextureSlot none;
-    if (!submission || id == 0 || id >= submission->texture_pool_snapshot.size()) {
+    if (!snapshot || id == 0) {
         return none;
     }
-    const u64 serial = submission->texture_pool_snapshot[id];
+    TextureSlot& slot = slots[id % slots.size()];
+    if (slot.id == id && slot.generation == generation && cleaned_epoch == epoch) {
+        return slot;
+    }
+    if (id >= snapshot->size()) {
+        return none;
+    }
+    const u64 serial = (*snapshot)[id];
     if (serial == 0) {
         return none;
     }
-    TextureSlot& slot = texture_slots[id % texture_slots.size()];
     if (slot.id == id && slot.serial == serial && slot.texture && slot.texture->live) {
+        slot.generation = generation;
         return slot;
     }
-    const auto it = impl.textures.find(serial);
-    if (it == impl.textures.end()) {
+    const auto it = textures.find(serial);
+    if (it == textures.end()) {
         return none;
     }
     const Texture& texture = *it->second;
     const bool valid = texture.storage || IsTextureBuffer(texture);
-    slot = {id, valid ? InfoOfTexture(texture) : TextureInfo{}, serial, it->second};
+    slot = {id, valid ? InfoOfTexture(texture) : TextureInfo{}, serial, it->second, generation};
     return slot;
 }
 
