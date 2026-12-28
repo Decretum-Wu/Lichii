@@ -216,7 +216,13 @@ TEST_CASE("Single Joy-Con 2 input reaches only its own guest rings", "[hid][npad
         controller->DisableConfiguration();
         REQUIRE(controller->IsConnected());
         CHECK(signaled());
-        CHECK(state.style_tag.raw == (single | legacy));
+        CHECK(state.style_tag.raw == single);
+        const Core::HID::VibrationDeviceHandle vibration{
+            .npad_type = side,
+            .npad_id = static_cast<u8>(player),
+            .device_index = left ? Core::HID::DeviceIndex::Left : Core::HID::DeviceIndex::Right,
+        };
+        CHECK(npad->GetVibrationDevice(vibration) != nullptr);
         CHECK(state.assignment_mode == NpadJoyAssignmentMode::Single);
         CHECK(state.applet_footer_type == (left ? AppletFooterUiType::JoyLeftHorizontal
                                                 : AppletFooterUiType::JoyRightHorizontal));
@@ -224,7 +230,7 @@ TEST_CASE("Single Joy-Con 2 input reaches only its own guest rings", "[hid][npad
         REQUIRE(npad->SetSupportedNpadStyleSet(kernel, aruid, static_cast<NpadStyleSet>(0x6000))
                     .IsSuccess());
         CHECK_FALSE(signaled());
-        CHECK(state.style_tag.raw == (single | legacy));
+        CHECK(state.style_tag.raw == single);
         NpadStyleSet request{};
         REQUIRE(npad->GetSupportedNpadStyleSet(kernel, aruid, request).IsSuccess());
         CHECK(request == static_cast<NpadStyleSet>(0x6000));
@@ -288,7 +294,7 @@ TEST_CASE("Single Joy-Con 2 input reaches only its own guest rings", "[hid][npad
         REQUIRE(event->Clear(kernel).IsSuccess());
         REQUIRE(npad->SetSupportedNpadStyleSet(kernel, aruid, single).IsSuccess());
         CHECK(signaled());
-        CHECK(state.style_tag.raw == (single | legacy));
+        CHECK(state.style_tag.raw == single);
         sample();
         CHECK(pad.ReadCurrentEntry().state.npad_buttons.raw == clicks);
         mouse->ReleaseButton(MouseButton::Left);
@@ -352,7 +358,7 @@ TEST_CASE("Single Joy-Con 2 input reaches only its own guest rings", "[hid][npad
     REQUIRE(npad->SetSupportedNpadStyleSet(kernel, aruid, NpadStyleSet::JoyDual2).IsSuccess());
     REQUIRE(select(0x1000));
     sample();
-    CHECK(state.style_tag.raw == (NpadStyleSet::JoyDual | NpadStyleSet::JoyDual2));
+    CHECK(state.style_tag.raw == NpadStyleSet::JoyDual2);
     CHECK(hid.GetJoycon2SensorsPlaced() == 1);
     CHECK(state.joy_dual_lifo.ReadCurrentEntry().state.npad_buttons.raw == NpadButton::L);
 }

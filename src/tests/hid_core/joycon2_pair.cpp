@@ -110,7 +110,7 @@ TEST_CASE("A Joy-Con 2 pair request keeps the JoyDual layout and two connected s
         CHECK(guest_request == NpadStyleSet::JoyDual2);
         REQUIRE(controller->IsConnected());
         CHECK(controller->GetNpadStyleIndex() == NpadStyleIndex::JoyconDual);
-        CHECK(state.style_tag.raw == (NpadStyleSet::JoyDual | NpadStyleSet::JoyDual2));
+        CHECK(state.style_tag.raw == NpadStyleSet::JoyDual2);
         CHECK(state.joy_dual_lifo.ReadCurrentEntry().state.connection_status.raw == 0x15);
     }
 
@@ -136,7 +136,7 @@ TEST_CASE("A Joy-Con 2 pair request keeps the JoyDual layout and two connected s
 
         REQUIRE(npad.SetSupportedNpadStyleSet(kernel, aruid, NpadStyleSet::JoyDual2).IsSuccess());
         CHECK(is_style_event_signaled());
-        CHECK(state.style_tag.raw == (NpadStyleSet::JoyDual | NpadStyleSet::JoyDual2));
+        CHECK(state.style_tag.raw == NpadStyleSet::JoyDual2);
         CHECK(state.joy_dual_lifo.ReadCurrentEntry().state.sampling_number == sample + 1);
         REQUIRE(style_event->Clear(kernel).IsSuccess());
 
@@ -184,7 +184,7 @@ TEST_CASE("A Joy-Con 2 pair request keeps the JoyDual layout and two connected s
                                          .allow_joycon_2_pair = true});
         CHECK(accepted);
         CHECK(controller->IsConnected());
-        CHECK(state.style_tag.raw == (NpadStyleSet::JoyDual | NpadStyleSet::JoyDual2));
+        CHECK(state.style_tag.raw == NpadStyleSet::JoyDual2);
     }
 
     SECTION("Takeover publishes a connected pair for a caller not yet sampled") {
@@ -210,7 +210,7 @@ TEST_CASE("A Joy-Con 2 pair request keeps the JoyDual layout and two connected s
         const auto& next_state = next_memory->npad.npad_entry[NpadIdTypeToIndex(player)].internal_state;
         REQUIRE(next_state.style_tag.raw == NpadStyleSet::None);
         REQUIRE(npad.CompleteJoyDualPairsForTakeover(kernel, next_aruid));
-        CHECK(next_state.style_tag.raw == (NpadStyleSet::JoyDual | NpadStyleSet::JoyDual2));
+        CHECK(next_state.style_tag.raw == NpadStyleSet::JoyDual2);
         CHECK(controller->IsConnected());
     }
 }

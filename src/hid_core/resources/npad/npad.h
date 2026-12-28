@@ -185,18 +185,18 @@ private:
                                                Core::HID::NpadStyleTag supported) const {
             using Core::HID::NpadStyleIndex;
             using Core::HID::NpadStyleSet;
+            // One style bit: GetVibrationDeviceHandles aborts when the shared-memory tag has more.
             switch (type) {
             case NpadStyleIndex::JoyconDual:
                 return HasCompleteJoyDualPair() && supported.RequestsJoyDual2()
-                           ? NpadStyleSet::JoyDual | NpadStyleSet::JoyDual2
+                           ? NpadStyleSet::JoyDual2
                            : NpadStyleSet::JoyDual;
             case NpadStyleIndex::JoyconLeft:
-                return supported.RequestsJoyLeft2() ? NpadStyleSet::JoyLeft | NpadStyleSet::JoyLeft2
+                return supported.RequestsJoyLeft2() ? NpadStyleSet::JoyLeft2
                                                     : NpadStyleSet::JoyLeft;
             case NpadStyleIndex::JoyconRight:
-                return supported.RequestsJoyRight2()
-                           ? NpadStyleSet::JoyRight | NpadStyleSet::JoyRight2
-                           : NpadStyleSet::JoyRight;
+                return supported.RequestsJoyRight2() ? NpadStyleSet::JoyRight2
+                                                     : NpadStyleSet::JoyRight;
             default:
                 return NpadStyleSet::None;
             }
