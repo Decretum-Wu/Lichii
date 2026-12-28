@@ -28,11 +28,14 @@ inline Ipc::Activity GameActivity(std::string_view title, std::string_view versi
     activity.state = title;
     activity.details = version.empty() ? fmt::format("Currently in game | {}", emulator)
                                        : fmt::format("Version {} | {}", version, emulator);
-    activity.large_image = LogoUrl;
-    activity.large_text = emulator;
-    if (!cover_url.empty()) {
-        activity.small_image = cover_url;
-        activity.small_text = title;
+    if (cover_url.empty()) {
+        activity.large_image = LogoUrl;
+        activity.large_text = emulator;
+    } else {
+        activity.large_image = cover_url;
+        activity.large_text = title;
+        activity.small_image = LogoUrl;
+        activity.small_text = emulator;
     }
     activity.start_timestamp = start;
     activity.status_display_type = Ipc::StatusDisplayType::State;

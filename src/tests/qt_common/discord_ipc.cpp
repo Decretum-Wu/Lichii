@@ -495,8 +495,7 @@ private:
 
 } // namespace
 
-TEST_CASE("Lichii Discord activity reserves the badge for the current game's cover",
-          "[discord_ipc]") {
+TEST_CASE("Lichii Discord activity shows the game cover with a Lichii badge", "[discord_ipc]") {
 #ifdef _WIN32
     const std::string path =
         R"(\\.\pipe\lichii-discord-art-test-)" + std::to_string(GetCurrentProcessId());
@@ -526,17 +525,19 @@ TEST_CASE("Lichii Discord activity reserves the badge for the current game's cov
     CHECK(game["state"] == "Mario Kart World");
     CHECK(game["details"] == "Version 1.9.0 | Lichii nightly");
     CHECK(game["timestamps"]["start"] == 1700000000);
-    CHECK(game["assets"]["large_image"] == logo);
-    CHECK(game["assets"]["large_text"] == "Lichii nightly");
-    CHECK(game["assets"]["small_image"] == cover);
-    CHECK(game["assets"]["small_text"] == "Mario Kart World");
+    CHECK(game["assets"]["large_image"] == cover);
+    CHECK(game["assets"]["large_text"] == "Mario Kart World");
+    CHECK(game["assets"]["small_image"] == logo);
+    CHECK(game["assets"]["small_text"] == "Lichii nightly");
 
     const auto next = nlohmann::json::parse(frames[2].body)["args"]["activity"];
     const auto idle = nlohmann::json::parse(frames[3].body)["args"]["activity"];
     CHECK(next["state"] == "Other game");
     CHECK(next["details"] == "Currently in game | Lichii build-1");
+    CHECK(next["assets"]["large_text"] == "Lichii build-1");
     CHECK_FALSE(idle.contains("state"));
     CHECK(idle["details"] == "Currently not in game | Lichii build-1");
+    CHECK(idle["assets"]["large_text"] == "Lichii is an emulator for the Nintendo Switch");
     for (const auto* activity : {&next, &idle}) {
         const auto& assets = activity->at("assets");
         CHECK(assets.at("large_image") == logo);
