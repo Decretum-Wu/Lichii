@@ -109,6 +109,14 @@ TEST_CASE("Legacy pending draws retain the async heuristic", "[video_core][async
     REQUIRE_FALSE(Vulkan::CanDiscardPendingDraw(false, false, 0, 0));
 }
 
+TEST_CASE("Pending draws with side effects wait for their pipeline", "[video_core][async_draw]") {
+    REQUIRE_FALSE(Vulkan::CanDiscardPendingDraw(false, true, 0, 0, false, true));
+    REQUIRE_FALSE(Vulkan::CanDiscardPendingDraw(false, false, 1024, 1024, false, true));
+    REQUIRE(Vulkan::CanDiscardPendingDraw(false, false, 1024, 1024, false, false));
+    REQUIRE_FALSE(Vulkan::CanDiscardPendingDraw(true, true, 0, 0, true, true));
+    REQUIRE(Vulkan::CanDiscardPendingDraw(true, true, 0, 0, true, false));
+}
+
 TEST_CASE("Pending mesh draws keep storage writes, occlusion counts and emulated draws",
           "[video_core][async_draw][native_pending]") {
     REQUIRE(Vulkan::NativeMeshAllowsSkip(false, false, false));
