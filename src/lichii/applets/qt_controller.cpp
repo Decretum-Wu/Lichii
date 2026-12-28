@@ -9,6 +9,7 @@
 #include <QFile>
 
 #include "common/assert.h"
+#include "common/logging.h"
 #include "common/settings.h"
 #include "common/settings_enums.h"
 #include "common/string_util.h"
@@ -430,6 +431,10 @@ void QtControllerSelectorDialog::SetSupportedControllers() {
 
 void QtControllerSelectorDialog::SetEmulatedControllers(std::size_t player_index) {
     const auto npad_style_set = system.HIDCore().GetSupportedStyleTag();
+    if (player_index == 0) {
+        LOG_INFO(Service_HID, "Controller Applet selector: active_styles={:#010x}",
+                 static_cast<u32>(npad_style_set.raw));
+    }
     auto& pairs = index_controller_type_pairs[player_index];
 
     pairs.clear();
