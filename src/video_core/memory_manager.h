@@ -277,6 +277,13 @@ public:
         return gpu_addr < address_space_size;
     }
 
+    /// True when `size` bytes starting at `gpu_addr` lie inside the GPU address space. Block
+    /// reads past it serve zeros, so callers sizing a buffer by a guest value can refuse the
+    /// read instead of allocating for data that cannot exist.
+    bool IsRangeWithinGPUAddressSpace(GPUVAddr gpu_addr, std::size_t size) const {
+        return IsWithinGPUAddressRange(gpu_addr) && size <= address_space_size - gpu_addr;
+    }
+
     PTEKind GetPageKind(GPUVAddr gpu_addr) const;
 
     size_t GetMemoryLayoutSize(GPUVAddr gpu_addr,
@@ -395,13 +402,14 @@ private:
 
     inline EntryType GetEntry(size_t position, bool is_big_page) const;
     inline void SetEntry(size_t position, EntryType entry, bool is_big_page);
+    /// Whether any small page of the big page that holds gpu_addr is mapped.
+    inline bool HasMappedSmallPages(GPUVAddr gpu_addr) const;
 
     Common::MultiLevelPageTable<u32> page_table;
     Common::RangeMap<GPUVAddr, PTEKind> kind_map;
     Common::SparseLargeVector<u32> big_page_table_dev;
 
     std::vector<u64> big_page_continuous;
-    boost::container::small_vector<std::pair<DAddr, std::size_t>, 32> page_stash{};
     boost::container::small_vector<std::pair<DAddr, std::size_t>, 32> page_stash2{};
 
     bool native_tiling{};

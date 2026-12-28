@@ -15,6 +15,7 @@
 #include <fmt/format.h>
 
 #include "video_core/nx2_profile.h"
+#include "video_core/nx2_render_progress.h"
 #include "video_core/renderer_vulkan/pipeline_build_failure.h"
 #include "video_core/renderer_vulkan/pipeline_build_trace.h"
 #include "video_core/renderer_vulkan/pipeline_helper.h"
@@ -764,6 +765,17 @@ ComputePipeline::ConfigureResult ComputePipeline::Configure(
             }
         }
         shadow = texture_runtime.CreateByteAddressedShadow(target_view);
+        if (!shadow) {
+            static std::atomic<u32> refused{};
+            if (refused.fetch_add(1, std::memory_order_relaxed) < 32) {
+                LOG_ERROR(Render_Vulkan,
+                          "No device memory for the R32 copy of R16 image {:#x} ({}x{}); dispatch "
+                          "{:016x} skipped",
+                          target->gpu_addr, target->info.size.width, target->info.size.height,
+                          ShaderHash());
+            }
+            return ConfigureResult::Skipped;
+        }
     }
 
     buffer_cache.UnbindComputeTextureBuffers();
@@ -1085,6 +1097,7 @@ ComputePipeline::ConfigureResult ComputePipeline::FinishConfigure(
         // Wait for the pipeline to be built
         scheduler.Record([this](vk::CommandBuffer) {
             const VideoCommon::Nx2Profile::Scope scope{VideoCommon::Nx2Profile::Zone::PipelineWait};
+            const VideoCommon::Nx2PipelineHold hold;
             const auto begin = std::chrono::steady_clock::now();
             if (jobs) {
                 // Raised to NeedNow, and built here unless a driver worker builds it already

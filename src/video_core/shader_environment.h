@@ -67,6 +67,8 @@ public:
 
     [[nodiscard]] u64 ReadInstruction(u32 address) final;
 
+    [[nodiscard]] u32 ProgramSizeLimit() const override;
+
     [[nodiscard]] u32 TranslateProgramAddress(u32 address) const override;
 
     [[nodiscard]] bool IsNativeProgram() const override;
@@ -96,6 +98,9 @@ public:
     [[nodiscard]] size_t CachedSizeBytes() const noexcept;
 
     [[nodiscard]] size_t ReadSizeBytes() const noexcept;
+
+    /// Whether every instruction read is within the largest program from the start address
+    [[nodiscard]] bool ReadInsideProgram() const noexcept;
 
     [[nodiscard]] size_t SourceSizeBytes() const noexcept {
         return native_source_size;
@@ -352,6 +357,7 @@ struct GuessMissing {
     Shader::TexturePixelFormat pixel_format{static_cast<Shader::TexturePixelFormat>(16)};
     bool storage_pointer_bank0{true};  ///< Bank 0 always held storage pointers in the test title's records
     bool storage_pointer_other{false}; ///< Banks 1-4 never did (95% identical SPIR-V offline)
+    bool low_only_local_memory{};
 };
 
 class FileEnvironment final : public Shader::Environment {
@@ -377,6 +383,8 @@ public:
     [[nodiscard]] size_t MemorySize() const;
 
     [[nodiscard]] u64 ReadInstruction(u32 address) override;
+
+    [[nodiscard]] u32 ProgramSizeLimit() const override;
 
     [[nodiscard]] u32 TranslateProgramAddress(u32 address) const override;
 

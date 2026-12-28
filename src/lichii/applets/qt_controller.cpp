@@ -9,6 +9,7 @@
 #include <QFile>
 
 #include "common/assert.h"
+#include "common/logging.h"
 #include "common/settings.h"
 #include "common/settings_enums.h"
 #include "common/string_util.h"
@@ -430,6 +431,10 @@ void QtControllerSelectorDialog::SetSupportedControllers() {
 
 void QtControllerSelectorDialog::SetEmulatedControllers(std::size_t player_index) {
     const auto npad_style_set = system.HIDCore().GetSupportedStyleTag();
+    if (player_index == 0) {
+        LOG_INFO(Service_HID, "Controller Applet selector: active_styles={:#010x}",
+                 static_cast<u32>(npad_style_set.raw));
+    }
     auto& pairs = index_controller_type_pairs[player_index];
 
     pairs.clear();
@@ -713,25 +718,15 @@ QtControllerSelector::QtControllerSelector(MainWindow& parent) {
             &MainWindow::ControllerSelectorReconfigureControllers, Qt::QueuedConnection);
     connect(this, &QtControllerSelector::MainWindowRequestExit, &parent,
             &MainWindow::ControllerSelectorRequestExit, Qt::QueuedConnection);
-    connect(&parent, &MainWindow::ControllerSelectorReconfigureFinished, this,
-            &QtControllerSelector::MainWindowReconfigureFinished, Qt::QueuedConnection);
 }
 
 QtControllerSelector::~QtControllerSelector() = default;
 
 void QtControllerSelector::Close() const {
-    callback = {};
     emit MainWindowRequestExit();
 }
 
 void QtControllerSelector::ReconfigureControllers(
-    ReconfigureCallback callback_, const Core::Frontend::ControllerParameters& parameters) const {
-    callback = std::move(callback_);
-    emit MainWindowReconfigureControllers(parameters);
-}
-
-void QtControllerSelector::MainWindowReconfigureFinished(bool is_success) {
-    if (callback) {
-        callback(is_success);
-    }
+    ReconfigureCallback callback, const Core::Frontend::ControllerParameters& parameters) const {
+    emit MainWindowReconfigureControllers(parameters, callback);
 }

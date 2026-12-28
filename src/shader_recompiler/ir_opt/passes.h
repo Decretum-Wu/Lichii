@@ -18,6 +18,8 @@ struct HostTranslateInfo;
 namespace Shader::Optimization {
 
 void CollectShaderInfoPass(Environment& env, IR::Program& program);
+/// Sets Info::storage_buffer_array, once the program's storage buffers and info are final.
+void ChooseStorageBufferArray(IR::Program& program, const HostTranslateInfo& host_info);
 void ConditionalBarrierPass(IR::Program& program, u32 max_shared_memory_size);
 void ConstantPropagationPass(Environment& env, IR::Program& program);
 void DeadCodeEliminationPass(IR::Program& program);
@@ -51,6 +53,8 @@ void LimitSharedStageSampledTextureArrays(std::span<IR::Program* const> programs
                                           u32 auxiliary_resources);
 void LayerPass(IR::Program& program, const HostTranslateInfo& host_info);
 void VendorWorkaroundPass(IR::Program& program);
+/// Workaround for a driver that returns the wrong operand of a merge (NVIDIA)
+void MergeLeftoverPass(IR::Program& program);
 void VerificationPass(const IR::Program& program);
 void WarpSharedOrderPass(IR::Program& program);
 bool HasBrokenPattern(const IR::Program& program);

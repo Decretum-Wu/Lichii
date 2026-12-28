@@ -1,6 +1,10 @@
+// SPDX-FileCopyrightText: Copyright 2026 Eglantine Emulator Project
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 // SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+// SPDX-FileCopyrightText: Copyright 2021 yuzu Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include "common/alignment.h"
@@ -8,6 +12,7 @@
 #include "shader_recompiler/frontend/ir/modifiers.h"
 #include "shader_recompiler/frontend/ir/program.h"
 #include "shader_recompiler/frontend/ir/value.h"
+#include "shader_recompiler/host_translate_info.h"
 #include "shader_recompiler/ir_opt/passes.h"
 #include "shader_recompiler/shader_info.h"
 
@@ -66,10 +71,15 @@ u32 GetElementSize(IR::Type& used_type, Shader::IR::Opcode opcode) {
 }
 
 void GetPatch(Info& info, IR::Patch patch) {
-    if (!IR::IsGeneric(patch)) {
-        throw NotImplementedException("Reading non-generic patch {}", patch);
+    if (IR::IsGeneric(patch)) {
+        info.uses_patches.at(IR::GenericPatchIndex(patch)) = true;
+    } else if (patch <= IR::Patch::TessellationLodBottom) {
+        info.loads_tess_level_outer = true;
+    } else if (patch <= IR::Patch::TessellationLodInteriorV) {
+        info.loads_tess_level_inner = true;
+    } else {
+        throw NotImplementedException("Read patch {}", patch);
     }
-    info.uses_patches.at(IR::GenericPatchIndex(patch)) = true;
 }
 
 void SetPatch(Info& info, IR::Patch patch) {
@@ -927,14 +937,44 @@ void GatherInfoFromHeader(Environment& env, Info& info, const VaryingState& dire
         return;
     }
     if (info.loads_indexed_attributes) {
-        // These system inputs have no fallback in the SPIR-V backend: an instruction that reads
-        // one directly needs it declared. The header lists what an indexed load can reach; it
-        // must not clear a direct read it leaves out, as a program without an indexed load keeps
-        // it. Generics are left to the header: the backends read an undeclared generic as a
-        // constant.
-        const auto set_system_input{[&info](IR::Attribute attribute, bool listed) {
-            info.loads.Set(attribute, listed || info.loads[attribute]);
+        // The header lists what an indexed load can reach, and the indexed loads read only
+        // position and generics. A system input it lists is only declared, so it is taken only in
+        // a stage that can have it: elsewhere Vulkan doesn't allow it. A direct read of a system
+        // input is kept whether the header lists it or not, as a program without an indexed load
+        // keeps it: the SPIR-V backend has no fallback for these, and an instruction that reads
+        // one needs it declared. Generics are left to the header: the backends read an undeclared
+        // generic as a constant.
+        const auto stage_has_input{[stage](IR::Attribute attribute) {
+            if (stage == Stage::Task || stage == Stage::Mesh) {
+                return true;
+            }
+            const bool vertex{stage == Stage::VertexA || stage == Stage::VertexB};
+            switch (attribute) {
+            case IR::Attribute::PrimitiveId:
+            case IR::Attribute::PositionX:
+            case IR::Attribute::PositionY:
+            case IR::Attribute::PositionZ:
+            case IR::Attribute::PositionW:
+                return !vertex;
+            case IR::Attribute::Layer:
+            case IR::Attribute::PointSpriteS:
+            case IR::Attribute::PointSpriteT:
+                return false; // fragment inputs, and fragment programs returned above
+            case IR::Attribute::TessellationEvaluationPointU:
+            case IR::Attribute::TessellationEvaluationPointV:
+                return stage == Stage::TessellationEval;
+            case IR::Attribute::InstanceId:
+            case IR::Attribute::VertexId:
+                return vertex;
+            default:
+                return true;
+            }
         }};
+        const auto set_system_input{
+            [&info, &stage_has_input](IR::Attribute attribute, bool listed) {
+                info.loads.Set(attribute,
+                               (listed && stage_has_input(attribute)) || info.loads[attribute]);
+            }};
         for (size_t index = 0; index < IR::NUM_GENERICS; ++index) {
             const IR::Attribute attribute{IR::Attribute::Generic0X + index * 4};
             const auto mask = header.vtg.InputGeneric(index);
@@ -1212,9 +1252,30 @@ void CollectShaderInfoPass(Environment& env, IR::Program& program) {
             }
         }
     }
+    // With native global bounds, the routes read the 8-byte pointer of every bound storage buffer
+    // from its constant buffer. A buffer bound for an access a later pass removed keeps its
+    // descriptor while the reads that declared or sized its constant buffer can be gone, so
+    // declare and size them from the descriptors.
+    if (info.native_global_bounds && info.uses_global_memory) {
+        for (const StorageBufferDescriptor& desc : info.storage_buffers_descriptors) {
+            AddConstantBufferDescriptor(info, desc.cbuf_index, 1);
+            u32& size{info.constant_buffer_used_sizes[desc.cbuf_index]};
+            size = Common::AlignUp((std::max)(size, desc.cbuf_offset + 8), 16u);
+        }
+    }
     GatherInfoFromHeader(env, info, direct_stores);
     MarkRoutedGlobalWriteDescriptors(program);
     info.position_on_far_plane = program.stage == Stage::VertexB && PositionOnFarPlane(program);
+}
+
+void ChooseStorageBufferArray(IR::Program& program, const HostTranslateInfo& host_info) {
+    Info& info{program.info};
+    // A CAS loop takes the buffer as an argument, and a pointer into an array can only be passed
+    // as a variable pointer.
+    info.storage_buffer_array = host_info.index_storage_buffer_array &&
+                                program.stage == Stage::Compute && info.uses_global_memory &&
+                                info.storage_buffers_descriptors.size() > 1 &&
+                                !UsesStorageCasLoops(info);
 }
 
 } // namespace Shader::Optimization
