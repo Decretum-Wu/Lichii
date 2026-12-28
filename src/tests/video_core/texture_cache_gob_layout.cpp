@@ -6450,6 +6450,46 @@ TEST_CASE("A layer stride smaller than the layer stays inside the image's bytes"
     CHECK(std::all_of(f.bytes + end, f.bytes + end + 0x1000, [](u8 byte) { return byte == 0xEE; }));
 }
 
+TEST_CASE("A target of several layers without a stride has them one after the other",
+          "[video_core][texture_cache][array_level_target]") {
+    using namespace VideoCommon;
+    using Tegra::Engines::Maxwell3D;
+    constexpr s32 layers = 3;
+    const bool depth = GENERATE(false, true);
+    CAPTURE(depth);
+    const auto info = [&](u32 count) {
+        if (depth) {
+            Maxwell3D::Regs::Zeta zeta{};
+            zeta.format = Tegra::DepthFormat::Z32_FLOAT;
+            zeta.tile_mode.block_height.Assign(3);
+            Maxwell3D::Regs::ZetaSize size{};
+            size.width = 128;
+            size.height = 128;
+            size.depth.Assign(count);
+            return ImageInfo{zeta, size, Tegra::Texture::MsaaMode::Msaa1x1};
+        }
+        Maxwell3D::Regs::RenderTargetConfig target{};
+        target.format = Tegra::RenderTargetFormat::A8B8G8R8_UNORM;
+        target.width = 128;
+        target.height = 128;
+        target.depth.Assign(count);
+        target.tile_mode.block_height.Assign(3);
+        return ImageInfo{target, Tegra::Texture::MsaaMode::Msaa1x1};
+    };
+    const ImageInfo target = info(layers);
+    REQUIRE(target.resources == SubresourceExtent{.levels = 1, .layers = layers});
+    CHECK(target.layer_stride == 128 * 128 * 4);
+    CHECK(target.maybe_unaligned_layer_stride == 128 * 128 * 4);
+    CHECK(CalculateGuestSizeInBytes(target) == layers * 128 * 128 * 4);
+    const ImageBase image{target, 0x100000, 0x10000};
+    for (s32 layer = 0; layer < layers; ++layer) {
+        CHECK(image.TryFindBase(0x100000 + layer * 128 * 128 * 4) ==
+              SubresourceBase{.level = 0, .layer = layer});
+    }
+    // One layer has none to tell, and it still fits any array.
+    CHECK(info(1).layer_stride == 0);
+}
+
 TEST_CASE("A texture of a multisampled target's samples gets what each frame drew",
           "[video_core][texture_cache][msaa_alias]") {
     using namespace VideoCommon;
