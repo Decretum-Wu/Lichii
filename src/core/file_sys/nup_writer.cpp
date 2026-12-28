@@ -829,6 +829,11 @@ private:
                 loader->ReadControlData(control) == Loader::ResultStatus::Success) {
                 have_control = true;
                 if (std::ranges::none_of(tlvs, [](const auto& tlv) { return tlv.first == TlvNacp; })) {
+                    if (index != target) {
+                        // A fallback control belongs to another package; its version is not
+                        // the target package's display version.
+                        control.raw.version_string.fill('\0');
+                    }
                     tlvs.emplace_back(TlvNacp, control.GetRawBytes());
                 }
                 if (const auto name = control.GetApplicationName(); !name.empty()) {

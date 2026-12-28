@@ -6,6 +6,7 @@
 #include <array>
 #include <atomic>
 #include <chrono>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
@@ -1573,6 +1574,135 @@ TEST_CASE("NUP metadata edit follows the update Add-Ons leave on", "[nup][metada
         INFO(error);
         REQUIRE(FileSys::Nup::ProbeNupMetadata(standalone).display_version == "6.6.6");
         REQUIRE(loader_version(standalone) == "6.6.6");
+    }
+}
+
+TEST_CASE("NUP base without its own control data does not present an update's version",
+          "[nup][nup-control-identity]") {
+    TempDir tmp;
+    const auto root = tmp.path / "Game";
+    const auto update = root / "updates/65536";
+    const std::string update_icon = "update icon bytes";
+    Put(root / "base/exefs/main", "base main");
+    Put(root / "base/exefs/main.npdm", Npdm(TitleId));
+    Put(root / "base/romfs/base.bin", "base");
+    Put(update / "exefs/main", "update main");
+    Put(update / "exefs/main.npdm", Npdm(TitleId));
+    Put(update / "romfs/update.bin", "update");
+    Put(update / "icon_AmericanEnglish.dat", update_icon);
+
+    FileSys::NACP update_source;
+    update_source.raw.save_data_owner_id = TitleId;
+    std::memcpy(update_source.raw.language_entries.language_entries[0].application_name.data(),
+                "Update Name", 11);
+    std::memcpy(update_source.raw.language_entries.language_entries[0].developer_name.data(),
+                "Update Publisher", 16);
+    update_source.raw.version_string = {'1', '.', '1', '.', '0'};
+    const auto update_nacp = update_source.GetRawBytes();
+    Put(update / "exefs/control.nacp",
+        {reinterpret_cast<const char*>(update_nacp.data()), update_nacp.size()});
+    update_source.raw.version_string.fill('\0');
+    const auto cleared_update_nacp = update_source.GetRawBytes();
+
+    FileSys::NACP base_source;
+    base_source.raw.save_data_owner_id = TitleId;
+    std::memcpy(base_source.raw.language_entries.language_entries[0].application_name.data(),
+                "Base Name", 9);
+    std::memcpy(base_source.raw.language_entries.language_entries[0].developer_name.data(),
+                "Base Publisher", 14);
+    base_source.raw.version_string = {'1', '.', '0', '.', '0'};
+    const auto base_nacp = base_source.GetRawBytes();
+
+    const auto previous_disabled = Settings::values.disabled_addons;
+    SCOPE_EXIT { Settings::values.disabled_addons = previous_disabled; };
+    Settings::values.disabled_addons.erase(TitleId);
+
+    std::string expected_version;
+    std::string expected_nacp_version;
+    std::string expected_title;
+    std::string expected_publisher;
+    std::vector<u8> expected_nacp;
+    bool expect_icon = true;
+    bool expect_update_boot = false;
+
+    SECTION("update enabled") {
+        expected_version = "1.1.0";
+        expected_nacp_version = "1.1.0";
+        expected_title = "Update Name";
+        expected_publisher = "Update Publisher";
+        expected_nacp = update_nacp;
+        expect_update_boot = true;
+    }
+    SECTION("all updates off, base has no control data or version tag") {
+        Settings::values.disabled_addons[TitleId] = {"Update"};
+        expected_title = "Update Name";
+        expected_publisher = "Update Publisher";
+        expected_nacp = cleared_update_nacp;
+    }
+    SECTION("all updates off, base has its own version tag") {
+        Put(root / "base/romfs/System/Resource/ResourceSizeTable.Product.100.rsizetable", "rst");
+        Settings::values.disabled_addons[TitleId] = {"Update"};
+        expected_version = "1.0.0";
+        expected_title = "Update Name";
+        expected_publisher = "Update Publisher";
+        expected_nacp = cleared_update_nacp;
+    }
+    SECTION("all updates off, base has its own control data") {
+        Put(root / "base/control.nacp",
+            {reinterpret_cast<const char*>(base_nacp.data()), base_nacp.size()});
+        Settings::values.disabled_addons[TitleId] = {"Update"};
+        expected_version = "1.0.0";
+        expected_nacp_version = "1.0.0";
+        expected_title = "Base Name";
+        expected_publisher = "Base Publisher";
+        expected_nacp = base_nacp;
+    }
+    SECTION("no update bundled, base has no control data") {
+        fs::remove_all(root / "updates");
+        expected_title = "Game";
+        expected_publisher = "";
+        expect_icon = false;
+    }
+    SECTION("no update bundled, base has its own control data") {
+        fs::remove_all(root / "updates");
+        Put(root / "base/control.nacp",
+            {reinterpret_cast<const char*>(base_nacp.data()), base_nacp.size()});
+        expected_version = "1.0.0";
+        expected_nacp_version = "1.0.0";
+        expected_title = "Base Name";
+        expected_publisher = "Base Publisher";
+        expected_nacp = base_nacp;
+        expect_icon = false;
+    }
+
+    const auto archive = tmp.path / "Game.nup";
+    REQUIRE(FileSys::Nup::PackDump(root, archive) == FileSys::Nup::PackResult::Success);
+    FileSys::RealVfsFilesystem real;
+    Loader::AppLoader_NUP loader{real.OpenFile(archive.string(), FileSys::OpenMode::Read)};
+    std::string version;
+    (void)loader.ReadDisplayVersion(version);
+    CHECK(version == expected_version);
+    FileSys::NACP control;
+    REQUIRE(loader.ReadControlData(control) == Loader::ResultStatus::Success);
+    CHECK(control.GetVersionString() == expected_nacp_version);
+    CHECK(control.GetApplicationName() == expected_title);
+    CHECK(control.GetDeveloperName() == expected_publisher);
+    if (!expected_nacp.empty()) {
+        const bool raw_matches = control.GetRawBytes() == expected_nacp;
+        CHECK(raw_matches);
+    }
+    std::vector<u8> icon;
+    if (expect_icon) {
+        REQUIRE(loader.ReadIcon(icon) == Loader::ResultStatus::Success);
+        CHECK(std::string(icon.begin(), icon.end()) == update_icon);
+    } else {
+        CHECK(loader.ReadIcon(icon) == Loader::ResultStatus::ErrorNoIcon);
+    }
+    CHECK(FileSys::Nup::ProbeNupMetadata(archive).display_version == expected_version);
+    if (expect_update_boot) {
+        CHECK(loader.ReadContainerUpdateVersion() == expected_version);
+    } else {
+        CHECK_FALSE(loader.ReadContainerUpdateVersion());
     }
 }
 
