@@ -108,6 +108,9 @@
 #include "configuration/flyhigh_panel.h"
 #endif
 #include "configuration/configure_input.h"
+#ifdef HAS_LSFG4
+#include "configuration/lsfg4_panel.h"
+#endif
 #include "configuration/configure_network.h"
 #include "configuration/configure_per_game.h"
 #include "configuration/configure_profile_manager.h"
@@ -1760,6 +1763,11 @@ void MainWindow::InitializeWidgets() {
     frame_gen->addSeparator();
     QAction* flyhigh_settings = nullptr;
     for (const auto& [type, text] : ConfigurationShared::frame_gen_type_texts_map) {
+#ifndef HAS_LSFG4
+        if (type == Settings::FrameGenType::Lsfg4) {
+            continue;
+        }
+#endif
 #ifndef EGLANTINE_STREAMLINE
         if (type == Settings::FrameGenType::NvidiaDlssG) {
             continue;
@@ -1805,6 +1813,21 @@ void MainWindow::InitializeWidgets() {
         }
 #endif
     }
+
+#ifdef HAS_LSFG4
+    auto* model = frame_gen->addAction(tr("Lossless Scaling models…"), this, [this] {
+        if (!emulation_running && !PcTrial::SettingsLocked()) {
+            Lsfg4Panel::OpenDialog(this);
+        }
+    });
+    connect(frame_gen, &QMenu::aboutToShow, model, [this, model] {
+        const auto type = Settings::values.frame_gen_type.GetValue();
+        model->setVisible(
+            Settings::values.frame_gen.GetValue() &&
+            (type == Settings::FrameGenType::Lsfg || type == Settings::FrameGenType::Lsfg4));
+        model->setEnabled(!emulation_running && !PcTrial::SettingsLocked());
+    });
+#endif
 
     QMenu* effects = nullptr;
 #ifdef HAS_RESHADE
@@ -8639,6 +8662,8 @@ void MainWindow::UpdateStatusBar() {
         fullscreen_shader_active = enabled && left > 0;
     }
 
+    // The performance overlay reads both status strings from this sample.
+    UpdateFrameGenButton();
     emit statsUpdated(results, shader_notify);
 
     QString fpsText = tr("Game: %1 FPS").arg(std::round(results.average_game_fps), 0, 'f', 0);
@@ -8679,7 +8704,6 @@ void MainWindow::UpdateStatusBar() {
                                                     : QString{});
     ingame_bar->SetStats(results.average_game_fps, frame_gen_fps, results.frametime * 1000.0,
                          at_target, session_status_text);
-    UpdateFrameGenButton();
     UpdateInGameGraphicsSummary();
 }
 
@@ -8833,22 +8857,35 @@ void MainWindow::UpdateFrameGenButton() {
     const bool flyhigh_fallback = selected_type == Settings::FrameGenType::FlyHigh &&
                                   emulation_running &&
                                   frame_gen_state == VideoCore::FrameGenState::MissingFlyHigh;
-    const Settings::FrameGenType shown_type =
-        dlssg_fallback || flyhigh_fallback ? Settings::FrameGenType::OpticalFlow : selected_type;
+    const bool lsfg4_fallback = selected_type == Settings::FrameGenType::Lsfg4 &&
+                                emulation_running &&
+                                frame_gen_state == VideoCore::FrameGenState::Lsfg4Fallback;
+    const Settings::FrameGenType shown_type = dlssg_fallback || flyhigh_fallback || lsfg4_fallback
+                                                  ? Settings::FrameGenType::OpticalFlow
+                                                  : selected_type;
     const QString& type_text =
         ConfigurationShared::frame_gen_type_texts_map.find(shown_type)->second;
     const QString type = shown_type == Settings::FrameGenType::NvidiaDlssG
                              ? QStringLiteral("DLSS-G")
                              : ConfigurationShared::TranslateMapText(translator, type_text).toUpper();
-    const u32 target_rate = Settings::values.frame_gen_target_rate.GetValue();
-    const QString mode = target_rate == 0
-                             ? tr("%1 ×%2").arg(type).arg(Settings::FrameGenMultiplier())
-                             : tr("%1 Auto").arg(type);
-    const QString target = target_rate == 0
-                               ? QString()
-                               : tr(" It adds up to %1 frames per game frame to reach %2 FPS.")
-                                     .arg(Settings::MAX_FRAME_GEN_MULTIPLIER - 1)
-                                     .arg(target_rate);
+    u32 target_rate = Settings::values.frame_gen_target_rate.GetValue();
+    u32 multiplier = Settings::FrameGenMultiplier();
+#ifdef EGLANTINE_STREAMLINE
+    if (emulation_running && frame_gen_state == VideoCore::FrameGenState::NvidiaFrameGen) {
+        // DLSS-G has its own hardware limit and doesn't use the target-rate pacer.
+        multiplier = Vulkan::Streamline::FrameGenGenerated() + 1;
+        target_rate = 0;
+    }
+#endif
+    const QString mode =
+        target_rate == 0 ? tr("%1 ×%2").arg(type).arg(multiplier) : tr("%1 Auto").arg(type);
+    const QString target =
+        target_rate == 0 ? QString()
+        : shown_type == Settings::FrameGenType::Lsfg4
+            ? tr(" LSFG 4.0 adds up to one frame per game frame to reach %1 FPS.").arg(target_rate)
+            : tr(" It adds up to %1 frames per game frame to reach %2 FPS.")
+                  .arg(Settings::MAX_FRAME_GEN_MULTIPLIER - 1)
+                  .arg(target_rate);
 
     if (!emulation_running) {
         frame_gen_status_text = mode;
@@ -8870,20 +8907,26 @@ void MainWindow::UpdateFrameGenButton() {
         unavailable = tr("This build was compiled without frame generation.");
         break;
     case VideoCore::FrameGenState::UnsupportedGpu:
-        unavailable = tr("This GPU lacks Vulkan features LSFG needs (Vulkan memory model and null "
-                         "descriptors). Lichii Optical Flow Frame Generation may still work.");
+        unavailable = tr("This GPU lacks a Vulkan feature required by LSFG. "
+                         "Try Lichii Optical Flow Frame Generation.");
         break;
     case VideoCore::FrameGenState::UnsupportedSurface:
         unavailable = tr("This GPU can't write to the window's swapchain format from a shader, so "
                          "generated frames can't be presented.");
         break;
     case VideoCore::FrameGenState::MissingLosslessDll:
+#ifdef HAS_LSFG4
+        unavailable = tr("Check LSFG 3.1 in Graphics → Frame rate. Import Lossless.dll from "
+                         "your Steam copy of Lossless Scaling.");
+#else
         unavailable = tr("LSFG needs Lossless.dll from Lossless Scaling in the \"lossless\" folder "
                          "of the user directory. It is missing or could not be loaded.");
+#endif
         break;
     case VideoCore::FrameGenState::NvidiaFrameGen:
         break;
     case VideoCore::FrameGenState::MissingFlyHigh:
+    case VideoCore::FrameGenState::Lsfg4Fallback:
         break;
     }
 
@@ -8896,8 +8939,10 @@ void MainWindow::UpdateFrameGenButton() {
     }
 
     const QString fallback =
-        dlssg_fallback ? tr(" NVIDIA DLSS Frame Generation can't run for this game or setup, so "
-                            "Lichii Optical Flow Frame Generation runs instead; the log says why.")
+        dlssg_fallback   ? tr(" NVIDIA DLSS Frame Generation can't run for this game or setup, so "
+                                "Lichii Optical Flow Frame Generation runs instead; the log says why.")
+        : lsfg4_fallback ? tr(" LSFG 4.0 is unavailable. Check Lossless Scaling in Graphics, "
+                              "SDR output and the log. Lichii Optical Flow is running instead.")
         : flyhigh_fallback
             ? tr(" FlyHigh can't run yet (its model is not downloaded, or the log says why), so "
                  "Lichii Optical Flow runs instead. Use the gear next to FlyHigh to open its "

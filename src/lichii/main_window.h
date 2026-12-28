@@ -209,6 +209,11 @@ public:
         return frame_gen_fps;
     }
 
+    /// Effective backend and multiplier, including fallbacks and idle periods.
+    [[nodiscard]] const QString& FrameGenStatusText() const {
+        return frame_gen_status_text;
+    }
+
     /// What NVIDIA DLSS ran as since the last status bar update, empty when it didn't run
     [[nodiscard]] const QString& DlssStatusText() const {
         return dlss_status_text;

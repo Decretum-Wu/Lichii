@@ -376,9 +376,10 @@ std::unique_ptr<TranslationMap> InitializeTranslations(QObject* parent) {
     INSERT(Settings, bg_blue, QString(), QString());
 
     INSERT(Settings, frame_gen, tr("Enable Frame Generation"),
-           tr("Generates intermediate frames for smoother motion. Requires Vulkan.\n"
-              "Optical Flow Interpolation is built in. LSFG requires Lossless.dll in the "
-              "user directory's lossless folder."));
+           tr("Adds frames for smoother motion. This does not speed up the game and can delay "
+              "your inputs. Requires Vulkan.\n"
+              "Optical Flow Interpolation is built in. For LSFG, import Lossless.dll in Graphics. "
+              "If there is no import button, put the file in the user directory's lossless folder."));
     INSERT(Settings, frame_gen_type, tr("Frame Generation Type"),
            tr("Lichii Optical Flow Frame Generation is built in and runs on any GPU.\nFlyHigh needs a compatible Vulkan driver and a one-time model "
               "download. It falls back to Lichii Optical Flow when unavailable.\nNVIDIA "
@@ -815,6 +816,7 @@ std::unique_ptr<ComboboxTranslationMap> ComboboxEnumeration(QObject* parent) {
              PAIR(FrameGenType, OpticalFlow, tr("Lichii Optical Flow Frame Generation")),
              PAIR(FrameGenType, NvidiaDlssG, tr("NVIDIA DLSS Frame Generation")),
              PAIR(FrameGenType, FlyHigh, tr("FlyHigh")),
+             PAIR(FrameGenType, Lsfg4, tr("Lossless Scaling (LSFG 4.0)")),
          }});
     translations->insert({Settings::EnumMetadata<Settings::ScalingFilter>::Index(),
                           {

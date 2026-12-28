@@ -371,6 +371,28 @@ function(lichii_add_version_info target description file_name)
     target_sources(${target} PRIVATE ${rc})
 endfunction()
 
+if (ENABLE_LSFG4)
+    get_target_property(lsfg4_source lsfg4 SOURCE_DIR)
+    get_target_property(lsfg4_notices lsfg4 LICHII_NOTICES)
+    set(lsfg4_bin "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}")
+    get_property(multi_config GLOBAL PROPERTY GENERATOR_IS_MULTI_CONFIG)
+    if (multi_config)
+        string(APPEND lsfg4_bin "/$<CONFIG>")
+    endif()
+    add_custom_target(lsfg4_notices)
+    foreach(notice IN LISTS lsfg4_notices)
+        get_filename_component(subdir "${notice}" DIRECTORY)
+        set(dest "licenses/lsfg4-vk/${subdir}")
+        add_custom_command(TARGET lsfg4_notices POST_BUILD
+            COMMAND ${CMAKE_COMMAND} -E make_directory "${lsfg4_bin}/${dest}"
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                "${lsfg4_source}/${notice}" "${lsfg4_bin}/${dest}"
+            VERBATIM)
+        install(FILES "${lsfg4_source}/${notice}" DESTINATION "share/${dest}")
+    endforeach()
+    add_dependencies(lsfg4 lsfg4_notices)
+endif()
+
 if (LICHII_CMD)
     add_subdirectory(lichii_cmd)
     set_target_properties(lichii-cmd PROPERTIES OUTPUT_NAME "eden-cli")

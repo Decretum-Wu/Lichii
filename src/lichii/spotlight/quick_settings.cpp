@@ -448,7 +448,7 @@ void AddQuickSettings(SettingsPage* page, int category, QWidget* graphics, QWidg
     AddDisplayRows(page, category, graphics, resolution_locked, picture);
     AddSpeed(picture, system);
     AddSwitch(picture, graphics, Settings::values.frame_gen, SettingsPage::tr("Frame generation"),
-              SettingsPage::tr("Adds frames between rendered frames"));
+              SettingsPage::tr("Smoother motion, but controls may feel slower"));
 
     auto* advanced = SettingsPage::SectionLink(SettingsPage::tr("Advanced graphics"));
     QObject::connect(advanced, &QAbstractButton::clicked, page, std::move(open_advanced_graphics));

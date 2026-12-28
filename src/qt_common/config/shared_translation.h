@@ -80,12 +80,17 @@ static const std::map<Settings::NvidiaDlssPreset, QString> nvidia_dlss_preset_te
 };
 
 static const std::map<Settings::FrameGenType, QString> frame_gen_type_texts_map = {
+#ifdef HAS_LSFG4
+    {Settings::FrameGenType::Lsfg, QStringLiteral(QT_TRANSLATE_NOOP("MainWindow", "LSFG 3.1"))},
+#else
     {Settings::FrameGenType::Lsfg, QStringLiteral(QT_TRANSLATE_NOOP("MainWindow", "LSFG"))},
+#endif
     {Settings::FrameGenType::OpticalFlow,
      QStringLiteral(QT_TRANSLATE_NOOP("MainWindow", "Optical Flow"))},
     {Settings::FrameGenType::NvidiaDlssG,
      QStringLiteral(QT_TRANSLATE_NOOP("MainWindow", "NVIDIA DLSS Frame Generation"))},
     {Settings::FrameGenType::FlyHigh, QStringLiteral(QT_TRANSLATE_NOOP("MainWindow", "FlyHigh"))},
+    {Settings::FrameGenType::Lsfg4, QStringLiteral(QT_TRANSLATE_NOOP("MainWindow", "LSFG 4.0"))},
 };
 
 static const std::map<Settings::ScalingFilter, QString> scaling_filter_texts_map = {
