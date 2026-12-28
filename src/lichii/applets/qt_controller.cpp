@@ -47,16 +47,17 @@ void UpdateController(Core::HID::EmulatedController* controller,
 
 // Returns true if the given controller type is compatible with the given parameters.
 bool IsControllerCompatible(Core::HID::NpadStyleIndex controller_type,
-                            Core::Frontend::ControllerParameters parameters) {
+                            const Core::Frontend::ControllerParameters& parameters,
+                            Core::HID::NpadStyleTag active) {
     switch (controller_type) {
     case Core::HID::NpadStyleIndex::Fullkey:
         return parameters.allow_pro_controller;
     case Core::HID::NpadStyleIndex::JoyconDual:
         return parameters.AllowsJoyDual();
     case Core::HID::NpadStyleIndex::JoyconLeft:
-        return parameters.allow_left_joycon;
+        return parameters.AllowsJoyLeft(active);
     case Core::HID::NpadStyleIndex::JoyconRight:
-        return parameters.allow_right_joycon;
+        return parameters.AllowsJoyRight(active);
     case Core::HID::NpadStyleIndex::Handheld:
         return parameters.enable_single_mode && parameters.allow_handheld;
     case Core::HID::NpadStyleIndex::GameCube:
@@ -387,7 +388,7 @@ bool QtControllerSelectorDialog::CheckIfParametersMet() {
 
             const auto compatible = IsControllerCompatible(
                 GetControllerTypeFromIndex(emulated_controllers[index]->currentIndex(), index),
-                parameters);
+                parameters, system.HIDCore().GetSupportedStyleTag());
 
             // If any controller is found to be incompatible, return false early.
             if (!compatible) {
@@ -413,6 +414,12 @@ void QtControllerSelectorDialog::SetSupportedControllers() {
     }
     ui->controllerSupported3->setVisible(parameters.allow_left_joycon);
     ui->controllerSupported4->setVisible(parameters.allow_right_joycon);
+    if (parameters.require_left_joycon_2) {
+        ui->controllerSupported3->setText(tr("Left Joy-Con 2 (emulated)"));
+    }
+    if (parameters.require_right_joycon_2) {
+        ui->controllerSupported4->setText(tr("Right Joy-Con 2 (emulated)"));
+    }
     ui->controllerSupported5->setVisible(parameters.allow_pro_controller);
     ui->controllerSupported6->setVisible(parameters.allow_gamecube_controller);
 
@@ -456,12 +463,14 @@ void QtControllerSelectorDialog::SetEmulatedControllers(std::size_t player_index
                                                   : tr("Dual Joycons"));
     }
 
-    if (npad_style_set.joycon_left == 1) {
-        add_item(Core::HID::NpadStyleIndex::JoyconLeft, tr("Left Joycon"));
+    if (npad_style_set.SupportsJoyLeft()) {
+        add_item(Core::HID::NpadStyleIndex::JoyconLeft,
+                 npad_style_set.RequestsJoyLeft2() ? tr("Left Joy-Con 2") : tr("Left Joycon"));
     }
 
-    if (npad_style_set.joycon_right == 1) {
-        add_item(Core::HID::NpadStyleIndex::JoyconRight, tr("Right Joycon"));
+    if (npad_style_set.SupportsJoyRight()) {
+        add_item(Core::HID::NpadStyleIndex::JoyconRight,
+                 npad_style_set.RequestsJoyRight2() ? tr("Right Joy-Con 2") : tr("Right Joycon"));
     }
 
     if (player_index == 0 && npad_style_set.handheld == 1) {

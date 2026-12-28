@@ -49,8 +49,11 @@ Core::Frontend::ControllerParameters ConvertToFrontendParameters(
         .allow_handheld = npad_style_set.handheld == 1,
         .allow_dual_joycons = npad_style_set.joycon_dual == 1,
         .allow_joycon_2_pair = npad_style_set.RequestsJoyDual2(),
-        .allow_left_joycon = npad_style_set.joycon_left == 1,
-        .allow_right_joycon = npad_style_set.joycon_right == 1,
+        .allow_left_joycon = npad_style_set.SupportsJoyLeft(),
+        .allow_right_joycon = npad_style_set.SupportsJoyRight(),
+        .require_left_joycon_2 = npad_style_set.RequestsJoyLeft2() && !npad_style_set.joycon_left,
+        .require_right_joycon_2 =
+            npad_style_set.RequestsJoyRight2() && !npad_style_set.joycon_right,
     };
 }
 
