@@ -22,6 +22,7 @@
 #include <QEventLoop>
 #include <QFile>
 #include <QTemporaryDir>
+#include <QThread>
 #include <QTimer>
 
 #include <fmt/format.h>
@@ -453,6 +454,57 @@ void CheckLibraryChangesNoticed(const QString& root, bool cached) {
     UISettings::values.game_dirs.clear();
 }
 
+// A library folder made again while its scan is still finishing is still listed.
+void CheckFolderMadeDuringScan(const QString& root) {
+    const QString cache = root + QStringLiteral("/made_during_scan");
+    const QString games = cache + QStringLiteral("/games");
+    Check(QDir{}.mkpath(cache));
+    const auto old_cache = Common::FS::GetEdenPath(Common::FS::EdenPath::CacheDir);
+    Common::FS::SetEdenPath(Common::FS::EdenPath::CacheDir, QDir{cache}.filesystemPath());
+    UISettings::values.cache_game_list.SetValue(true);
+    UISettings::values.game_dirs = {{.path = games.toStdString(), .deep_scan = true}};
+
+    Core::System system{Service::Account::ProfileStorage::Scratch};
+    auto vfs = std::make_shared<RealVfsFilesystem>();
+    ManualContentProvider provider;
+    system.SetContentProvider(std::make_unique<ContentProviderUnion>());
+    system.RegisterContentProvider(ContentProviderUnionSlot::FrontendManual, &provider);
+    system.GetFileSystemController().CreateFactories(*vfs);
+    PlayTime::PlayTimeManager play_time;
+    GameListModel model{vfs, &provider, play_time, system};
+    model.SetFlat(true);
+    const QString scan_cache = cache + QStringLiteral("/game_list/scan.v1");
+    QObject::connect(
+        &model, &GameListModel::PopulatingStarted, &model,
+        [&] {
+            QElapsedTimer waited;
+            waited.start();
+            while (!QFile::exists(scan_cache) && waited.elapsed() < 10000) {
+                QThread::msleep(5);
+            }
+            Check(QFile::exists(scan_cache));
+            Check(QDir{}.mkpath(games));
+            WriteBytes(games + QStringLiteral("/game.nsp"),
+                       MakeGame(0x0100000000010000ULL, 0x11, false));
+        },
+        Qt::SingleShotConnection);
+    QEventLoop loop;
+    QObject::connect(&model, &GameListModel::PopulatingCompleted, &loop, &QEventLoop::quit);
+    QTimer::singleShot(30000, &loop, [&loop] { loop.exit(1); });
+    model.PopulateAsync(UISettings::values.game_dirs);
+    Check(loop.exec() == 0);
+    QElapsedTimer waited;
+    waited.start();
+    while (CountGames(model.invisibleRootItem()) != 1 && waited.elapsed() < 5000) {
+        QCoreApplication::processEvents(QEventLoop::AllEvents | QEventLoop::WaitForMoreEvents);
+    }
+    Check(CountGames(model.invisibleRootItem()) == 1);
+    Check(provider.HasEntry(0x0100000000010000ULL, ContentRecordType::Program));
+    Common::FS::SetEdenPath(Common::FS::EdenPath::CacheDir, old_cache);
+    UISettings::values.cache_game_list.SetValue(false);
+    UISettings::values.game_dirs.clear();
+}
+
 void CheckNonBootableNcaFoldersHidden(const QString& root) {
     const QString library = root + QStringLiteral("/nca_folders");
     const QString updates_dir = library + QStringLiteral("/switch1_updates");
@@ -670,6 +722,7 @@ int main(int argc, char** argv) {
     CheckLibraryNotifications(root.path());
     CheckLibraryChangesNoticed(root.path(), true);
     CheckLibraryChangesNoticed(root.path(), false);
+    CheckFolderMadeDuringScan(root.path());
     Core::System system{Service::Account::ProfileStorage::Scratch};
     auto vfs = std::make_shared<RealVfsFilesystem>();
     ManualContentProvider provider;

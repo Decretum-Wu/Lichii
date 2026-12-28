@@ -1185,6 +1185,7 @@ void GameListWorker::run() {
     provider->ClearAllEntries();
     QList<const Scan::Source*> previous_sources;
     QList<QSet<QString>> dirty_files;
+    QStringList missing_paths;
     for (auto& source : current.sources) {
         const auto found = std::ranges::find_if(previous.sources, [&](const auto& old) {
             return old.path == source.path && old.deep_scan == source.deep_scan;
@@ -1197,6 +1198,7 @@ void GameListWorker::run() {
             continue;
         }
 
+        bool root_absent = false;
         const auto read = [&](const fs::path& path) {
             const auto key = Scan::ToString(path);
             const auto known = source.directories.constFind(key);
@@ -1222,10 +1224,17 @@ void GameListWorker::run() {
                 ((stamp && cached->present && cached->stamp == *stamp) ||
                  (!stamp && !cached->present))) {
                 source.directories.insert(key, *cached);
+                if (key == source.path && !cached->present) {
+                    // A default stamp marks a root that was absent, not an unreadable folder.
+                    root_absent = !cached->stamp.size;
+                }
                 return UnpackDirectory(*cached);
             }
 
             auto result = ReadLibraryDirectory(path, stopped);
+            if (key == source.path) {
+                root_absent = !result.present && !result.error && !stamp;
+            }
             if (result.present) {
                 ++listed;
             }
@@ -1350,6 +1359,9 @@ void GameListWorker::run() {
                 ScanManualContent(path, file);
             }
             source.files.insert(path, std::move(file));
+        }
+        if (root_absent && !stopped()) {
+            missing_paths.append(source.path);
         }
     }
 
@@ -1491,9 +1503,10 @@ void GameListWorker::run() {
             PublishRows(current, true);
         }
         RecordEvent([this, paths = std::move(application_paths),
-                     watch = std::move(watch_list)](GameListModel* model) mutable {
+                     watch = std::move(watch_list),
+                     missing = std::move(missing_paths)](GameListModel* model) mutable {
             provider->ReplaceApplicationPaths(std::move(paths));
-            model->DonePopulating(watch);
+            model->DonePopulating(watch, missing);
         });
     }
     if (cache_enabled && stable && !stopped() && previous != current &&

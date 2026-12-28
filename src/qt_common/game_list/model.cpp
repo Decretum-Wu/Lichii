@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include <algorithm>
+#include <filesystem>
 #include <map>
 #include <set>
 #include <utility>
@@ -13,6 +14,7 @@
 #include <QTimer>
 
 #include "common/fs/fs.h"
+#include "common/fs/host_path.h"
 #include "common/fs/path_util.h"
 #include "common/logging.h"
 #include "common/settings.h"
@@ -156,10 +158,20 @@ void GameListModel::ResetForVerifiedScan() {
     has_library_folder_names = false;
 }
 
-void GameListModel::DonePopulating(const QStringList& watch_list) {
+void GameListModel::DonePopulating(const QStringList& watch_list,
+                                   const QStringList& missing_paths) {
     SetWatchedPaths(watch_list);
     scan_in_progress = false;
     content_ready = true;
+    // A folder that was missing when it was scanned can be made before its parent watch is added.
+    for (const auto& path : missing_paths) {
+        const auto native =
+            Common::FS::NativePath(std::filesystem::path{path.toStdU16String()});
+        std::error_code ec;
+        if (std::filesystem::is_directory(native, ec) && !changed_paths.contains(path)) {
+            changed_paths.append(path);
+        }
+    }
     if (!std::exchange(showing_snapshot, false)) {
         FinishRows();
     }

@@ -103,7 +103,7 @@ private:
     void ShowRowsWhileScanning();
     void ScanRowsAdded();
     void ResetForVerifiedScan();
-    void DonePopulating(const QStringList& watch_list);
+    void DonePopulating(const QStringList& watch_list, const QStringList& missing_paths);
     void FinishRows();
     void SetWatchedPaths(const QStringList& paths);
     void QueueWatchChange(const QString& path);
