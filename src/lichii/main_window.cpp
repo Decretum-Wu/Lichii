@@ -260,6 +260,7 @@ static void KeepOnScreen(QWidget* window) {
 #endif
 
 // Core //
+#include "core/debugger/nx2_report_parts.h"
 #include "core/frontend/applets/general.h"
 #include "core/frontend/applets/mii_edit.h"
 #include "core/frontend/applets/software_keyboard.h"
@@ -1691,6 +1692,19 @@ void MainWindow::InitializeWidgets() {
         },
         all);
 
+#ifdef LICHII_ENABLE_VTX_HLE
+    graphics_path_action = quick_controls->addAction(QString{}, this, [this] {
+        if (boot_in_progress || vtx_hle_active.has_value() || PcTrial::SettingsLocked()) {
+            return;
+        }
+        auto& path = Settings::values.graphics_path;
+        path.SetValue(path.GetValue() == Settings::GraphicsPath::Hle
+                          ? Settings::GraphicsPath::Emulated
+                          : Settings::GraphicsPath::Hle);
+        OnSaveConfig();
+        UpdateAPIText();
+    });
+#endif
     auto* accuracy = make_submenu(quick_controls, tr("GPU accuracy"), u"gauge");
     gpu_accuracy_action = accuracy->menuAction();
     add_choices(
@@ -2035,6 +2049,9 @@ void MainWindow::InitializeWidgets() {
             PcTrial::LockSettingsMenu(*menu);
             graphics_menu->addMenu(menu);
         }
+    }
+    if (graphics_path_action) {
+        graphics_menu->insertAction(accuracy->menuAction(), graphics_path_action);
     }
     connect(graphics_menu, &QMenu::aboutToShow, this, &MainWindow::UpdateStatusButtons);
     running_title_bar->AddMenu(tr("Graphics"), graphics_menu);
@@ -3688,6 +3705,7 @@ void MainWindow::BootGame(const QString& filename, Service::AM::FrontendAppletPa
     }
     LOG_INFO(Frontend, "Core load completed: elapsed_ms={}", load_timer.elapsed());
 
+    vtx_hle_active = Core::Nx2Debug::VtxHleActive(QtCommon::system->Renderer());
     if (const auto reason = ConfigurationShared::NvnFallbackMessage(); !reason.isEmpty()) {
         Spotlight::StartupPrompt::Notify(this, Spotlight::StartupPrompt::Tone::Warning,
                                          tr("Using Emulated GPU instead"), reason);
@@ -4214,6 +4232,7 @@ void MainWindow::OnEmulationStopped() {
     game_list->setEnabled(true);
 
     Settings::RestoreGlobalState(QtCommon::system->IsPoweredOn());
+    vtx_hle_active.reset();
     QtCommon::system->HIDCore().ReloadInputDevices();
     UpdateStatusButtons();
     LOG_INFO(Frontend, "Emulation cleanup completed");
@@ -8811,8 +8830,17 @@ void MainWindow::UpdateAPIText() {
     const auto renderer_status_text = ConfigurationShared::TranslateMapText(
         translator, ConfigurationShared::renderer_backend_texts_map.find(api)->second);
     renderer_status_action->setText(tr("Renderer: %1").arg(renderer_status_text));
+    ConfigurationShared::GraphicsPathStatus path;
+    if (graphics_path_action) {
+        path = ConfigurationShared::GetGraphicsPathStatus(vtx_hle_active);
+        graphics_path_action->setText(tr("Graphics path: %1").arg(path.name));
+        graphics_path_action->setToolTip(path.tooltip);
+        graphics_path_action->setEnabled(!vtx_hle_active.has_value() && !PcTrial::SettingsLocked());
+        ingame_menu->SetGraphicsPath(path.name, path.tooltip);
+    }
     ingame_bar->SetConfiguration(renderer_status_text,
-                                 Settings::IsDockedMode() ? tr("Docked") : tr("Handheld"));
+                                 Settings::IsDockedMode() ? tr("Docked") : tr("Handheld"),
+                                 path.name, path.tooltip);
 }
 
 void MainWindow::UpdateFilterText() {
