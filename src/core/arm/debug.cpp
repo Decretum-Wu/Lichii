@@ -244,8 +244,9 @@ std::string_view GetThreadWaitReason(const Kernel::KThread* thread) {
 }
 
 std::string GetThreadState(const Kernel::KThread* thread) {
+    const Kernel::ThreadState raw_state = thread->GetRawState();
     std::string state;
-    switch (thread->GetState()) {
+    switch (raw_state & Kernel::ThreadState::Mask) {
     case Kernel::ThreadState::Initialized:
         state = "Initialized";
         break;
@@ -262,8 +263,7 @@ std::string GetThreadState(const Kernel::KThread* thread) {
         state = "Unknown";
         break;
     }
-    if (const std::string suspended = GetSuspendReasons(thread->GetRawState());
-        !suspended.empty()) {
+    if (const std::string suspended = GetSuspendReasons(raw_state); !suspended.empty()) {
         state += fmt::format(" (suspended: {})", suspended);
     }
     return state;

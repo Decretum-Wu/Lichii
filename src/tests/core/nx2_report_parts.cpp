@@ -582,6 +582,15 @@ TEST_CASE("A suspended guest thread is reported as suspended", "[core][nx2_repor
             std::this_thread::sleep_for(1ms);
         }
     }};
+    SCOPE_EXIT {
+        for (const Kernel::SuspendType type :
+             {Kernel::SuspendType::Process, Kernel::SuspendType::Thread,
+              Kernel::SuspendType::Debug, Kernel::SuspendType::Backtrace,
+              Kernel::SuspendType::Init, Kernel::SuspendType::System}) {
+            runnable.Thread()->Resume(kernel, type);
+        }
+        release = true;
+    };
     REQUIRE(Core::GetThreadState(runnable.Thread()) == "Runnable");
     const std::pair<Kernel::SuspendType, std::string_view> types[] = {
         {Kernel::SuspendType::Process, "Process"},
@@ -604,11 +613,18 @@ TEST_CASE("A suspended guest thread is reported as suspended", "[core][nx2_repor
 
     Service::KernelHelpers::ServiceContext service{context.system, "report-test"};
     Kernel::KEvent* const event = service.CreateEvent("report-test:Suspended");
+    SCOPE_EXIT {
+        service.CloseEvent(event);
+    };
     const ReportedThread waiting{kernel, [&kernel, event] {
         Kernel::KSynchronizationObject* object = &event->GetReadableEvent();
         s32 index = -1;
         Kernel::KSynchronizationObject::Wait(kernel, &index, &object, 1, -1);
     }};
+    SCOPE_EXIT {
+        waiting.Thread()->Resume(kernel, Kernel::SuspendType::Process);
+        event->Signal(kernel);
+    };
     waiting.AwaitWait();
     waiting.Thread()->RequestSuspend(kernel, Kernel::SuspendType::Process);
     CHECK(Core::GetThreadState(waiting.Thread()) ==
@@ -620,13 +636,6 @@ TEST_CASE("A suspended guest thread is reported as suspended", "[core][nx2_repor
     CHECK(runnable.Lines(report).find("Runnable (suspended: Debug, System)") != std::string::npos);
     CHECK(waiting.Lines(report).find("Waiting (Synchronization) (suspended: Process)") !=
           std::string::npos);
-
-    waiting.Thread()->Resume(kernel, Kernel::SuspendType::Process);
-    event->Signal(kernel);
-    runnable.Thread()->Resume(kernel, Kernel::SuspendType::Debug);
-    runnable.Thread()->Resume(kernel, Kernel::SuspendType::System);
-    release = true;
-    service.CloseEvent(event);
 }
 
 TEST_CASE("Threads are looked at once in a stall and at most every 30 s", "[core][nx2_report]") {
