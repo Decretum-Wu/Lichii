@@ -4,15 +4,24 @@
 #include <algorithm>
 #include <cstdlib>
 #include <filesystem>
+#include <vector>
 
+#include <QAbstractItemView>
+#include <QApplication>
+#include <QMenu>
+#include <QStandardItemModel>
 #include <QTemporaryDir>
 #include <QTest>
+#include <QTimer>
 
 #include "common/fs/path_util.h"
 #include "common/fs/profile_migration.h"
 #include "common/scope_exit.h"
 #include "core/core.h"
+#include "core/file_sys/registered_cache.h"
 #include "core/file_sys/vfs/vfs_real.h"
+#include "core/hle/service/acc/profile_manager.h"
+#include "core/hle/service/filesystem/filesystem.h"
 #include "frontend_common/play_time_manager.h"
 #include "frontend_common/profile_import.h"
 #include "lichii/game/game_list.h"
@@ -119,7 +128,105 @@ private slots:
         QCOMPARE(games.EffectiveViewMode(), Mode::GridView);
     }
 
+    void ContextMenuOpensSuccessively() {
+        GameList games{vfs, nullptr, play_time, system};
+        games.resize(1000, 700);
+        games.show();
+        QApplication::processEvents();
+        AddSyntheticGame(games.GetModel(), 0x0100000000000000ULL, QStringLiteral("Game 0"));
+        AddSyntheticGame(games.GetModel(), 0x0100000000000001ULL, QStringLiteral("Game 1"));
+        QApplication::processEvents();
+
+        bool action_triggered = false;
+        QObject::connect(&games, &GameList::OpenPerGameGeneralRequested, &games,
+                         [&](u64, const std::string&) { action_triggered = true; });
+        for (int i = 0; i < 2; ++i) {
+            games.SelectProgram(0x0100000000000000ULL + i);
+            QApplication::processEvents();
+            QVERIFY(games.SelectedGame().isValid());
+            bool opened = false;
+            QTimer::singleShot(50, [&] {
+                auto* menu = qobject_cast<QMenu*>(QApplication::activePopupWidget());
+                if (!menu) {
+                    return;
+                }
+                opened = menu->isVisible() &&
+                         menu->title() == QStringLiteral("Game actions");
+                if (i == 0) {
+                    for (auto* action : menu->actions()) {
+                        if (action->text().startsWith(QStringLiteral("Game settings"))) {
+                            action->trigger();
+                            break;
+                        }
+                    }
+                }
+                menu->close();
+            });
+            games.ShowSelectedGameMenu(QPoint(200, 200));
+            QApplication::processEvents();
+            QVERIFY(opened);
+            QVERIFY(QApplication::activePopupWidget() == nullptr);
+        }
+        QVERIFY(action_triggered);
+    }
+
+    void ContextMenuOpensDuringVerification() {
+        QTemporaryDir temp_dir;
+        QVERIFY(temp_dir.isValid());
+        const auto old_cache = Common::FS::GetEdenPath(Common::FS::EdenPath::CacheDir);
+        Common::FS::SetEdenPath(Common::FS::EdenPath::CacheDir,
+                                std::filesystem::path{temp_dir.path().toStdU16String()});
+        SCOPE_EXIT { Common::FS::SetEdenPath(Common::FS::EdenPath::CacheDir, old_cache); };
+        const auto old_dirs = UISettings::values.game_dirs;
+        UISettings::values.game_dirs = {{.path = temp_dir.path().toStdString()}};
+        SCOPE_EXIT { UISettings::values.game_dirs = old_dirs; };
+        const bool old_cache_enabled = UISettings::values.cache_game_list.GetValue();
+        UISettings::values.cache_game_list.SetValue(false);
+        SCOPE_EXIT { UISettings::values.cache_game_list.SetValue(old_cache_enabled); };
+
+        Core::System test_system{Service::Account::ProfileStorage::Scratch};
+        FileSys::ManualContentProvider provider;
+        test_system.SetContentProvider(std::make_unique<FileSys::ContentProviderUnion>());
+        test_system.RegisterContentProvider(FileSys::ContentProviderUnionSlot::FrontendManual,
+                                            &provider);
+        test_system.GetFileSystemController().CreateFactories(*vfs);
+        GameList games{vfs, &provider, play_time, test_system};
+        SCOPE_EXIT { games.SetScanEnabled(false, true); };
+        games.resize(1000, 700);
+        games.show();
+        QApplication::processEvents();
+        AddSyntheticGame(games.GetModel(), 0x0100000000000000ULL, QStringLiteral("Game 0"));
+        QApplication::processEvents();
+        games.SelectProgram(0x0100000000000000ULL);
+        QApplication::processEvents();
+        QVERIFY(games.SelectedGame().isValid());
+
+        games.PopulateAsync(UISettings::values.game_dirs);
+        QVERIFY(games.IsVerifyingVisibleRows());
+        bool opened = false;
+        QTimer::singleShot(50, [&] {
+            auto* menu = qobject_cast<QMenu*>(QApplication::activePopupWidget());
+            opened = menu != nullptr && menu->isVisible();
+            if (menu) {
+                menu->close();
+            }
+        });
+        games.ShowSelectedGameMenu(QPoint(200, 200));
+        QApplication::processEvents();
+        QVERIFY(opened);
+    }
+
 private:
+    static void AddSyntheticGame(QStandardItemModel* model, u64 program_id, const QString& title) {
+        auto* path = new GameListItemPath(QStringLiteral("C:/games/%1.nsp").arg(title),
+                                          std::vector<u8>{}, title, QStringLiteral("NSP"),
+                                          program_id, 0, QString{});
+        model->appendRow(QList<QStandardItem*>{path, new GameListItem(QStringLiteral("NSP")),
+                                              new GameListItem(QStringLiteral("1 MB")),
+                                              new GameListItem(QStringLiteral("0")),
+                                              new GameListItem(QString{})});
+    }
+
     Core::System system;
     PlayTime::PlayTimeManager play_time;
     std::shared_ptr<FileSys::VfsFilesystem> vfs = std::make_shared<FileSys::RealVfsFilesystem>();

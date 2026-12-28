@@ -471,9 +471,6 @@ void GameList::PlaySingleResult() {
 }
 
 void GameList::ShowSelectedGameMenu(const QPoint& position) {
-    if (IsVerifyingVisibleRows()) {
-        return;
-    }
     const auto game = SelectedGame();
     if (!game.isValid()) {
         return;
