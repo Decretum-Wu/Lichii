@@ -115,5 +115,8 @@ private:
     u64 signalled_tick{0};
 };
 
+/// Whether a fresh render for this program needs burst refills spaced apart.
+[[nodiscard]] bool PaceRendererBursts(u64 program_id, u32 remaining_commands);
+
 } // namespace ADSP::AudioRenderer
 } // namespace AudioCore

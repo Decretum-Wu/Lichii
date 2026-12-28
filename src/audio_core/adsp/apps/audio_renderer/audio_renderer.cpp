@@ -137,6 +137,13 @@ void AudioRenderer::CreateSinkStreams() {
     }
 }
 
+bool PaceRendererBursts(u64 program_id, u32 remaining_commands) {
+    constexpr u64 MetroidPrime4Switch1 = 0x010019A01E2F2000ULL;
+    constexpr u64 MetroidPrime4Switch2 = 0x040019A01E2F2001ULL;
+    return remaining_commands == 0 &&
+           (program_id == MetroidPrime4Switch1 || program_id == MetroidPrime4Switch2);
+}
+
 void AudioRenderer::Main(std::stop_token stop_token) {
     Common::SetCurrentThreadName("DSP_AudioRenderer_Main");
     Common::SetCurrentThreadPriority(Common::ThreadPriority::High);
@@ -202,10 +209,9 @@ void AudioRenderer::Main(std::stop_token stop_token) {
                     command_list_processor.SetProcessTimeMax(max_time);
 
                     if (index == 0) {
-                        constexpr u64 MetroidPrime4Switch2 = 0x040019A01E2F2001ULL;
                         const bool pace_aux_returns =
-                            command_buffer.remaining_command_count == 0 &&
-                            command_buffer.process->GetProgramId() == MetroidPrime4Switch2;
+                            PaceRendererBursts(command_buffer.process->GetProgramId(),
+                                               command_buffer.remaining_command_count);
                         streams[index]->WaitFreeSpace(stop_token, pace_aux_returns);
                     }
 
