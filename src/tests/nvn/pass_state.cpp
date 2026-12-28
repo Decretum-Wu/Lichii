@@ -91,6 +91,55 @@ TEST_CASE("NVN texture slots revalidate collisions, erasures and rebound snapsho
     CHECK_FALSE(get(1));
 }
 
+TEST_CASE("NVN texture slots reuse live IDs across unrelated erasures", "[nvn][texture-slots]") {
+    using namespace Vulkan::Nvn;
+    auto slots = std::make_unique<TextureSlots>();
+    auto first = std::make_shared<Texture>();
+    auto second = std::make_shared<Texture>();
+    std::unordered_map<u64, std::shared_ptr<Texture>> textures{{1, first}, {2, second}};
+    VC::IdSnapshot table{std::make_shared<const std::vector<u64>>(std::vector<u64>{0, 1, 2})};
+    u64 epoch = 1;
+    u64 hits = 0;
+    const auto get = [&](u32 id) { return slots->Lookup(id, epoch, textures, &hits).texture; };
+    const auto erase = [&](u64 serial) {
+        textures.at(serial)->live = false;
+        textures.erase(serial);
+        ++epoch;
+    };
+    slots->Begin(table);
+    REQUIRE(get(1) == first);
+    REQUIRE(get(2) == second);
+    slots->End(epoch);
+
+    erase(2);
+    slots->Begin(table);
+    CHECK(get(1) == first);
+    CHECK(hits == 0);
+    CHECK(get(1) == first);
+    CHECK(hits == 1);
+    CHECK_FALSE(get(2));
+    CHECK(second.use_count() == 1);
+
+    textures.emplace(3, std::make_shared<Texture>());
+    erase(3);
+    CHECK(get(1) == first);
+    CHECK(hits == 2);
+    erase(1);
+    CHECK_FALSE(get(1));
+    CHECK(hits == 2);
+    CHECK(first.use_count() == 1);
+    slots->End(epoch);
+
+    auto replacement = std::make_shared<Texture>();
+    textures.emplace(4, replacement);
+    table = VC::IdSnapshot{std::make_shared<const std::vector<u64>>(std::vector<u64>{0, 4})};
+    slots->Begin(table);
+    CHECK(get(1) == replacement);
+    CHECK(hits == 2);
+    CHECK(get(1) == replacement);
+    CHECK(hits == 3);
+}
+
 TEST_CASE("NVN staged input rejects distant writes and keeps physical aliases", "[nvn][vertex]") {
     Vulkan::Nvn::StagedVertexPages pages;
     constexpr u64 base = 0x3217520000ULL;

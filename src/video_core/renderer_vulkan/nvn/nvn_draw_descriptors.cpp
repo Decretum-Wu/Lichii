@@ -235,26 +235,23 @@ TextureInfo InfoOfTexture(const Texture& texture) {
 void TextureSlots::End(u64 epoch) {
     snapshot = nullptr;
     if (cleaned_epoch != epoch) {
-        for (TextureSlot& slot : slots) {
-            if (slot.texture && !slot.texture->live) {
-                slot = {};
-            }
-        }
-        cleaned_epoch = epoch;
+        RemoveDead(epoch);
     }
 }
 
-const TextureSlot& TextureSlots::Lookup(
-    u32 id, u64 epoch, const std::unordered_map<u64, std::shared_ptr<Texture>>& textures) {
+void TextureSlots::RemoveDead(u64 epoch) {
+    for (TextureSlot& slot : slots) {
+        if (slot.texture && !slot.texture->live) {
+            slot = {};
+        }
+    }
+    cleaned_epoch = epoch;
+}
+
+const TextureSlot& TextureSlots::Resolve(
+    TextureSlot& slot, u32 id, const std::unordered_map<u64, std::shared_ptr<Texture>>& textures) {
     static const TextureSlot none;
-    if (!snapshot || id == 0) {
-        return none;
-    }
-    TextureSlot& slot = slots[id % slots.size()];
-    if (slot.id == id && slot.generation == generation && cleaned_epoch == epoch) {
-        return slot;
-    }
-    if (id >= snapshot->size()) {
+    if (!snapshot || id == 0 || id >= snapshot->size()) {
         return none;
     }
     const u64 serial = (*snapshot)[id];

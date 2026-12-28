@@ -304,9 +304,25 @@ public:
 
     void End(u64 epoch);
     [[nodiscard]] const TextureSlot& Lookup(
-        u32 id, u64 epoch, const std::unordered_map<u64, std::shared_ptr<Texture>>& textures);
+        u32 id, u64 epoch, const std::unordered_map<u64, std::shared_ptr<Texture>>& textures,
+        u64* fast_hits = nullptr) {
+        if (cleaned_epoch != epoch) [[unlikely]] {
+            RemoveDead(epoch);
+        }
+        TextureSlot& slot = slots[id % slots.size()];
+        if (snapshot && slot.id == id && slot.generation == generation) {
+            if (fast_hits) {
+                ++*fast_hits;
+            }
+            return slot;
+        }
+        return Resolve(slot, id, textures);
+    }
 
 private:
+    void RemoveDead(u64 epoch);
+    [[nodiscard]] const TextureSlot& Resolve(
+        TextureSlot& slot, u32 id, const std::unordered_map<u64, std::shared_ptr<Texture>>& textures);
     const VC::IdSnapshot* snapshot{};
     u64 generation{};
     u64 cleaned_epoch{};
