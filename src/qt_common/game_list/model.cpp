@@ -26,6 +26,7 @@
 
 #include "qt_common/game_list/game_list_p.h"
 #include "qt_common/game_list/model.h"
+#include "qt_common/game_list/scan_cache.h"
 #include "qt_common/game_list/worker.h"
 
 GameListModel::GameListModel(std::shared_ptr<FileSys::VfsFilesystem> vfs_,
@@ -199,18 +200,46 @@ void GameListModel::FinishRows() {
 
 void GameListModel::SetWatchedPaths(const QStringList& paths) {
     constexpr qsizetype max_paths = 5000;
-    const QStringList current = watcher->directories() + watcher->files();
-    const QSet<QString> current_set(current.begin(), current.end());
+    QHash<QString, QStringList> current_by_key;
+    for (const QString& path : watcher->directories() + watcher->files()) {
+        current_by_key[GameListScanCache::PathKey(path)].append(path);
+    }
     const auto limited = paths.first(std::min(paths.size(), max_paths));
-    const QSet<QString> wanted(limited.begin(), limited.end());
-
-    const auto remove = (current_set - wanted).values();
+    QStringList unmatched;
+    for (const QString& path : limited) {
+        auto& candidates = current_by_key[GameListScanCache::PathKey(path)];
+        if (const auto it = std::find(candidates.begin(), candidates.end(), path);
+            it != candidates.end()) {
+            candidates.erase(it);
+        } else {
+            unmatched.append(path);
+        }
+    }
+    QStringList add;
+    for (const QString& path : unmatched) {
+        auto& candidates = current_by_key[GameListScanCache::PathKey(path)];
+        if (candidates.isEmpty()) {
+            add.append(path);
+        } else {
+            candidates.removeFirst();
+        }
+    }
+    QStringList remove;
+    for (const auto& candidates : current_by_key) {
+        remove.append(candidates);
+    }
     if (!remove.isEmpty()) {
         watcher->removePaths(remove);
     }
-    const auto add = (wanted - current_set).values();
     if (!add.isEmpty()) {
         watcher->addPaths(add);
+    }
+    watched_keys.clear();
+    for (const QString& path : watcher->directories()) {
+        watched_keys.insert(GameListScanCache::PathKey(path));
+    }
+    for (const QString& path : watcher->files()) {
+        watched_keys.insert(GameListScanCache::PathKey(path));
     }
 }
 
@@ -421,19 +450,21 @@ void GameListModel::InvalidateCache() {
 }
 
 void GameListModel::QueuePathChange(const QString& path) {
-    if (!changed_paths.contains(path)) {
-        changed_paths.append(path);
+    const QString key = QDir::cleanPath(path);
+    if (!changed_paths.contains(key)) {
+        changed_paths.append(key);
     }
     ScheduleDirectoryChanges();
 }
 
 void GameListModel::QueueWatchChange(const QString& path) {
-    if (!watcher->directories().contains(path) && !watcher->files().contains(path)) {
+    if (!watched_keys.contains(GameListScanCache::PathKey(path))) {
         QueuePathChange(path);
         return;
     }
-    if (!notified_paths.contains(path)) {
-        notified_paths.append(path);
+    const QString key = QDir::cleanPath(path);
+    if (!notified_paths.contains(key)) {
+        notified_paths.append(key);
     }
     ScheduleDirectoryChanges();
 }
