@@ -20,6 +20,7 @@
 
 #include "common/cityhash.h"
 #include "common/fs/fs_util.h"
+#include "common/fs/host_path.h"
 #include "common/fs/path_util.h"
 #include "common/logging.h"
 #include "common/thread.h"
@@ -582,7 +583,9 @@ Result BuildWarmFilesWith(Core::System& system, const fs::path& game_path, u64 t
     steps.Advance("output preparation");
     report(StageReading, 0, 0);
 
-    const fs::path output_dir = options.output_dir.empty() ? TitleDir(title_id) : options.output_dir;
+    const auto output_dir = Common::FS::NativePath(
+        options.output_dir.empty() ? TitleDir(title_id) : options.output_dir,
+        Common::FS::PathUsage::Tree);
     std::error_code ec;
     fs::create_directories(output_dir, ec);
     const fs::path compute_path = output_dir / "warm-compute.bin";

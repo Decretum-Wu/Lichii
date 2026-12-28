@@ -19,6 +19,7 @@
 
 #include "common/cpu_features.h"
 #include "common/fs/file.h"
+#include "common/fs/fs.h"
 #include "common/hex_util.h"
 #include "common/scope_exit.h"
 #include "common/settings.h"
@@ -194,6 +195,38 @@ std::map<std::string, std::string> PackedTree(const FileSys::VirtualDir& dir) {
 }
 
 constexpr u64 TitleId = 0x0400ABCD00010000ULL;
+
+TEST_CASE("Pack, open and extract a NUP in a deep game folder", "[nup][long-path]") {
+    namespace FS = Common::FS;
+    namespace Nup = FileSys::Nup;
+    TempDir tmp;
+    const auto deep = tmp.path / std::string(125, 'x') / std::string(125, 'y');
+    REQUIRE(FS::CreateDirs(deep));
+    const auto root = tmp.path / "Game";
+    Put(root / "base/exefs/main", "main");
+    Put(root / "base/exefs/main.npdm", Npdm(TitleId));
+    const auto relative = fs::path{std::string(150, 'a')} / std::string(110, 'b') / "data.bin";
+    const auto asset = root / "base/romfs" / relative;
+    REQUIRE(FS::CreateParentDirs(asset));
+    REQUIRE(FS::WriteStringToFile(asset, FS::FileType::BinaryFile, "asset") == 5);
+    const auto archive = deep / u8"日本.nup";
+    std::string error;
+    const auto packed = Nup::PackDump(root, archive, {}, {}, nullptr, &error);
+    INFO(error);
+    REQUIRE(packed == Nup::PackResult::Success);
+    {
+        FileSys::RealVfsFilesystem vfs;
+        const auto file = vfs.OpenFile(FS::PathToUTF8String(archive), FileSys::OpenMode::Read);
+        REQUIRE(file);
+        REQUIRE(NupContainer{file}.GetStatus() == Loader::ResultStatus::Success);
+    }
+    const auto extracted = Nup::ExtractNup(archive, deep / "dump", {}, nullptr, &error);
+    INFO(error);
+    REQUIRE(extracted == Nup::ExtractResult::Success);
+    CHECK(FS::ReadStringFromFile(deep / "dump/romfs" / relative, FS::FileType::BinaryFile) ==
+          "asset");
+    CHECK(FS::RemoveDirRecursively(tmp.path));
+}
 
 TEST_CASE("A NUP without its program metadata has no forwarder ID", "[nup][home_menu]") {
     TempDir tmp;

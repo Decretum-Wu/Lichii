@@ -3262,8 +3262,14 @@ bool MainWindow::LoadROM(const QString& filename, Service::AM::FrontendAppletPar
             break;
         case Core::SystemResultStatus::ErrorGetLoader:
             LOG_CRITICAL(Frontend, "Failed to obtain loader for {}!", filename.toStdString());
-            QMessageBox::critical(this, tr("Error while loading ROM!"),
-                                  tr("The ROM format is not supported."));
+            if (!QFileInfo{filename}.isReadable()) {
+                QMessageBox::critical(this, tr("Cannot read game"),
+                                      tr("Check that the file or folder exists and that you have "
+                                         "permission to read it.\n\n%1").arg(filename));
+            } else {
+                QMessageBox::critical(this, tr("Error while loading ROM!"),
+                                      tr("The ROM format is not supported."));
+            }
             break;
         case Core::SystemResultStatus::ErrorVideoCore:
             reason = "video_core";
@@ -3505,6 +3511,14 @@ void MainWindow::BootGame(const QString& filename, Service::AM::FrontendAppletPa
         return;
     }
     if (boot_in_progress || close_pending || mod_store_open) {
+        return;
+    }
+    if (!filename.isEmpty() &&
+        !Common::FS::ValidatePath(std::filesystem::path{filename.toStdU16String()})) {
+        QMessageBox::warning(this, tr("Game path too long"),
+                             tr("Shorten the game's file or folder name, or move it closer to "
+                                "the root of the drive.\n\n%1")
+                                 .arg(filename));
         return;
     }
     // The game reads the users itself and would start over with a temporary one. Reading them here

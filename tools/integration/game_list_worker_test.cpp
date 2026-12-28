@@ -194,6 +194,22 @@ void WriteBytes(const QString& path, const std::vector<u8>& bytes) {
           qint64(bytes.size()));
 }
 
+void CheckLaunchPathLengths(const QString& root) {
+    const auto vfs = std::make_shared<RealVfsFilesystem>();
+    const auto bytes = MakeGame(0x0100123456780000ULL, 0x55, false);
+    for (int length : {259, 260, 261}) {
+        const QString suffix = QStringLiteral("/game.nsp");
+        const auto padding = length - root.size() - suffix.size() - 1;
+        Check(padding > 0);
+        const QString dir = root + u'/' + QString(padding, u'g');
+        Check(QDir{}.mkpath(dir));
+        const QString path = dir + suffix;
+        WriteBytes(path, bytes);
+        const auto game = Core::GetGameFileFromPath(vfs, path.toStdString());
+        Check(game && game->ReadAllBytes() == bytes);
+    }
+}
+
 void CheckLibraryNotifications(const QString& root) {
     const QString cache = root + QStringLiteral("/cache");
     const QString games = cache + QStringLiteral("/game_list");
@@ -700,5 +716,10 @@ int main(int argc, char** argv) {
 
     CheckNonBootableNcaFoldersHidden(root.path());
     CheckLaunchRegistersBaseForUpdate(root.path());
+    CheckLaunchPathLengths(root.path());
+    const QString deep = root.path() + QStringLiteral("/日本/") + QString(255, u'g');
+    Check(QDir{}.mkpath(deep));
+    CheckLaunchRegistersBaseForUpdate(deep);
+    CheckNonBootableNcaFoldersHidden(deep);
     return 0;
 }

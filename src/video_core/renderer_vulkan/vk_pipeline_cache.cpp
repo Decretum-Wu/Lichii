@@ -33,6 +33,7 @@
 #include "common/fs/file_lock.h"
 #include "common/settings.h"
 #include "common/fs/fs.h"
+#include "common/fs/host_path.h"
 #include "common/fs/path_util.h"
 #include "common/game_presets.h"
 #include "common/host_memory.h"
@@ -1655,7 +1656,8 @@ void PipelineCache::LoadDiskResources(u64 title_id, std::stop_token stop_loading
     namespace StutterTrace = VideoCommon::StutterTrace;
     const auto load_begin = std::chrono::steady_clock::now();
     StutterTrace::BootMarker("shader_load_begin");
-    const auto shader_dir{Common::FS::GetEdenPath(Common::FS::EdenPath::ShaderDir)};
+    const auto shader_dir = Common::FS::NativePath(
+        Common::FS::GetEdenPath(Common::FS::EdenPath::ShaderDir), Common::FS::PathUsage::Tree);
     const auto base_dir{shader_dir / fmt::format("{:016x}", title_id)};
     if (!Common::FS::CreateDir(shader_dir) || !Common::FS::CreateDir(base_dir)) {
         LOG_ERROR(Common_Filesystem, "Failed to create pipeline cache directories");
