@@ -527,19 +527,30 @@ void UniformBindingCollector::Add(const RecordHeader* header) {
         if (begin == 0 || size == 0) {
             continue;
         }
-        const u64 end = begin + size;
-        const u64 block = begin >> 8;
-        auto& slot = recent[(block ^ (block >> 12) ^ (block >> 24)) & (recent.size() - 1)];
-        if (slot < ranges.size()) {
-            Range& previous = ranges[slot];
-            if (previous.begin == begin && previous.end == end) {
-                ++previous.bindings;
-                continue;
-            }
-        }
-        slot = static_cast<u32>(ranges.size());
-        ranges.push_back({begin, end});
+        AddRange({begin, begin + size});
     }
+}
+
+void UniformBindingCollector::AddPrepared(const std::vector<UniformBindingRange>& prepared,
+                                           u64 count) {
+    bindings += count;
+    for (const auto& range : prepared) {
+        AddRange(range);
+    }
+}
+
+void UniformBindingCollector::AddRange(const UniformBindingRange& range) {
+    const u64 block = range.begin >> 8;
+    auto& slot = recent[(block ^ (block >> 12) ^ (block >> 24)) & (recent.size() - 1)];
+    if (slot < ranges.size()) {
+        Range& previous = ranges[slot];
+        if (previous.begin == range.begin && previous.end == range.end) {
+            previous.bindings += range.bindings;
+            return;
+        }
+    }
+    slot = static_cast<u32>(ranges.size());
+    ranges.push_back(range);
 }
 
 std::shared_ptr<UniformSnapshot> CaptureUniformSnapshot(

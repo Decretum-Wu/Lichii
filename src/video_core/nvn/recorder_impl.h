@@ -346,12 +346,29 @@ struct List {
             list.index.storages.size()) * sizeof(size_t);
 }
 
+struct PreparedChunk {
+    std::vector<u64> words;
+    std::vector<u64> refs;
+    std::vector<Action> actions;
+    std::vector<UniformBindingRange> ranges;
+    u64 bindings{};
+};
+
+struct PreparedList {
+    std::vector<std::weak_ptr<char>> dependencies;
+    std::vector<PreparedChunk> chunks;
+};
+
+struct ListEntry;
+
 struct ListLookup {
     const List* list{};
     std::span<const u64> plain;
+    ListEntry* entry{};
 };
 
 struct ExpandState {
+    std::span<const std::shared_ptr<const List>> captured;
     std::vector<u64> out;
     std::vector<Action> actions;
     std::vector<u64> refs;
@@ -379,6 +396,7 @@ struct ExpandRange {
 
 struct ExpandUnit {
     const List* list{};
+    const PreparedChunk* prepared{};
     ExpandRange range;
     u32 depth = 0;
     bool prologue = false;
@@ -408,6 +426,8 @@ struct ListEntry {
     u64 last_used_present = 0;
     u32 callers = 0;
     std::shared_ptr<const List> list;
+    std::shared_ptr<char> lifetime;
+    std::weak_ptr<PreparedList> prepared;
 };
 
 struct CommandBufferObject : Object {
@@ -628,6 +648,13 @@ struct Recorder::Impl {
     Common::SlimSharedMutex lists_mutex;
     std::map<u64, ListEntry> lists;
     Common::unordered_map<u64, ListLookup> lists_by_handle;
+    bool prepare_dense{};
+    bool prepare_stats{};
+    u64 prepared_count{};
+    u64 planned_count{};
+    u64 cache_cursor{};
+    std::array<std::shared_ptr<PreparedList>, 32> prepared_lists;
+    std::shared_ptr<PreparedList> PrepareDense(const List& list);
     const std::shared_ptr<RecordedWordPool> recorded_word_pool;
     const std::shared_ptr<RecordedWordPool> expanded_word_pool;
     std::map<u64, u64> synthetic_lru;

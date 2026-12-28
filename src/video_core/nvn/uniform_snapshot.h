@@ -109,10 +109,12 @@ class UniformBindingCollector {
 public:
     UniformBindingCollector(UniformSnapshotScratch& scratch, UniformSnapshotTotals& totals);
     void Add(const RecordHeader* header);
+    void AddPrepared(const std::vector<UniformBindingRange>& prepared, u64 count);
     void AddStorage(const RecordHeader* header);
     bool storage{};
 
 private:
+    void AddRange(const UniformBindingRange& range);
     std::vector<UniformBindingRange>& ranges;
     u64& bindings;
     decltype(UniformSnapshotScratch::recent)& recent;

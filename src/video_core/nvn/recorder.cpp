@@ -6,6 +6,7 @@
 #include <atomic>
 #include <string_view>
 #include <cstdlib>
+#include <cstdio>
 #include <algorithm>
 #include <chrono>
 #include <cstddef>
@@ -151,7 +152,14 @@ Recorder::Impl::Impl(GuestMemory& memory_, Sink& sink_)
                      ? std::make_shared<RecordedWordPool>()
                      : nullptr;
       }()},
-      expanded_word_pool{recorded_word_pool ? std::make_shared<RecordedWordPool>() : nullptr} {}
+      expanded_word_pool{recorded_word_pool ? std::make_shared<RecordedWordPool>() : nullptr} {
+    const char* const enabled = std::getenv("LX_DENSE");
+    prepare_dense = enabled && std::string_view{enabled} == "1";
+    prepare_stats = std::getenv("LX_DENSE_STATS") != nullptr;
+    if (prepare_stats || prepare_dense) {
+        std::fprintf(stderr, "[dense] enabled=%d\n", prepare_dense);
+    }
+}
 
 bool Recorder::Impl::GuestRead(u64 va, void* dst, size_t size) {
     if (size <= 0x1000 && (va & 0xFFF) + size <= 0x1000) {
@@ -654,8 +662,89 @@ void Recorder::Impl::EvictSyntheticOverCapLocked(std::vector<std::shared_ptr<con
     }
 }
 
+std::shared_ptr<PreparedList> Recorder::Impl::PrepareDense(const List& list) {
+    auto prepared = std::make_shared<PreparedList>();
+    std::vector<std::shared_ptr<const List>> pinned;
+    const auto& expand = list.index.expand;
+    prepared->dependencies.reserve(expand.size());
+    pinned.reserve(expand.size());
+    size_t bytes = 0;
+    size_t collected_words = 0;
+    const auto capture = [&](const auto& self, const List& current, u32 depth) -> bool {
+        bytes += ListBytes(current);
+        collected_words += current.index.end;
+        if (bytes > 2 * 1024 * 1024 || depth > MAX_CALL_DEPTH) {
+            return false;
+        }
+        for (size_t offset : current.index.expand) {
+            const auto* header = reinterpret_cast<const RecordHeader*>(&current.words[offset]);
+            if (RecordOp(header) != Op::CallList ||
+                RecordPayloadSize(header) < sizeof(CallListPayload)) {
+                return false;
+            }
+            const u64 callee = RecordPayload<CallListPayload>(header)->handle;
+            const auto it = lists_by_handle.find(callee);
+            if (it == lists_by_handle.end() || pinned.size() >= 8192) {
+                return false;
+            }
+            ListEntry& entry = *it->second.entry;
+            if (!entry.lifetime) {
+                entry.lifetime = std::make_shared<char>();
+            }
+            pinned.push_back(entry.list);
+            prepared->dependencies.push_back(entry.lifetime);
+            if (!self(self, *entry.list, depth + 1)) {
+                return false;
+            }
+        }
+        return true;
+    };
+    {
+        std::lock_guard lock{lists_mutex};
+        if (!capture(capture, list, 1)) {
+            return {};
+        }
+    }
+    ExpandState state;
+    state.captured = pinned;
+    UniformSnapshotScratch scratch;
+    ExpandRange range = ExpandRange::Whole(list);
+    const size_t count = (expand.size() + EXPAND_UNIT_CALLS - 1) / EXPAND_UNIT_CALLS;
+    prepared->chunks.reserve(count);
+    for (size_t first = 0; first < expand.size(); first += EXPAND_UNIT_CALLS) {
+        range.first = first;
+        range.last = (std::min)(first + EXPAND_UNIT_CALLS, expand.size());
+        range.word_end = range.last == expand.size() ? list.index.end : expand[range.last];
+        range.action_end = range.action_begin;
+        while (range.action_end < list.actions.size() &&
+               (range.last == expand.size() ||
+                list.actions[range.action_end].word <= range.word_end)) {
+            ++range.action_end;
+        }
+        state.Reset();
+        state.out.reserve(collected_words / count * 5 / 4);
+        scratch.ranges.reserve(EXPAND_UNIT_CALLS);
+        UniformSnapshotTotals totals{};
+        state.uniforms.emplace(scratch, totals);
+        ExpandRangeLocked(list, range, state, 1, 0);
+        prepared->chunks.push_back({std::move(state.out), std::move(state.refs),
+                                    std::move(state.actions), std::move(scratch.ranges),
+                                    totals.bindings});
+        range.word_begin = range.word_end;
+        range.action_begin = range.action_end;
+    }
+    return prepared;
+}
+
 void Recorder::Impl::InsertList(u64 handle, const std::vector<std::pair<u64, u64>>& ranges,
                                 std::shared_ptr<const List> list) {
+    std::shared_ptr<PreparedList> prepared;
+    if (prepare_dense && handle < SYNTHETIC_BASE &&
+        uniform_snapshot.load(std::memory_order_relaxed) == UniformSnapshotMode::Strict &&
+        list->index.expand.size() >= EXPAND_UNIT_CALLS && list->index.expand.size() <= 4096 &&
+        batch_command_copies.load(std::memory_order_relaxed)) {
+        prepared = PrepareDense(*list);
+    }
     std::vector<std::shared_ptr<const List>> removed;
     {
         std::lock_guard lock{lists_mutex};
@@ -678,7 +767,11 @@ void Recorder::Impl::InsertList(u64 handle, const std::vector<std::pair<u64, u64
         auto [inserted_it, inserted_ok] = lists.try_emplace(handle);
         ListEntry& entry = inserted_it->second;
         if (handle < SYNTHETIC_BASE) {
-            ListLookup lookup{&inserted, {}};
+            ListLookup lookup{&inserted, {}, &entry};
+            if (prepared) {
+                entry.prepared = prepared;
+                prepared.swap(prepared_lists[cache_cursor++ % prepared_lists.size()]);
+            }
             if (inserted.index.expand.empty() && inserted.refs.empty() &&
                 inserted.actions.empty()) {
                 lookup.plain = {inserted.words.data(), inserted.index.end};
@@ -849,6 +942,12 @@ size_t Recorder::Impl::ExpandRecordLocked(const List& list, size_t offset, const
     const Op op = RecordOp(header);
     if (op == Op::CallList) {
         const u64 callee = RecordPayload<CallListPayload>(header)->handle;
+        ListLookup pinned;
+        if (!state.captured.empty()) {
+            pinned.list = state.captured.front().get();
+            state.captured = state.captured.subspan(1);
+            found = &pinned;
+        }
         if (depth + 1 > MAX_CALL_DEPTH) {
             ++stats.call_depth_exceeded;
         } else if (!ExpandLocked(found ? *found : FindListLocked(callee, presents), state,
@@ -889,7 +988,8 @@ void Recorder::Impl::ExpandRangeLocked(const List& list, const ExpandRange& rang
         for (size_t i = 0; i < count; ++i) {
             const auto* header = reinterpret_cast<const RecordHeader*>(&words[expand[first + i]]);
             found[i] = {};
-            if (RecordOp(header) == Op::CallList && depth < MAX_CALL_DEPTH) {
+            if (state.captured.empty() && RecordOp(header) == Op::CallList &&
+                depth < MAX_CALL_DEPTH) {
                 found[i] = FindListLocked(RecordPayload<CallListPayload>(header)->handle, presents);
                 PrefetchLines(found[i].list, sizeof(List));
                 PrefetchLines(found[i].plain.data(), 4 * CacheLine);
@@ -969,7 +1069,8 @@ void Recorder::Impl::ReserveExpandedLocked(const List& list, std::vector<u64>& o
 
 void Recorder::Impl::PlanExpandLocked(const List& root, u64 presents) {
     expand_units.clear();
-    const auto plan = [&](const auto& self, const List& list, u32 depth) -> void {
+    const auto plan = [&](const auto& self, const List& list, u32 depth,
+                          const PreparedList* cached) -> void {
         const std::vector<size_t>& expand = list.index.expand;
         const bool descend = depth == 0 && expand.size() <= MAX_PLANNED_CALLS;
         ExpandRange range = ExpandRange::Whole(list);
@@ -984,6 +1085,9 @@ void Recorder::Impl::PlanExpandLocked(const List& root, u64 presents) {
             }
             ExpandUnit unit{};
             unit.list = &list;
+            if (cached) {
+                unit.prepared = &cached->chunks[range.first / EXPAND_UNIT_CALLS];
+            }
             unit.range = range;
             unit.depth = depth;
             unit.prologue = prologue;
@@ -1008,13 +1112,23 @@ void Recorder::Impl::PlanExpandLocked(const List& root, u64 presents) {
                 continue;
             }
             close(i);
-            self(self, *child.list, depth + 1);
+            std::shared_ptr<PreparedList> candidate;
+            if (prepare_dense && child.entry && submit_state.uniforms &&
+                !submit_state.uniforms->storage) {
+                candidate = child.entry->prepared.lock();
+                if (candidate && std::ranges::any_of(candidate->dependencies, [](const auto& token) {
+                        return token.expired();
+                    })) {
+                    candidate.reset();
+                }
+            }
+            self(self, *child.list, depth + 1, candidate.get());
             range.first = i + 1;
             range.word_begin = expand[i] + header->size / 8;
         }
         close(expand.size());
     };
-    plan(plan, root, 0);
+    plan(plan, root, 0, nullptr);
 }
 
 bool Recorder::Impl::ExpandParallelLocked(const List& root, ExpandState& state, u64 presents) {
@@ -1040,6 +1154,16 @@ bool Recorder::Impl::ExpandParallelLocked(const List& root, ExpandState& state, 
     }
 
     const size_t count = expand_units.size();
+    if (prepare_stats) {
+        planned_count += count;
+        prepared_count += std::ranges::count_if(
+            expand_units, [](const auto& u) { return u.prepared != nullptr; });
+        if (planned_count <= 256 || (stats.presents.load(std::memory_order_relaxed) % 64) == 0) {
+            std::fprintf(stderr, "[dense] prepared=%llu planned=%llu\n",
+                         static_cast<unsigned long long>(prepared_count),
+                         static_cast<unsigned long long>(planned_count));
+        }
+    }
     std::atomic<size_t> next_unit{0};
     std::atomic<size_t> expanded{0};
     std::atomic<size_t> copied{0};
@@ -1054,8 +1178,9 @@ bool Recorder::Impl::ExpandParallelLocked(const List& root, ExpandState& state, 
             return;
         }
         if (unit.out_end > unit.out_begin) {
-            std::memcpy(words + unit.offset,
-                        expand_workers[unit.worker].state.out.data() + unit.out_begin,
+            const auto& src = unit.prepared ? unit.prepared->words
+                                            : expand_workers[unit.worker].state.out;
+            std::memcpy(words + unit.offset, src.data() + unit.out_begin,
                         (unit.out_end - unit.out_begin) * sizeof(u64));
         }
         copied.fetch_add(1, std::memory_order_release);
@@ -1071,8 +1196,17 @@ bool Recorder::Impl::ExpandParallelLocked(const List& root, ExpandState& state, 
                 local.CollectUniforms(*unit.list);
                 local.AppendRefs(unit.list->refs);
             }
-            ExpandRangeLocked(*unit.list, unit.range, local, unit.depth, presents);
-            unit.out_end = local.out.size();
+            if (const auto* prepared = unit.prepared) {
+                local.AppendRefs(prepared->refs);
+                local.uniforms->AddPrepared(prepared->ranges, prepared->bindings);
+                local.actions.insert(local.actions.end(), prepared->actions.begin(),
+                                     prepared->actions.end());
+                unit.out_begin = 0;
+                unit.out_end = prepared->words.size();
+            } else {
+                ExpandRangeLocked(*unit.list, unit.range, local, unit.depth, presents);
+                unit.out_end = local.out.size();
+            }
             unit.actions_end = local.actions.size();
             expanded.fetch_add(1, std::memory_order_release);
         }
