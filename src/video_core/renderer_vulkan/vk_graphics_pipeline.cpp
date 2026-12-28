@@ -4374,13 +4374,15 @@ void GraphicsPipeline::MakePipeline(VkRenderPass render_pass, Common::ThreadWork
 
     const bool supports_alpha_output = fragment_has_color0_output;
     const bool alpha_to_one_supported = device.SupportsAlphaToOne();
+    const u32 sample_shading =
+        SampleShadingPercent(stage_infos.back(), Settings::values.sample_shading.GetValue());
     const VkPipelineMultisampleStateCreateInfo multisample_ci{
         .sType = VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO,
         .pNext = nullptr,
         .flags = 0,
         .rasterizationSamples = MaxwellToVK::MsaaMode(key.state.msaa_mode),
-        .sampleShadingEnable = Settings::values.sample_shading.GetValue() > 0 ? VK_TRUE : VK_FALSE,
-        .minSampleShading = f32(Settings::values.sample_shading.GetValue()) / 100.0f,
+        .sampleShadingEnable = sample_shading > 0 ? VK_TRUE : VK_FALSE,
+        .minSampleShading = f32(sample_shading) / 100.0f,
         .pSampleMask = nullptr,
         .alphaToCoverageEnable =
             supports_alpha_output && key.state.alpha_to_coverage_enabled != 0 ? VK_TRUE : VK_FALSE,

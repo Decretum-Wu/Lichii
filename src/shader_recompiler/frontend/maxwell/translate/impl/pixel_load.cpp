@@ -33,6 +33,12 @@ void TranslatorVisitor::PIXLD(u64 insn) {
         throw NotImplementedException("Non-zero source register");
     }
     switch (pixld.mode) {
+    case Mode::CovMask:
+        if (env.ShaderStage() != Stage::Fragment) {
+            throw NotImplementedException("PIXLD.COVMASK outside a fragment program");
+        }
+        X(pixld.dest_reg, ir.SampleMask());
+        break;
     case Mode::MyIndex:
         X(pixld.dest_reg, ir.SampleId());
         break;

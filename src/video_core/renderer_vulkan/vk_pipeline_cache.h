@@ -306,6 +306,7 @@ private:
     };
 
     [[nodiscard]] GraphicsPipeline* CurrentGraphicsPipelineSlowPath();
+    void RefreshCoverage();
 
     /// CurrentGraphicsPipeline by the key alone.
     [[nodiscard]] GraphicsPipeline* LookupGraphicsPipeline(bool key_unchanged);

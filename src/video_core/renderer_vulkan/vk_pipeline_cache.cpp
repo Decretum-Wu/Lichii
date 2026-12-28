@@ -422,6 +422,13 @@ Shader::RuntimeInfo MakeRuntimeInfo(std::span<const Shader::IR::Program> program
         break;
     }
     info.force_early_z = key.state.early_z != 0;
+    if (stage == Shader::Stage::Fragment && program.info.uses_sample_mask) {
+        if (program.info.uses_sample_id &&
+            MaxwellToVK::MsaaMode(key.state.msaa_mode) != VK_SAMPLE_COUNT_1_BIT) {
+            throw Shader::NotImplementedException("PIXLD.COVMASK with per-sample MSAA invocations");
+        }
+        info.post_depth_coverage = key.state.post_depth_coverage != 0;
+    }
     info.y_negate = key.state.y_negate != 0;
     // Transform feedback would capture the scaled values, a passthrough geometry shader doesn't
     // scale the outputs it writes itself, and indexed attribute reads in the fragment stage don't
@@ -814,6 +821,7 @@ PipelineCache::PipelineCache(Tegra::MaxwellDeviceMemoryManager& device_memory_,
         .support_workgroup_layout_16bit_access =
             device.IsWorkgroupMemoryExplicitLayout16BitAccessSupported(),
         .support_shader_quad_control = device.IsKhrShaderQuadControlSupported(),
+        .support_post_depth_coverage = device.IsExtPostDepthCoverageSupported(),
         .support_maximal_reconvergence = device.IsKhrShaderMaximalReconvergenceSupported(),
         .support_quad_shuffles = device.IsSubgroupFeatureSupported(VK_SUBGROUP_FEATURE_QUAD_BIT),
         .support_vote = device.IsSubgroupFeatureSupported(VK_SUBGROUP_FEATURE_VOTE_BIT),
@@ -1317,6 +1325,13 @@ GraphicsPipeline* PipelineCache::PipelineForRectTextures(GraphicsPipeline* pipel
     return variant->IsBuilt() ? variant : BuiltPipeline(variant);
 }
 
+void PipelineCache::RefreshCoverage() {
+    constexpr size_t pixel = static_cast<size_t>(Maxwell::ShaderType::Pixel);
+    const bool reads_mask = graphics_key.unique_hashes[pixel] != 0 &&
+                            shader_infos[pixel]->has_coverage_mask;
+    graphics_key.SetPostDepthCoverage(reads_mask, maxwell3d->regs.post_z_pixel_imask);
+}
+
 GraphicsPipeline* PipelineCache::LookupGraphicsPipeline(bool key_unchanged) {
     VideoCommon::GpuSplit::BackOwned("PipelineCache::CurrentGraphicsPipeline");
 
@@ -1363,6 +1378,7 @@ GraphicsPipeline* PipelineCache::LookupGraphicsPipeline(bool key_unchanged) {
         maxwell3d->dirty.flags[Dirty::VertexInput] = true;
     }
     graphics_key.state.Refresh(*maxwell3d, dynamic_features);
+    RefreshCoverage();
     if (mesh_draw) {
         // Before the transitions, which hold the lender's key
         if (!mesh_vertex_inputs_seeded) {
@@ -3241,9 +3257,12 @@ GraphicsPipeline* PipelineCache::CurrentGraphicsPipelineSlowPath() {
         if (!invalidated && !entry->requires_synchronous_retry && !failed_exception) {
             return bind_pipeline(pipeline);
         }
-        if (invalidated && !RefreshStages(graphics_key.unique_hashes)) {
-            current_pipeline = nullptr;
-            return nullptr;
+        if (invalidated) {
+            if (!RefreshStages(graphics_key.unique_hashes)) {
+                current_pipeline = nullptr;
+                return nullptr;
+            }
+            RefreshCoverage();
         }
     }
 
@@ -3327,9 +3346,12 @@ GraphicsPipeline* PipelineCache::CurrentGraphicsPipelineSlowPath() {
                 if (!invalidated && !entry->requires_synchronous_retry && !failed_exception) {
                     return bind_pipeline(pipeline);
                 }
-                if (invalidated && !RefreshStages(graphics_key.unique_hashes)) {
-                    current_pipeline = nullptr;
-                    return nullptr;
+                if (invalidated) {
+                    if (!RefreshStages(graphics_key.unique_hashes)) {
+                        current_pipeline = nullptr;
+                        return nullptr;
+                    }
+                    RefreshCoverage();
                 }
                 const auto retry_keep = evicted_pointer_slots.Take(graphics_key.Hash());
                 const bool retry_evicted = evicted_hashes.erase(graphics_key.Hash()) != 0;

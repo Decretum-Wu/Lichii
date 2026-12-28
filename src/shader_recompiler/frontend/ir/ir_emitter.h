@@ -109,6 +109,7 @@ public:
     [[nodiscard]] U32 InvocationId();
     [[nodiscard]] U32 InvocationInfo();
     [[nodiscard]] U32 SampleId();
+    [[nodiscard]] U32 SampleMask();
     [[nodiscard]] U1 IsHelperInvocation();
     [[nodiscard]] U32 SR_WScaleFactorXY();
     [[nodiscard]] U32 SR_WScaleFactorZ();

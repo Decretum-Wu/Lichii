@@ -47,9 +47,17 @@ struct Delta;
 
 namespace Vulkan {
 
+inline u32 SampleShadingPercent(const Shader::Info& fragment, u32 requested) {
+    return fragment.uses_sample_mask ? 0U : requested;
+}
+
 struct GraphicsPipelineCacheKey {
     std::array<u64, 6> unique_hashes;
     FixedPipelineState state;
+
+    void SetPostDepthCoverage(bool reads_mask, u32 post_z_pixel_imask) {
+        state.post_depth_coverage.Assign(reads_mask ? post_z_pixel_imask & 1U : 0U);
+    }
 
     size_t Hash() const noexcept;
 

@@ -318,6 +318,7 @@ public:
     Id invocation_id{};
     Id patch_vertices_in{};
     Id sample_id{};
+    Id input_sample_mask{};
     Id is_helper_invocation{};
     Id subgroup_local_invocation_id{};
     Id subgroup_mask_eq{};

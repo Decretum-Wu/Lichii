@@ -414,7 +414,16 @@ void DefineEntryPoint(const IR::Program& program, EmitContext& ctx, Id main) {
         if (program.info.stores_frag_depth) {
             ctx.AddExecutionMode(main, spv::ExecutionMode::DepthReplacing);
         }
-        if (ctx.runtime_info.force_early_z) {
+        if (program.info.uses_sample_mask && ctx.runtime_info.post_depth_coverage) {
+            if (!ctx.profile.support_post_depth_coverage) {
+                throw NotImplementedException(
+                    "PIXLD.COVMASK after depth tests requires VK_EXT_post_depth_coverage");
+            }
+            ctx.AddExtension("SPV_KHR_post_depth_coverage");
+            ctx.AddCapability(spv::Capability::SampleMaskPostDepthCoverage);
+            ctx.AddExecutionMode(main, spv::ExecutionMode::PostDepthCoverage);
+            ctx.AddExecutionMode(main, spv::ExecutionMode::EarlyFragmentTests);
+        } else if (ctx.runtime_info.force_early_z) {
             ctx.AddExecutionMode(main, spv::ExecutionMode::EarlyFragmentTests);
         }
         if (ctx.profile.support_shader_quad_control && program.info.uses_quad_shuffles) {
