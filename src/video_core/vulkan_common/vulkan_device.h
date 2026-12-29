@@ -98,6 +98,7 @@ struct VmaBudget;
     FEATURE(EXT, ExtendedDynamicState, EXTENDED_DYNAMIC_STATE, extended_dynamic_state)             \
     FEATURE(EXT, ExtendedDynamicState2, EXTENDED_DYNAMIC_STATE_2, extended_dynamic_state2)         \
     FEATURE(EXT, ExtendedDynamicState3, EXTENDED_DYNAMIC_STATE_3, extended_dynamic_state3)         \
+    FEATURE(EXT, FragmentShaderInterlock, FRAGMENT_SHADER_INTERLOCK, fragment_shader_interlock)    \
     FEATURE(EXT, GraphicsPipelineLibrary, GRAPHICS_PIPELINE_LIBRARY, graphics_pipeline_library)   \
     FEATURE(EXT, ImageCompressionControl, IMAGE_COMPRESSION_CONTROL, image_compression_control)    \
     FEATURE(EXT, 4444Formats, 4444_FORMATS, format_a4b4g4r4)                                       \
@@ -183,6 +184,7 @@ struct VmaBudget;
     EXTENSION_NAME(VK_EXT_EXTENDED_DYNAMIC_STATE_2_EXTENSION_NAME)                                 \
     EXTENSION_NAME(VK_EXT_EXTENDED_DYNAMIC_STATE_3_EXTENSION_NAME)                                 \
     EXTENSION_NAME(VK_EXT_EXTERNAL_MEMORY_HOST_EXTENSION_NAME)                                     \
+    EXTENSION_NAME(VK_EXT_FRAGMENT_SHADER_INTERLOCK_EXTENSION_NAME)                                \
     EXTENSION_NAME(VK_EXT_4444_FORMATS_EXTENSION_NAME)                                             \
     EXTENSION_NAME(VK_EXT_LINE_RASTERIZATION_EXTENSION_NAME)                                       \
     EXTENSION_NAME(VK_EXT_ROBUSTNESS_2_EXTENSION_NAME)                                             \
@@ -421,6 +423,11 @@ public:
 
     bool IsExtGraphicsPipelineLibrarySupported() const {
         return extensions.graphics_pipeline_library;
+    }
+
+    bool IsExtFragmentShaderInterlockSupported() const {
+        return extensions.fragment_shader_interlock &&
+               features.fragment_shader_interlock.fragmentShaderPixelInterlock;
     }
 
     const VkPhysicalDeviceMeshShaderPropertiesEXT& MeshShaderProperties() const {

@@ -816,6 +816,7 @@ PipelineCache::PipelineCache(Tegra::MaxwellDeviceMemoryManager& device_memory_,
             device.IsWorkgroupMemoryExplicitLayout16BitAccessSupported(),
         .support_shader_quad_control = device.IsKhrShaderQuadControlSupported(),
         .support_maximal_reconvergence = device.IsKhrShaderMaximalReconvergenceSupported(),
+        .support_fragment_shader_interlock = device.IsExtFragmentShaderInterlockSupported(),
         .support_quad_shuffles = device.IsSubgroupFeatureSupported(VK_SUBGROUP_FEATURE_QUAD_BIT),
         .support_vote = device.IsSubgroupFeatureSupported(VK_SUBGROUP_FEATURE_VOTE_BIT),
         .support_shuffle_relative =

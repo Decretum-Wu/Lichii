@@ -2112,6 +2112,14 @@ void Device::RemoveUnsuitableExtensions() {
                                        features.image_compression_control,
                                        VK_EXT_IMAGE_COMPRESSION_CONTROL_EXTENSION_NAME);
 
+    // VK_EXT_fragment_shader_interlock: a fragment shader that reads SR_ORDERING_TICKET runs
+    // its body inside a pixel interlock.
+    extensions.fragment_shader_interlock =
+        features.fragment_shader_interlock.fragmentShaderPixelInterlock;
+    RemoveExtensionFeatureIfUnsuitable(extensions.fragment_shader_interlock,
+                                       features.fragment_shader_interlock,
+                                       VK_EXT_FRAGMENT_SHADER_INTERLOCK_EXTENSION_NAME);
+
     // VK_EXT_color_write_enable
     extensions.color_write_enable = features.color_write_enable.colorWriteEnable;
     RemoveExtensionFeatureIfUnsuitable(extensions.color_write_enable, features.color_write_enable,

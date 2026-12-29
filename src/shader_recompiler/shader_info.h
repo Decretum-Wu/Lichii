@@ -418,6 +418,9 @@ struct Info {
     bool uses_rescaling_uniform{};
     bool uses_cbuf_indirect{};
     bool uses_render_area{};
+    /// The fragment shader reads SR_ORDERING_TICKET: its fragment body runs inside a pixel
+    /// interlock and its storage image and global memory accesses stay coherent.
+    bool uses_ordering_ticket{};
 
     IR::Type used_constant_buffer_types{};
     IR::Type used_storage_buffer_types{};

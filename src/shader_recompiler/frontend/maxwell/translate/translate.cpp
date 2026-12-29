@@ -12,9 +12,10 @@
 
 namespace Shader::Maxwell {
 
-void Translate(Environment& env, IR::Block* block, u32 location_begin, u32 location_end) {
+void Translate(Environment& env, IR::Block* block, u32 location_begin, u32 location_end,
+               bool* uses_ordering_ticket) {
     if (location_begin != location_end) {
-        TranslatorVisitor visitor{env, *block};
+        TranslatorVisitor visitor{env, *block, uses_ordering_ticket};
         for (Location pc = location_begin; pc != location_end; ++pc) {
             u64 const insn = env.ReadInstruction(pc.Offset());
             Opcode const opcode = Decode(insn);

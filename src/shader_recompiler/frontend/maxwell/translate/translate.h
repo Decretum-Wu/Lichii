@@ -7,6 +7,7 @@
 
 namespace Shader::Maxwell {
 
-void Translate(Environment& env, IR::Block* block, u32 location_begin, u32 location_end);
+void Translate(Environment& env, IR::Block* block, u32 location_begin, u32 location_end,
+               bool* uses_ordering_ticket = nullptr);
 
 } // namespace Shader::Maxwell

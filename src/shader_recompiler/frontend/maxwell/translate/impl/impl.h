@@ -56,9 +56,12 @@ enum class FPCompareOp : u64 {
 };
 
 struct TranslatorVisitor {
-    explicit TranslatorVisitor(Environment& env_, IR::Block& block) : env{env_}, ir(block) {}
+    explicit TranslatorVisitor(Environment& env_, IR::Block& block,
+                               bool* uses_ordering_ticket_ = nullptr)
+        : env{env_}, ir(block), uses_ordering_ticket{uses_ordering_ticket_} {}
     Environment& env;
     IR::IREmitter ir;
+    bool* uses_ordering_ticket;
 
 #define INST(name, cute, encode) void name(u64 insn);
 #include "shader_recompiler/frontend/maxwell/maxwell.inc"

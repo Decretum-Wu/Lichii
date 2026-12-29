@@ -804,9 +804,10 @@ class TranslatePass {
 public:
     TranslatePass(ObjectPool<IR::Inst>& inst_pool_, ObjectPool<IR::Block>& block_pool_,
                   ObjectPool<Statement>& stmt_pool_, Environment& env_, Statement& root_stmt,
-                  IR::AbstractSyntaxList& syntax_list_, const HostTranslateInfo& host_info)
+                  IR::AbstractSyntaxList& syntax_list_, const HostTranslateInfo& host_info,
+                  bool* uses_ordering_ticket_)
         : stmt_pool{stmt_pool_}, inst_pool{inst_pool_}, block_pool{block_pool_}, env{env_},
-          syntax_list{syntax_list_} {
+          syntax_list{syntax_list_}, uses_ordering_ticket{uses_ordering_ticket_} {
         Visit(root_stmt, nullptr, nullptr);
 
         IR::Block& first_block{*syntax_list.front().data.block};
@@ -843,7 +844,8 @@ private:
                 break;
             case StatementType::Code: {
                 ensure_block();
-                Translate(env, current_block, stmt.block->begin.Offset(), stmt.block->end.Offset());
+                Translate(env, current_block, stmt.block->begin.Offset(), stmt.block->end.Offset(),
+                          uses_ordering_ticket);
                 break;
             }
             case StatementType::SetVariable: {
@@ -1204,6 +1206,7 @@ private:
     ObjectPool<IR::Block>& block_pool;
     Environment& env;
     IR::AbstractSyntaxList& syntax_list;
+    bool* uses_ordering_ticket;
     bool uses_demote_to_helper{};
     const Flow::Block dummy_flow_block{};
 };
@@ -1211,7 +1214,8 @@ private:
 
 IR::AbstractSyntaxList BuildASL(ObjectPool<IR::Inst>& inst_pool, ObjectPool<IR::Block>& block_pool,
                                 Environment& env, Flow::CFG& cfg,
-                                const HostTranslateInfo& host_info, u64 max_goto_statements) {
+                                const HostTranslateInfo& host_info, u64 max_goto_statements,
+                                bool* uses_ordering_ticket) {
     try {
         ObjectPool<Statement> stmt_pool{64};
         const Stage stage{env.ShaderStage()};
@@ -1219,7 +1223,8 @@ IR::AbstractSyntaxList BuildASL(ObjectPool<IR::Inst>& inst_pool, ObjectPool<IR::
                            max_goto_statements};
         Statement& root{goto_pass.RootStatement()};
         IR::AbstractSyntaxList syntax_list;
-        TranslatePass{inst_pool, block_pool, stmt_pool, env, root, syntax_list, host_info};
+        TranslatePass{inst_pool, block_pool, stmt_pool, env, root, syntax_list, host_info,
+                      uses_ordering_ticket};
         stmt_pool.ReleaseContents();
         return syntax_list;
     } catch (...) {

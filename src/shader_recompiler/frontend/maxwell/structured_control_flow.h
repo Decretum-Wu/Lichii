@@ -28,7 +28,8 @@ inline constexpr u64 MaxGotoStatements{u64{1} << 17};
 [[nodiscard]] IR::AbstractSyntaxList BuildASL(ObjectPool<IR::Inst>& inst_pool,
                                               ObjectPool<IR::Block>& block_pool, Environment& env,
                                               Flow::CFG& cfg, const HostTranslateInfo& host_info,
-                                              u64 max_goto_statements = MaxGotoStatements);
+                                              u64 max_goto_statements = MaxGotoStatements,
+                                              bool* uses_ordering_ticket = nullptr);
 
 /// The blocks the last BuildASL on this thread put into its tree, with every call inlined: as
 /// counted before inlining and as inlined, both 0 if BuildASL refused it (for tests).

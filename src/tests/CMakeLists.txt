@@ -1052,6 +1052,7 @@ endif()
 target_sources(shader_translation_tests PRIVATE video_core/membar_cta_scope.cpp)
 target_sources(shader_translation_tests PRIVATE video_core/texture_track_loop.cpp)
 target_sources(shader_translation_tests PRIVATE video_core/texture_track_failure_cache.cpp)
+target_sources(shader_translation_tests PRIVATE video_core/fragment_shader_interlock.cpp)
 
 if (LICHII_ENABLE_VTX_HLE)
     target_sources(tests PRIVATE
