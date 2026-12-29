@@ -212,6 +212,54 @@ bool IsExtraBaseFolder(std::string_view lower_name) {
     return number && *number >= 2;
 }
 
+std::vector<fs::path> FindExtraBaseDirs(const fs::path& root) {
+    std::vector<std::pair<u64, fs::path>> dirs;
+    std::error_code ec;
+    for (const auto& entry : fs::directory_iterator(root, ec)) {
+        if (!entry.is_directory(ec)) {
+            continue;
+        }
+        const auto name = Lower(ToUtf8(entry.path().filename()));
+        if (IsExtraBaseFolder(name)) {
+            dirs.emplace_back(*ParseDecimal(name.substr(4)), entry.path());
+        }
+    }
+    std::ranges::sort(dirs);
+    std::vector<fs::path> out;
+    out.reserve(dirs.size());
+    for (const auto& entry : dirs) {
+        out.push_back(entry.second);
+    }
+    return out;
+}
+
+bool DirHasRegularFiles(const fs::path& dir) {
+    std::error_code ec;
+    for (auto it = fs::recursive_directory_iterator(dir, ec);
+         !ec && it != fs::recursive_directory_iterator(); it.increment(ec)) {
+        if (it->is_regular_file(ec)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool DirHasPackableFiles(const fs::path& dir) {
+    std::error_code ec;
+    for (auto it = fs::recursive_directory_iterator(dir, ec);
+         !ec && it != fs::recursive_directory_iterator(); it.increment(ec)) {
+        if (it->is_regular_file(ec) && it->path().filename() != ".listing") {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool HasBaseContent(const fs::path& dir) {
+    return DirHasRegularFiles(FindDirectory(dir, "exefs")) ||
+           DirHasRegularFiles(FindDirectory(dir, "romfs")) || DirHasPackableFiles(dir);
+}
+
 // The exefs folder a dump boots from: the newest updates/<version>, else base, else the root.
 // Each must hold main, main.npdm and a romfs folder next to it or under base.
 bool HasBootableExeFS(const fs::path& root) {
@@ -247,6 +295,15 @@ bool HasBootableExeFS(const fs::path& root) {
     }
     if (exefs.empty()) {
         exefs = FindDirectory(base, "exefs");
+        if (!bootable(exefs) && !base.empty() && HasBaseContent(base)) {
+            for (const auto& extra_base : FindExtraBaseDirs(root)) {
+                const auto candidate = FindDirectory(extra_base, "exefs");
+                if (bootable(candidate)) {
+                    exefs = candidate;
+                    break;
+                }
+            }
+        }
     }
     if (exefs.empty()) {
         exefs = FindDirectory(root, "exefs");
@@ -652,7 +709,7 @@ public:
 
         std::optional<u64> base_title_id;
         std::error_code ec;
-        const bool have_base = !base.empty() && HasContent(base);
+        const bool have_base = !base.empty() && HasBaseContent(base);
         if (have_base) {
             base_title_id = AddPackage(KindBase, base, 0, {});
         } else if (HasContent(dump_root)) {
@@ -660,20 +717,9 @@ public:
         }
 
         if (have_base) {
-            std::vector<std::pair<u64, fs::path>> extra_bases;
-            for (const auto& entry : fs::directory_iterator(dump_root, ec)) {
-                if (!entry.is_directory(ec)) {
-                    continue;
-                }
-                const auto name = Lower(ToUtf8(entry.path().filename()));
-                if (IsExtraBaseFolder(name)) {
-                    extra_bases.emplace_back(*ParseDecimal(name.substr(4)), entry.path());
-                }
-            }
-            std::ranges::sort(extra_bases);
-            for (const auto& extra_base : extra_bases) {
-                if (HasContent(extra_base.second)) {
-                    AddPackage(KindBase, extra_base.second, 0, {});
+            for (const auto& extra_base : FindExtraBaseDirs(dump_root)) {
+                if (HasBaseContent(extra_base)) {
+                    AddPackage(KindBase, extra_base, 0, {});
                 }
             }
         }
@@ -1643,8 +1689,13 @@ std::optional<fs::path> DumpRootFromMain(const fs::path& main) {
     }
     auto root = exefs.parent_path();
     const auto name = Lower(ToUtf8(root.filename()));
-    if (name == "base" || IsExtraBaseFolder(name)) {
+    if (name == "base") {
         root = root.parent_path();
+    } else if (IsExtraBaseFolder(name)) {
+        const auto parent = root.parent_path();
+        if (IsLooseDump(parent)) {
+            root = parent;
+        }
     } else {
         auto version = root;
         if (name == "program1" || name == "1") {

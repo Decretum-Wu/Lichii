@@ -3343,6 +3343,96 @@ TEST_CASE("Jamboree Edition dual-base NUP keeps its launcher through extract and
     check_boot(file);
 }
 
+TEST_CASE("NUP loose dump lookup recognizes numbered base folders", "[nup]") {
+    TempDir t;
+    SECTION("Split extraction layout resolves to the dump root") {
+        const auto root = t.path / "games";
+        Put(root / "base/exefs/main", "launcher");
+        Put(root / "base/exefs/main.npdm", BootNpdm(0x0100965017338000ULL, false));
+        Put(root / "base/romfs/base.bin", "base");
+        Put(root / "base2/exefs/main", "tv");
+        Put(root / "base2/exefs/main.npdm", BootNpdm(0x0400965017338001ULL, true));
+        Put(root / "base2/romfs/tv.bin", "tv");
+        const auto resolved = FileSys::Nup::DumpRootFromMain(root / "base2/exefs/main");
+        REQUIRE(resolved);
+        CHECK(*resolved == root);
+    }
+    SECTION("Bare dump named base2 stays resolvable") {
+        const auto root = t.path / "games" / "base2";
+        Put(root / "exefs/main", "main");
+        Put(root / "exefs/main.npdm", Npdm(TitleId));
+        Put(root / "romfs/file", "rom");
+        const auto resolved = FileSys::Nup::DumpRootFromMain(root / "exefs/main");
+        REQUIRE(resolved);
+        CHECK(*resolved == root);
+    }
+}
+
+TEST_CASE("PackDump accepts split multi-base dumps without a bootable first base", "[nup]") {
+    TempDir t;
+    const auto root = t.path / "dump";
+    enum class FirstBase { RomFS, RootFiles, IncompleteExeFS };
+    FirstBase first_base = FirstBase::RomFS;
+    SECTION("First base has only RomFS") {}
+    SECTION("First base has only root-level files") {
+        first_base = FirstBase::RootFiles;
+    }
+    SECTION("First base has an incomplete ExeFS") {
+        first_base = FirstBase::IncompleteExeFS;
+    }
+    if (first_base == FirstBase::RomFS) {
+        Put(root / "base/romfs/base.bin", "base");
+    } else if (first_base == FirstBase::RootFiles) {
+        Put(root / "base/extra.bin", "extra");
+        Put(root / "updates/65536/exefs/main", "update");
+        Put(root / "updates/65536/exefs/main.npdm", Npdm(TitleId));
+        Put(root / "updates/65536/romfs/update.bin", "update");
+    } else {
+        Put(root / "base/exefs/main", "incomplete");
+    }
+    Put(root / "base2/exefs/main", "edition");
+    Put(root / "base2/exefs/main.npdm", BootNpdm(TitleId, true));
+    Put(root / "base2/romfs/tv.bin", "tv");
+    const auto archive = t.path / "dump.nup";
+    std::string error;
+    REQUIRE(FileSys::Nup::PackDump(root, archive, {}, {}, nullptr, &error) ==
+            FileSys::Nup::PackResult::Success);
+    INFO(error);
+    FileSys::RealVfsFilesystem vfs;
+    const auto file = vfs.OpenFile(archive.string(), FileSys::OpenMode::Read);
+    REQUIRE(file);
+    FileSys::NupContainer nup{file};
+    REQUIRE(nup.GetStatus() == Loader::ResultStatus::Success);
+    REQUIRE(nup.GetPackages().size() == (first_base == FirstBase::RootFiles ? 3 : 2));
+    CHECK(nup.GetPackages()[0].kind == NupContainer::PackageKind::Base);
+    CHECK(nup.GetPackages()[1].kind == NupContainer::PackageKind::Base);
+    CHECK(nup.GetPackages()[1].title_id == TitleId);
+    if (first_base == FirstBase::RootFiles) {
+        CHECK(nup.GetPackages()[2].kind == NupContainer::PackageKind::Update);
+        CHECK_FALSE(nup.GetPackages()[2].standalone_update);
+    }
+    const auto second_romfs = nup.GetRomFSDir(1);
+    REQUIRE(second_romfs);
+    REQUIRE(second_romfs->GetFile("tv.bin"));
+    CHECK(Read(second_romfs->GetFile("tv.bin")) == "tv");
+    if (first_base == FirstBase::RomFS) {
+        const auto first_romfs = nup.GetRomFSDir(0);
+        REQUIRE(first_romfs);
+        REQUIRE(first_romfs->GetFile("base.bin"));
+        CHECK(Read(first_romfs->GetFile("base.bin")) == "base");
+    } else if (first_base == FirstBase::RootFiles) {
+        const auto first_dir = nup.GetPackageDir(0);
+        REQUIRE(first_dir);
+        REQUIRE(first_dir->GetFile("extra.bin"));
+        CHECK(Read(first_dir->GetFile("extra.bin")) == "extra");
+    } else {
+        const auto first_exefs = nup.GetExeFSDir(0);
+        REQUIRE(first_exefs);
+        REQUIRE(first_exefs->GetFile("main"));
+        CHECK(Read(first_exefs->GetFile("main")) == "incomplete");
+    }
+}
+
 TEST_CASE("Multi-program Switch 2 Edition NUP mounts distinct RomFS per program index",
           "[nup][boot-inputs]") {
     constexpr u64 Switch1Id = 0x010019A01E2F2000ULL;
