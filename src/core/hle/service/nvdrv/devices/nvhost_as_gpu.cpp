@@ -113,6 +113,20 @@ void Nx2RefreshBacking(Tegra::MaxwellDeviceMemoryManager& smmu, Core::Memory::Me
     smmu.Map(device_address, cpu_address, size, asid, true);
 }
 
+// What a session's device mappings need until they are unmapped, for work queued to do that: the
+// session can close before the GPU thread gets there. Its ASID could then belong to another
+// process, and the unmap would stop watching that one's pages. Destroyed from the last member to
+// the first: the mapper unmaps what it still has.
+struct Nx2MappingOwner {
+    Nx2MappingOwner(Kernel::KernelCore& kernel, const NvCore::Session& session)
+        : process{kernel, session.process}, registration{session.registration},
+          mapper{session.mapper} {}
+
+    Kernel::KScopedAutoObject<Kernel::KProcess> process;
+    std::shared_ptr<const Core::Asid> registration;
+    std::shared_ptr<NvCore::HeapMapper> mapper;
+};
+
 } // namespace
 
 nvhost_as_gpu::nvhost_as_gpu(Core::System& system_, Module& module_, NvCore::Container& core)
@@ -230,7 +244,7 @@ void nvhost_as_gpu::Nx2Map(u64 gpu_address, u64 cpu_address, u64 size, bool imag
     DAddr device_address{};
     bool fresh = false; ///< Mapped to the current pages just now
     std::optional<Core::Asid> asid{};
-    Kernel::KProcess* process_owner{};
+    std::shared_ptr<Nx2MappingOwner> owner{};
     {
         std::scoped_lock lock(mutex);
         auto* session = container.GetSession(nx2_session);
@@ -286,23 +300,22 @@ void nvhost_as_gpu::Nx2Map(u64 gpu_address, u64 cpu_address, u64 size, bool imag
             Nx2GpuMemoryRegistry::Get().RecordDeviceRange(cpu_address, size, device_address);
         }
         asid = session->asid;
-        process_owner = session->process; // used after the unlock; the session may be gone by then
+        if (!fresh) {
+            owner = std::make_shared<Nx2MappingOwner>(system.Kernel(), *session);
+        }
     }
     // On the GPU thread, like unmaps: a GMMU map takes the texture cache lock, and the callers hold
     // nx2:gpu locks that the GPU thread takes under that lock (sparse blocks backed on write).
     // A reused range is checked there too, before the GMMU map, against the pages the CPU range
     // has now (Nx2RefreshBacking).
     // Queued work owns the address space: the game can close it before the GPU thread gets there.
-    auto process = fresh ? nullptr
-                         : std::make_shared<Kernel::KScopedAutoObject<Kernel::KProcess>>(
-                               system.Kernel(), process_owner);
     system.GPU().MapInOrder(
         gpu_address, size,
-        [gmmu = gmmu, &smmu = system.Host1x().MemoryManager(), process = std::move(process),
+        [gmmu = gmmu, &smmu = system.Host1x().MemoryManager(), owner = std::move(owner),
          asid = *asid, gpu_address, cpu_address, device_address, size] {
-            if (process) {
-                Nx2RefreshBacking(smmu, process->GetPointerUnsafe()->GetMemory(), asid,
-                                  device_address, cpu_address, size);
+            if (owner) {
+                Nx2RefreshBacking(smmu, owner->process->GetMemory(), asid, device_address,
+                                  cpu_address, size);
             }
             gmmu->Map(gpu_address, device_address, size, Tegra::PTEKind::PITCH, false);
         });
@@ -346,15 +359,14 @@ void nvhost_as_gpu::Nx2Unmap(u64 gpu_address, u64 size) {
 }
 
 void nvhost_as_gpu::Nx2Release(u64 cpu_address, u64 size) {
-    std::shared_ptr<NvCore::HeapMapper> owned_mapper{};
+    std::shared_ptr<Nx2MappingOwner> owner{};
     std::vector<std::pair<std::pair<u64, u64>, Nx2DeviceRange>> released{};
     {
         std::scoped_lock lock(mutex);
         auto* session = container.GetSession(nx2_session);
         if (session != nullptr) {
-            // An owner, not a raw pointer: with an asynchronous GPU the session can close (and
-            // drop its mapper) before the queued unmap runs.
-            owned_mapper = session->mapper;
+            // With an asynchronous GPU the session can close before the queued unmap runs.
+            owner = std::make_shared<Nx2MappingOwner>(system.Kernel(), *session);
         }
         Nx2EraseContainedRanges(nx2_device_ranges, cpu_address, size,
                                 [&released](u64 range_cpu, u64 range_size,
@@ -371,10 +383,10 @@ void nvhost_as_gpu::Nx2Release(u64 cpu_address, u64 size) {
     auto& smmu = system.Host1x().MemoryManager();
     for (auto& [cpu_range, range] : released) {
         const auto [range_cpu, range_size] = cpu_range;
-        system.GPU().RunInOrder([&smmu, mapper = owned_mapper, range, range_cpu, range_size] {
+        system.GPU().RunInOrder([&smmu, owner, range, range_cpu, range_size] {
             if (range.heap) {
-                if (mapper != nullptr) {
-                    mapper->Unmap(range_cpu, range_size);
+                if (owner && owner->mapper) {
+                    owner->mapper->Unmap(range_cpu, range_size);
                 }
                 return;
             }
@@ -390,6 +402,7 @@ void nvhost_as_gpu::Nx2Sparse(u64 gpu_address, u64 size, bool create) {
     if (!create) {
         DAddr device_address{};
         u64 device_size{};
+        std::shared_ptr<Nx2MappingOwner> owner{};
         {
             std::scoped_lock lock(sparse_mutex);
             if (!gmmu) {
@@ -402,11 +415,15 @@ void nvhost_as_gpu::Nx2Sparse(u64 gpu_address, u64 size, bool create) {
             device_address = it->second.second;
             device_size = Common::AlignUp(size, 0x20000);
             nx2_sparse_ranges.erase(it);
+            // Its blocks can be mapped to the process's memory (Nx2BackSparse).
+            if (const auto* session = container.GetSession(nx2_session); session != nullptr) {
+                owner = std::make_shared<Nx2MappingOwner>(system.Kernel(), *session);
+            }
         }
         // After the command lists that may still use it.
         auto& smmu = system.Host1x().MemoryManager();
-        system.GPU().RunInOrder([gmmu = gmmu, &smmu, gpu_address, size, device_address,
-                                 device_size] {
+        system.GPU().RunInOrder([gmmu = gmmu, &smmu, owner = std::move(owner), gpu_address, size,
+                                 device_address, device_size] {
             gmmu->Unmap(gpu_address, size);
             smmu.Unmap(device_address, size);
             smmu.Free(device_address, device_size);
@@ -462,6 +479,7 @@ void nvhost_as_gpu::Nx2BackSparse(u64 gpu_address, u64 cpu_address, u64 size) {
 void nvhost_as_gpu::Nx2SparseTile(u64 gpu_address, u64 cpu_address, u64 size, bool publish) {
     DAddr device{};
     std::optional<Core::Asid> asid{};
+    std::shared_ptr<Nx2MappingOwner> owner{};
     {
         std::scoped_lock lock(sparse_mutex);
         auto it = nx2_sparse_ranges.upper_bound(gpu_address);
@@ -480,11 +498,12 @@ void nvhost_as_gpu::Nx2SparseTile(u64 gpu_address, u64 cpu_address, u64 size, bo
         // whose contents are now what the game's memory holds there.
         device = device_address + (gpu_address - start);
         asid = session->asid;
+        owner = std::make_shared<Nx2MappingOwner>(system.Kernel(), *session);
     }
     auto& smmu = system.Host1x().MemoryManager();
     system.GPU().MapInOrder(
-        gpu_address, size, [&smmu, &gpu = system.GPU(), device, cpu_address, size, asid = *asid,
-                            publish] {
+        gpu_address, size, [&smmu, &gpu = system.GPU(), owner = std::move(owner), device,
+                            cpu_address, size, asid = *asid, publish] {
             auto* writer = publish ? gpu.Renderer().ReadRasterizer() : nullptr;
             RemapSparseTile(smmu, writer, device, cpu_address, size, asid);
         });
