@@ -3255,6 +3255,94 @@ TEST_CASE("Jamboree Edition with one base and a TV update starts its pipe launch
           (launch_tv ? Common::WallClock::Switch2CNTFRQ : Common::WallClock::CNTFRQ));
 }
 
+TEST_CASE("Jamboree Edition dual-base NUP keeps its launcher through extract and repack",
+          "[nup][boot-inputs][jamboree]") {
+    constexpr u64 LauncherId = 0x0100965017338000ULL;
+    constexpr u64 TvId = 0x0400965017338001ULL;
+    constexpr u64 DlcId = 0x0100965017339001ULL;
+    auto build = Common::HexStringToArray<16>("a48358d03301b958fbf997bf3cb2dc86");
+    bool launch_launcher = true;
+    SECTION("Verified Switch 1 launcher") {}
+    SECTION("Switch 1 base without the Edition launcher") {
+        build = Common::HexStringToArray<16>("d70ce1726c979e45ed4200e9c2b23b2a");
+        launch_launcher = false;
+    }
+    TempDir t;
+    const auto root = t.path / "dump";
+    std::string main(0x100, '\0');
+    main.replace(0, 4, "NSO0");
+    std::copy(build.begin(), build.end(), main.begin() + 0x40);
+    Put(root / "base/exefs/main", main);
+    Put(root / "base/exefs/main.npdm", BootNpdm(LauncherId, false));
+    Put(root / "base/romfs/launcher.bin", "launcher");
+    main[0x40] = 'T';
+    Put(root / "updates/65536/exefs/main", main);
+    Put(root / "updates/65536/exefs/main.npdm", BootNpdm(TvId, true));
+    Put(root / "updates/65536/romfs/tv.bin", "tv");
+    Put(root / "dlc/0100965017339001/0/romfs/dlc.bin", "dlc");
+    const auto packed = t.path / "packed.nup";
+    REQUIRE(FileSys::Nup::PackDump(root, packed) == FileSys::Nup::PackResult::Success);
+    const auto dual = PatchArchive(ReadAll(packed), [&](std::string& bytes, u64 toc) {
+        const auto second = toc + 0x30 + 0x40;
+        SetLe(bytes, second, TvId, 8);
+        SetLe(bytes, second + 0x14, 0, 4);
+        bytes[second + 0x18] = 0;
+    });
+    const auto dual_path = t.path / "dual.nup";
+    Put(dual_path, Read(dual));
+    const auto check_boot = [&](const FileSys::VirtualFile& file) {
+        Loader::AppLoader_NUP boot{file, 0};
+        u64 id{};
+        REQUIRE(boot.ReadProgramId(id) == Loader::ResultStatus::Success);
+        CHECK(id == (launch_launcher ? LauncherId : TvId));
+        FileSys::VirtualFile romfs;
+        REQUIRE(boot.ReadRomFS(romfs) == Loader::ResultStatus::Success);
+        const auto tree = FileSys::ExtractRomFS(romfs);
+        REQUIRE(tree);
+        if (launch_launcher) {
+            REQUIRE(tree->GetFile("launcher.bin"));
+            CHECK(Read(tree->GetFile("launcher.bin")) == "launcher");
+            CHECK_FALSE(tree->GetFile("tv.bin"));
+        } else {
+            REQUIRE(tree->GetFile("tv.bin"));
+            CHECK(Read(tree->GetFile("tv.bin")) == "tv");
+            CHECK_FALSE(tree->GetFile("launcher.bin"));
+        }
+    };
+    check_boot(dual);
+    {
+        FileSys::NupContainer container{dual};
+        REQUIRE(container.GetStatus() == Loader::ResultStatus::Success);
+        REQUIRE(container.GetPackages().size() == 3);
+        CHECK(container.GetPackages()[0].title_id == LauncherId);
+        CHECK(container.GetPackages()[1].title_id == TvId);
+        CHECK(container.GetPackages()[2].title_id == DlcId);
+    }
+
+    const auto out = t.path / "extracted";
+    std::string error;
+    REQUIRE(FileSys::Nup::ExtractNup(dual_path, out, {}, nullptr, &error) ==
+            FileSys::Nup::ExtractResult::Success);
+    INFO(error);
+    CHECK(fs::exists(out / "base/exefs/main"));
+    CHECK(fs::exists(out / "base2/exefs/main"));
+    CHECK(fs::exists(out / "dlc/0100965017339001/0/romfs/dlc.bin"));
+
+    const auto repacked = t.path / "repacked.nup";
+    REQUIRE(FileSys::Nup::PackDump(out, repacked) == FileSys::Nup::PackResult::Success);
+    FileSys::RealVfsFilesystem vfs;
+    const auto file =
+        vfs.OpenFile(Common::FS::PathToUTF8String(repacked), FileSys::OpenMode::Read);
+    REQUIRE(file);
+    FileSys::NupContainer container{file};
+    REQUIRE(container.GetStatus() == Loader::ResultStatus::Success);
+    REQUIRE(container.GetPackages().size() == 3);
+    CHECK(container.GetPackages()[0].title_id == LauncherId);
+    CHECK(container.GetPackages()[1].title_id == TvId);
+    CHECK(container.GetPackages()[2].title_id == DlcId);
+    check_boot(file);
+}
+
 TEST_CASE("Multi-program Switch 2 Edition NUP mounts distinct RomFS per program index",
           "[nup][boot-inputs]") {
     constexpr u64 Switch1Id = 0x010019A01E2F2000ULL;

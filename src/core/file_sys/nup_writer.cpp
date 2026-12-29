@@ -203,6 +203,15 @@ std::optional<u64> ParseDecimal(const std::string& name) {
     return value;
 }
 
+// ExtractNup writes the first base package to base/ and further ones to base2/, base3/, ...
+bool IsExtraBaseFolder(std::string_view lower_name) {
+    if (!lower_name.starts_with("base") || lower_name.size() == 4) {
+        return false;
+    }
+    const auto number = ParseDecimal(std::string{lower_name.substr(4)});
+    return number && *number >= 2;
+}
+
 // The exefs folder a dump boots from: the newest updates/<version>, else base, else the root.
 // Each must hold main, main.npdm and a romfs folder next to it or under base.
 bool HasBootableExeFS(const fs::path& root) {
@@ -642,14 +651,34 @@ public:
         const auto dlc = FindDirectory(dump_root, "dlc");
 
         std::optional<u64> base_title_id;
-        if (!base.empty() && HasContent(base)) {
+        std::error_code ec;
+        const bool have_base = !base.empty() && HasContent(base);
+        if (have_base) {
             base_title_id = AddPackage(KindBase, base, 0, {});
         } else if (HasContent(dump_root)) {
             base_title_id = AddPackage(KindBase, dump_root, 0, {"base", "updates", "dlc"});
         }
 
+        if (have_base) {
+            std::vector<std::pair<u64, fs::path>> extra_bases;
+            for (const auto& entry : fs::directory_iterator(dump_root, ec)) {
+                if (!entry.is_directory(ec)) {
+                    continue;
+                }
+                const auto name = Lower(ToUtf8(entry.path().filename()));
+                if (IsExtraBaseFolder(name)) {
+                    extra_bases.emplace_back(*ParseDecimal(name.substr(4)), entry.path());
+                }
+            }
+            std::ranges::sort(extra_bases);
+            for (const auto& extra_base : extra_bases) {
+                if (HasContent(extra_base.second)) {
+                    AddPackage(KindBase, extra_base.second, 0, {});
+                }
+            }
+        }
+
         std::vector<std::pair<u64, fs::path>> versions;
-        std::error_code ec;
         if (!updates.empty()) {
             for (const auto& entry : fs::directory_iterator(updates, ec)) {
                 const auto version = ParseDecimal(ToUtf8(entry.path().filename()));
@@ -1614,7 +1643,7 @@ std::optional<fs::path> DumpRootFromMain(const fs::path& main) {
     }
     auto root = exefs.parent_path();
     const auto name = Lower(ToUtf8(root.filename()));
-    if (name == "base") {
+    if (name == "base" || IsExtraBaseFolder(name)) {
         root = root.parent_path();
     } else {
         auto version = root;
@@ -2230,13 +2259,16 @@ ExtractResult ExtractNup(const std::filesystem::path& archive, const std::filesy
         PackProgress progress{};
         std::vector<std::pair<size_t, fs::path>> targets;
         std::unordered_map<u64, size_t> addon_index;
+        size_t base_count = 0;
         for (size_t i = 0; i < packages.size(); ++i) {
             const auto& package = packages[i];
             fs::path dest;
             if (bare) {
                 dest = out_dir;
             } else if (package.kind == FileSys::NupContainer::PackageKind::Base) {
-                dest = out_dir / "base";
+                const size_t number = ++base_count;
+                dest = number == 1 ? out_dir / "base"
+                                   : out_dir / fmt::format("base{}", number);
             } else if (package.kind == FileSys::NupContainer::PackageKind::Update) {
                 dest = out_dir / "updates" / std::to_string(package.version);
             } else {

@@ -17,8 +17,8 @@ namespace FileSys {
 class RealVfsFilesystem;
 }
 
-// Packs a loose dump into a NUP container. Every package is kept: base/, each
-// updates/<version>/ and each dlc/<titleid>/<n>/.
+// Packs a loose dump into a NUP container. Every package is kept: base/ (and base2/, base3/, ...
+// for further base packages), each updates/<version>/ and each dlc/<titleid>/<n>/.
 namespace FileSys::Nup {
 
 struct PackProgress {
@@ -93,9 +93,10 @@ PackResult UpdateMetadata(const std::filesystem::path& archive, const MetadataUp
 
 enum class ExtractResult { Success, Cancelled, InvalidSource, IoError };
 
-// Unpacks every package back into a loose dump: base/, updates/<version>/ and
-// dlc/<titleid>/<n>/. A single base-only container is written bare, without the base/
-// wrapper, so it round-trips. An existing non-empty output directory is never overwritten.
+// Unpacks every package back into a loose dump: base/ (and base2/, base3/, ... for further base
+// packages), updates/<version>/ and dlc/<titleid>/<n>/. A single base-only container is written
+// bare, without the base/ wrapper, so it round-trips. An existing non-empty output directory is
+// never overwritten.
 ExtractResult ExtractNup(const std::filesystem::path& archive,
                          const std::filesystem::path& out_dir,
                          const std::function<void(const PackProgress&)>& progress = {},
