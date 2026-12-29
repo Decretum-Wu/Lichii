@@ -5,10 +5,99 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <thread>
 
 #include <catch2/catch_test_macros.hpp>
 
+#include "common/cpu_features.h"
+#include "common/scope_exit.h"
 #include "core/hle/service/nx2_gsv.h"
+#include "core/hle/service/server_manager.h"
+#include "tests/audio_core/sysmix_test_context.h"
+
+namespace Service {
+
+struct Nx2VideoSessionTestAccess {
+    static void KeepWorkerIdle(INx2VideoSession& session) {
+        session.m_worker = std::thread{[] {}};
+    }
+
+    static void QueueOutputs(INx2VideoSession& session) {
+        session.m_outputs.push_back({1, 1920, 1080, 0, false, 16667});
+        session.m_outputs.push_back({2, 1920, 1080, 16667, false, 16667});
+    }
+
+    static bool DecodeNext(INx2VideoSession& session, u64 pts) {
+        std::scoped_lock lk{session.m_mutex};
+        session.m_decoded.push_back({Tegra::Host1x::Nx2Picture{}, pts, false});
+        session.m_inputs.Push({{}, pts + 16667, false});
+        const bool decode_more = session.DropOvertakenFrames();
+        session.m_inputs.Clear();
+        return decode_more;
+    }
+};
+
+} // namespace Service
+
+TEST_CASE("NX2 movie decoder restarts catch-up even when a queued output resets the clock",
+          "[nx2_gsv][nx2_movie_clock]") {
+    using Access = Service::Nx2VideoSessionTestAccess;
+    SysmixTests::Context context;
+    auto& kernel = context.system.Kernel();
+    Kernel::KThread client{kernel};
+    Kernel::KAutoObject::Create(&client);
+    REQUIRE(Kernel::KThread::InitializeDummyThread(context.system, &client, &*context.process)
+                .IsSuccess());
+    SCOPE_EXIT {
+        context.process->UnregisterThread(kernel, &client);
+        context.process->Close(kernel);
+        kernel.UnregisterKernelObject(&client);
+    };
+    Service::ServerManager server{context.system};
+    server.SkipLoop();
+    const auto manager = std::make_shared<Service::SessionRequestManager>(kernel, server);
+    Service::INx2VideoSession session{context.system, nullptr, "nx2:vdecsvc"};
+    const auto call = [&](u32 command) {
+        IPC::CommandHeader header{};
+        header.type.Assign(static_cast<IPC::CommandType>(
+            static_cast<u32>(IPC::CommandType::TIPC_CommandRegion) + command));
+        header.data_size.Assign(command == 101 ? 7 : 0);
+        std::array<u32_le, IPC::COMMAND_BUFFER_LENGTH> words{};
+        words[0] = header.raw_low;
+        words[1] = header.raw_high;
+        words[5] = 1920;
+        words[6] = 1080;
+        words[7] = 60;
+        Service::HLERequestContext request{kernel, context.Memory(), nullptr, &client};
+        request.SetSessionRequestManager(manager);
+        REQUIRE(request.PopulateFromIncomingCommandBuffer(words.data()).IsSuccess());
+        session.InvokeRequestTipc(request);
+        REQUIRE(request.CommandBuffer()[2] == ResultSuccess.raw);
+        return request.CommandBuffer()[9];
+    };
+    const auto advance = [&](u64 us) {
+        context.system.CoreTiming().AddTicks(us * Common::WallClock::CPUTickFreq / 1'000'000);
+    };
+    Access::KeepWorkerIdle(session);
+    Access::QueueOutputs(session);
+    REQUIRE(call(213) == 0U);
+    advance(60'000);
+    REQUIRE(Access::DecodeNext(session, 33'334));
+    advance(1'000);
+    SECTION("Configure") {
+        call(101);
+    }
+    SECTION("Finalize") {
+        call(115);
+    }
+    REQUIRE(call(213) == 16'667'000U);
+    advance(64'000);
+    REQUIRE(Access::DecodeNext(session, 50'001));
+    advance(6'000);
+    REQUIRE(Access::DecodeNext(session, 66'668));
+    advance(6'000);
+    REQUIRE_FALSE(Access::DecodeNext(session, 83'335));
+}
 
 namespace {
 

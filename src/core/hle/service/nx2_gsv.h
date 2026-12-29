@@ -3821,6 +3821,8 @@ public:
     }
 
 private:
+    friend struct Nx2VideoSessionTestAccess;
+
     using Input = Nx2VideoInputQueue::Input;
     struct Decoded {
         std::optional<Tegra::Host1x::Nx2Picture> picture; // none: an empty end-of-stream frame
@@ -3950,6 +3952,7 @@ private:
             m_width = w[5];
             m_height = w[6];
             m_clock.Reset();
+            m_late_frames.Reset();
             m_stream_start.reset();
             m_last_decoded_pts.reset();
         }
@@ -4204,6 +4207,7 @@ private:
             }
             CompleteHandedFences();
             m_clock.Reset();
+            m_late_frames.Reset();
             m_stream_start.reset();
             m_last_decoded_pts.reset();
         }
