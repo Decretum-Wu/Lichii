@@ -198,8 +198,15 @@ class InputOverlay(context: Context, attrs: AttributeSet?) :
                 if (text.contains('\n')) {
                     if (hasPendingComposition) {
                         val result = super.commitText(text, newCursorPosition)
-                        val finalized = imeEditable.toString().substringBefore('\n')
-                        NativeLibrary.submitInlineKeyboardState(finalized, finalized.length)
+                        val newline = imeEditable.indexOf('\n')
+                        if (newline >= 0) {
+                            imeEditable.replace(newline, newline + 1, "")
+                            Selection.setSelection(imeEditable, newline)
+                        }
+                        NativeLibrary.submitInlineKeyboardState(
+                            imeEditable.toString(),
+                            cursorPosition()
+                        )
                         hasPendingComposition = false
                         NativeLibrary.submitInlineKeyboardInput(KeyEvent.KEYCODE_ENTER)
                         return result
