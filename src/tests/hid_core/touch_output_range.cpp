@@ -104,4 +104,28 @@ TEST_CASE("Touches are reported in the range each applet asked for", "[hid][touc
     check_touch(switch1_game, 1000, 600);
     check_touch(no_request, 1000, 600);
     check_touch(late_request, 1500, 900);
+
+    REQUIRE(touch.UnsetTouchScreenAutoPilotState().IsSuccess());
+    touch.OnTouchUpdate(16'000'000);
+    finger.state[0].position = {.x = 640, .y = 360};
+    REQUIRE(touch.SetTouchScreenAutoPilotState(finger).IsSuccess());
+
+    s64 timestamp = 16'000'000;
+    const auto check_center = [&](u32 width, u32 height, u32 x, u32 y) {
+        CAPTURE(width, height);
+        REQUIRE(touch.SetTouchScreenResolution(width, height, late_request).IsSuccess());
+        timestamp += 4'000'000;
+        touch.OnTouchUpdate(timestamp);
+        check_touch(late_request, x, y);
+        check_touch(switch2_game, 960, 540);
+        check_touch(switch1_game, 640, 360);
+        check_touch(no_request, 640, 360);
+    };
+    check_center(0, 1080, 640, 360);
+    check_center(1920, 0, 640, 360);
+    check_center(0, 0, 640, 360);
+    for (const u32 dimension : {65'535u, 65'536u, 65'537u, 2'147'483'647u}) {
+        check_center(dimension, 1080, dimension / 2, 540);
+        check_center(1920, dimension, 960, dimension / 2);
+    }
 }

@@ -43,8 +43,10 @@ TouchScreenState ScaleToOutputRange(const TouchScreenState& state, const TouchAr
     }
     for (s32 i = 0; i < scaled.entry_count; i++) {
         auto& position = scaled.states[i].position;
-        position.x = position.x * data.resolution_width / TouchSensorWidth;
-        position.y = position.y * data.resolution_height / TouchSensorHeight;
+        position.x = static_cast<u32>(static_cast<u64>(position.x) * data.resolution_width /
+                                      TouchSensorWidth);
+        position.y = static_cast<u32>(static_cast<u64>(position.y) * data.resolution_height /
+                                      TouchSensorHeight);
     }
     return scaled;
 }
@@ -354,8 +356,8 @@ Result TouchResource::SetTouchScreenResolution(u32 width, u32 height, u64 aruid)
             data = {};
             data.aruid = aruid;
         }
-        data.resolution_width = static_cast<u16>(width);
-        data.resolution_height = static_cast<u16>(height);
+        data.resolution_width = width;
+        data.resolution_height = height;
     }
 
     return ResultSuccess;
