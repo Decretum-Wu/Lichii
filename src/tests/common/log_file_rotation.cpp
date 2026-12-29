@@ -226,12 +226,14 @@ TEST_CASE("A later game's lines reach the log after an earlier game filled it",
     REQUIRE(fs::remove_all(log) == 1);
     REQUIRE(fs::remove_all(old_log) == 2);
     {
-        std::ofstream{log, std::ios::binary} << "stale log\n";
+        std::ofstream{old_log, std::ios::binary} << "kept previous\n";
     }
+    // The active path is absent on retry: opening the fresh file succeeds and the previous
+    // copy stays untouched, so the caller still re-logs the session header.
     CHECK(Common::Log::RotateSession(false));
     LOG_INFO(Log, "after open retry marker");
     Common::Log::Flush();
     CHECK(ReadText(log).find("after open retry marker") != std::string::npos);
-    CHECK(ReadText(old_log) == "stale log\n");
+    CHECK(ReadText(old_log) == "kept previous\n");
 #endif
 }

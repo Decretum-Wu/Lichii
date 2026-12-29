@@ -403,16 +403,21 @@ struct FileBackend final : public Backend {
             session = retiring.load(std::memory_order_acquire);
         if (session && session->enabled.load(std::memory_order_acquire) &&
             session->TryBegin()) {
-            ++file_writes;
-            auto message = FormatEntry(entry);
-            WriteMessage(*session, message, entry.log_level);
-            session->End();
-            --file_writes;
+            WriteCrashTo(*session, entry);
+            return;
+        }
+        if (!rotating.load(std::memory_order_acquire)) {
+            // The rotation may have published its fresh session after the load above.
+            session = current.load(std::memory_order_acquire);
+            if (session && session->enabled.load(std::memory_order_acquire) &&
+                session->TryBegin()) {
+                WriteCrashTo(*session, entry);
+            }
             return;
         }
         // A rotation between closing the old file and opening the new one has no session to
         // write to; keep the crash line lock-free for the rotation to flush into the fresh log.
-        if (!rotating.load(std::memory_order_acquire) || in_rotation)
+        if (in_rotation)
             return;
         auto message = FormatEntry(entry);
         if (message.empty() || message.size() > sizeof(pending_crash[0].text))
@@ -439,9 +444,7 @@ struct FileBackend final : public Backend {
             return;
         int expected = 1;
         if (slot.state.compare_exchange_strong(expected, 2, std::memory_order_acq_rel)) {
-            ++file_writes;
-            WriteMessage(*now, message, entry.log_level);
-            --file_writes;
+            WriteCrashMessage(*now, message, entry.log_level);
         }
         now->End();
     }
@@ -488,7 +491,14 @@ struct FileBackend final : public Backend {
         auto old_path = old->path;
         old_path += ".old.txt";
         std::error_code ec;
-        std::filesystem::rename(FS::NativePath(old->path), FS::NativePath(old_path), ec);
+        const auto old_native = FS::NativePath(old->path);
+        if (std::filesystem::exists(old_native, ec)) {
+            ec.clear();
+            std::filesystem::rename(old_native, FS::NativePath(old_path), ec);
+        } else if (!ec) {
+            // The source is already gone (e.g. retrying after a failed open): just open fresh.
+            ec.clear();
+        }
         const auto mode = ec ? FS::FileAccessMode::Append : FS::FileAccessMode::Write;
         try {
             fresh->Open(mode);
@@ -563,6 +573,18 @@ private:
         auto message = FormatEntry(entry);
         WriteMessage(*session, message, entry.log_level);
         session->End();
+        --file_writes;
+    }
+
+    void WriteCrashTo(Session& session, const Entry& entry) noexcept {
+        auto message = FormatEntry(entry);
+        WriteCrashMessage(session, message, entry.log_level);
+        session.End();
+    }
+
+    void WriteCrashMessage(Session& session, std::string_view message, Level level) noexcept {
+        ++file_writes;
+        WriteMessage(session, message, level);
         --file_writes;
     }
 

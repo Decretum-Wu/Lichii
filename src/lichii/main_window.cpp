@@ -3201,40 +3201,6 @@ bool MainWindow::LoadROM(const QString& filename, Service::AM::FrontendAppletPar
         nullptr,                                             // Net Connect
     });
 
-    /** firmware check */
-
-    if (FirmwareManager::GameRequiresFirmware(params.program_id) && !CheckFirmwarePresence()) {
-        QMessageBox box(QMessageBox::Warning, tr("This game needs firmware"),
-                        tr("This game may use system files from firmware, and none is installed. "
-                           "Install firmware, or start without it."),
-                        QMessageBox::NoButton, this);
-        QPushButton* start = box.addButton(tr("Start anyway"), QMessageBox::ResetRole);
-        start->setProperty("kind", QStringLiteral("ghost"));
-        start->setStyleSheet(QStringLiteral("min-height: 34px; font-size: 13px;"));
-        QPushButton* install = box.addButton(tr("Install firmware\u2026"), QMessageBox::AcceptRole);
-        box.setDefaultButton(install);
-        box.exec();
-        if (box.clickedButton() != start) {
-            if (box.clickedButton() == install) {
-                switch (AskFirmwareSource(this)) {
-                case FirmwareSource::Folder:
-                    OnInstallFirmware();
-                    break;
-                case FirmwareSource::Zip:
-                    OnInstallFirmwareFromZIP();
-                    break;
-                case FirmwareSource::None:
-                    break;
-                }
-            }
-            return false;
-        }
-    }
-
-    /** Exec */
-    if (!PcTrial::Check(PcTrial::Stage::BeforeLoad, filename.toStdString())) {
-        return false;
-    }
     const Core::SystemResultStatus result{
         QtCommon::system->TryLoad(*render_window, filename.toStdString(), params)};
 
@@ -3691,6 +3657,39 @@ void MainWindow::BootGame(const QString& filename, Service::AM::FrontendAppletPa
         if (close_pending) {
             return;
         }
+    }
+
+    // These checks can cancel the launch; run them before rotating so a declined firmware or
+    // trial prompt leaves the previous game's log in place.
+    if (FirmwareManager::GameRequiresFirmware(params.program_id) && !CheckFirmwarePresence()) {
+        QMessageBox box(QMessageBox::Warning, tr("This game needs firmware"),
+                        tr("This game may use system files from firmware, and none is installed. "
+                           "Install firmware, or start without it."),
+                        QMessageBox::NoButton, this);
+        QPushButton* start = box.addButton(tr("Start anyway"), QMessageBox::ResetRole);
+        start->setProperty("kind", QStringLiteral("ghost"));
+        start->setStyleSheet(QStringLiteral("min-height: 34px; font-size: 13px;"));
+        QPushButton* install = box.addButton(tr("Install firmware\u2026"), QMessageBox::AcceptRole);
+        box.setDefaultButton(install);
+        box.exec();
+        if (box.clickedButton() != start) {
+            if (box.clickedButton() == install) {
+                switch (AskFirmwareSource(this)) {
+                case FirmwareSource::Folder:
+                    OnInstallFirmware();
+                    break;
+                case FirmwareSource::Zip:
+                    OnInstallFirmwareFromZIP();
+                    break;
+                case FirmwareSource::None:
+                    break;
+                }
+            }
+            return;
+        }
+    }
+    if (!PcTrial::Check(PcTrial::Stage::BeforeLoad, filename.toStdString())) {
+        return;
     }
 
     // Rotate only after the launch has passed its cancellation exits, and before its settings
