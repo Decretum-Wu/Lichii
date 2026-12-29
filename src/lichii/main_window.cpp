@@ -3696,6 +3696,7 @@ void MainWindow::BootGame(const QString& filename, Service::AM::FrontendAppletPa
     // Rotate only after the launch has passed its cancellation exits, and before its settings
     // and load output, so a canceled launch leaves the previous game's log in place and the new
     // game's log has its own settings and load lines. The previous game stays in the .old.txt copy.
+    const bool had_game = game_log_active;
     if (Common::Log::RotateSession(game_log_active)) {
         QtCommon::LogSessionHeader();
     }
@@ -3723,6 +3724,7 @@ void MainWindow::BootGame(const QString& filename, Service::AM::FrontendAppletPa
     if (!LoadROM(filename, params)) {
         bug_reporter->ClearGame();
         LOG_ERROR(Frontend, "Core load failed: elapsed_ms={}", load_timer.elapsed());
+        game_log_active = had_game;
         return;
     }
     LOG_INFO(Frontend, "Core load completed: elapsed_ms={}", load_timer.elapsed());
