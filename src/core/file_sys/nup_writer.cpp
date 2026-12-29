@@ -299,7 +299,7 @@ BaseSelection SelectBaseDirs(const fs::path& root) {
         if (!IsBootableExeFS(FindDirectory(dir, "exefs"))) {
             return 2;
         }
-        return FindDirectory(dir, "romfs").empty() ? 1 : 0;
+        return DirHasPackableFiles(FindDirectory(dir, "romfs")) ? 0 : 1;
     });
     return {root_content, std::move(dirs)};
 }
@@ -312,8 +312,13 @@ bool HasBootableExeFS(const fs::path& root) {
     std::optional<u64> best_version;
     const auto base = FindDirectory(root, "base");
     const auto has_romfs = [&](const fs::path& candidate, const fs::path& update) {
-        return !FindDirectory(candidate.parent_path(), "romfs").empty() ||
-               !FindDirectory(update, "romfs").empty() ||
+        if (!FindDirectory(candidate.parent_path(), "romfs").empty()) {
+            return true;
+        }
+        if (update.empty()) {
+            return false;
+        }
+        return !FindDirectory(update, "romfs").empty() ||
                !FindDirectory(base, "romfs").empty() ||
                (base.empty() && !FindDirectory(root, "romfs").empty());
     };
