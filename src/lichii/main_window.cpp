@@ -3612,7 +3612,6 @@ void MainWindow::BootGame(const QString& filename, Service::AM::FrontendAppletPa
     }
     PrepareShaderPrecache(title_id, std::filesystem::path{filename.toStdU16String()});
     speed_limit_before_hotkeys.reset();
-    Settings::LogSettings();
 
     if (!params.preselected_user_parameters.empty()) {
         const auto uid = Service::AM::ReadPreselectedUser(params.preselected_user_parameters.back());
@@ -3693,6 +3692,16 @@ void MainWindow::BootGame(const QString& filename, Service::AM::FrontendAppletPa
             return;
         }
     }
+
+    // Rotate only after the launch has passed its cancellation exits, and before its settings
+    // and load output, so a canceled launch leaves the previous game's log in place and the new
+    // game's log has its own settings and load lines. The previous game stays in the .old.txt copy.
+    if (Common::Log::RotateSession(game_log_active)) {
+        QtCommon::LogSessionHeader();
+    }
+    game_log_active = false;
+    LOG_INFO(Frontend, "Lichii starting...");
+    Settings::LogSettings();
 
     {
         std::string title = QtCommon::Game::ReadCustomTitle(title_id);
@@ -3802,15 +3811,6 @@ void MainWindow::BootGame(const QString& filename, Service::AM::FrontendAppletPa
                 .arg(Settings::values.use_asynchronous_shaders.GetValue() ? QStringLiteral("on")
                                                                           : QStringLiteral("off"));
     }
-
-    // Rotate only after the launch has passed its cancellation and failure exits, so a canceled
-    // or failed launch leaves the previous game's log in place. Each game gets its own log and
-    // size budget; the previous game stays in the .old.txt copy.
-    if (Common::Log::RotateSession(game_log_active)) {
-        QtCommon::LogSessionHeader();
-    }
-    game_log_active = false;
-    LOG_INFO(Frontend, "Lichii starting...");
 
     QtCommon::system->SetShuttingDown(false);
     game_list->setDisabled(true);

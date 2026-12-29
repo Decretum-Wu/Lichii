@@ -429,12 +429,12 @@ struct FileBackend final : public Backend {
         std::memcpy(slot.text, message.data(), message.size());
         slot.length = message.size();
         slot.state.store(1, std::memory_order_release);
-        pending_crash_write.store(write + 1, std::memory_order_release);
+        pending_crash_write.store(write + 1, std::memory_order_seq_cst);
         pending_crash_writing.clear(std::memory_order_release);
 
         // If the rotation published its fresh session while the line was queued, write it now;
         // the rotation's drain skips slots already claimed here.
-        Session* now = current.load(std::memory_order_acquire);
+        Session* now = current.load(std::memory_order_seq_cst);
         if (!now || !now->enabled.load(std::memory_order_acquire) || !now->TryBegin())
             return;
         int expected = 1;
@@ -500,7 +500,7 @@ struct FileBackend final : public Backend {
             fresh->enabled.store(false, std::memory_order_release);
         Session* raw = fresh.get();
         sessions.push_back(std::move(fresh));
-        current.store(raw, std::memory_order_release);
+        current.store(raw, std::memory_order_seq_cst);
         retiring.store(nullptr, std::memory_order_release);
         in_rotation = false;
         if (open_ok)
@@ -614,7 +614,7 @@ private:
     void FlushPendingCrash(Session& session) noexcept {
         for (;;) {
             const std::size_t read = pending_crash_read.load(std::memory_order_relaxed);
-            const std::size_t write = pending_crash_write.load(std::memory_order_acquire);
+            const std::size_t write = pending_crash_write.load(std::memory_order_seq_cst);
             if (read == write)
                 return;
             auto& slot = pending_crash[read % PendingCrashSlots];
