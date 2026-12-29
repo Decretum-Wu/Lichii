@@ -98,6 +98,7 @@ void AndroidKeyboard::InitializeKeyboard(
             Frontend,
             "(STUBBED) called, backend requested to initialize the inline software keyboard.");
 
+        m_current_text = initialize_parameters.initial_text;
         submit_inline_callback = std::move(submit_inline_callback_);
     } else {
         LOG_WARNING(
@@ -182,11 +183,14 @@ void AndroidKeyboard::ShowInlineKeyboard(
              appear_parameters.key_top_as_floating, appear_parameters.enable_backspace_button,
              appear_parameters.enable_return_button, appear_parameters.disable_cancel_button);
 
+    auto inline_parameters = parameters;
+    inline_parameters.initial_text = m_current_text;
+
     // Pivot to a new thread, as we cannot call GetEnvForThread() from a Fiber.
     m_is_inline_active = true;
     std::thread([&] {
         GetEnvForThread()->CallStaticVoidMethod(s_software_keyboard_class, s_swkbd_execute_inline,
-                                                ToJKeyboardParams(parameters));
+                                                ToJKeyboardParams(inline_parameters));
     }).join();
 }
 

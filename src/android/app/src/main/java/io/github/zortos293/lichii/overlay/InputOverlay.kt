@@ -19,6 +19,7 @@ import android.os.Handler
 import android.os.Looper
 import android.text.Editable
 import android.text.InputType
+import android.text.Selection
 import android.util.AttributeSet
 import android.view.HapticFeedbackConstants
 import android.view.KeyEvent
@@ -91,15 +92,20 @@ class InputOverlay(context: Context, attrs: AttributeSet?) :
 
     override fun onCheckIsTextEditor(): Boolean = true
 
-    override fun onCreateInputConnection(outAttrs: EditorInfo): InputConnection {
+    fun setInlineKeyboardText(text: String) {
         imeEditable.clear()
+        imeEditable.append(text)
+        Selection.setSelection(imeEditable, imeEditable.length)
+    }
+
+    override fun onCreateInputConnection(outAttrs: EditorInfo): InputConnection {
         outAttrs.inputType =
             InputType.TYPE_CLASS_TEXT or
                 InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS or
                 InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD
         outAttrs.imeOptions = EditorInfo.IME_FLAG_NO_EXTRACT_UI or EditorInfo.IME_ACTION_DONE
-        outAttrs.initialSelStart = 0
-        outAttrs.initialSelEnd = 0
+        outAttrs.initialSelStart = imeEditable.length
+        outAttrs.initialSelEnd = imeEditable.length
 
         return object : BaseInputConnection(this, true) {
             override fun getEditable(): Editable = imeEditable

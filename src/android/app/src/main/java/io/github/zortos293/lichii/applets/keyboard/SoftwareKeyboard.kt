@@ -19,6 +19,7 @@ import java.io.Serializable
 import io.github.zortos293.lichii.NativeLibrary
 import io.github.zortos293.lichii.R
 import io.github.zortos293.lichii.applets.keyboard.ui.KeyboardDialogFragment
+import io.github.zortos293.lichii.overlay.InputOverlay
 
 @Keep
 object SoftwareKeyboard {
@@ -32,10 +33,13 @@ object SoftwareKeyboard {
         fragment.show(emulationActivity!!.supportFragmentManager, KeyboardDialogFragment.TAG)
     }
 
-    private fun executeInlineImpl() {
+    private fun executeInlineImpl(config: KeyboardConfig) {
         val emulationActivity = NativeLibrary.sEmulationActivity.get()
 
         val overlayView = emulationActivity!!.findViewById<View>(R.id.surface_input_overlay)
+        if (overlayView is InputOverlay) {
+            overlayView.setInlineKeyboardText(config.initial_text.orEmpty())
+        }
         overlayView.requestFocus()
         val im =
             overlayView.context.getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
@@ -74,7 +78,7 @@ object SoftwareKeyboard {
 
     @JvmStatic
     fun executeInline(config: KeyboardConfig) {
-        NativeLibrary.sEmulationActivity.get()!!.runOnUiThread { executeInlineImpl() }
+        NativeLibrary.sEmulationActivity.get()!!.runOnUiThread { executeInlineImpl(config) }
     }
 
     // Corresponds to Service::AM::Applets::SwkbdType
