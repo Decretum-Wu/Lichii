@@ -7,6 +7,7 @@
 #include <cctype>
 #include <chrono>
 #include <charconv>
+#include <cstdint>
 #include <ctime>
 #include <filesystem>
 #include <fstream>
@@ -47,6 +48,7 @@ constexpr char SwitchesFile[] = "nx2_switches.txt";
 constexpr char ManifestFile[] = "manifest.ini";
 constexpr char BackupDir[] = "settings_import_backup";
 constexpr char TargetListFile[] = "targets";
+constexpr char SnapshotManifestFile[] = "snapshot";
 constexpr char LockFile[] = "settings_import.lock";
 constexpr std::array FileDirs{"custom", "input"};
 
@@ -413,13 +415,14 @@ std::optional<Files> ResolvePlan(const Location& live, const Files& current,
 }
 
 // Writes each resolved file, rechecking actual filesystem identity so two new names that alias
-// each other are refused rather than one silently replacing the other.
+// each other are refused rather than one silently replacing the other. Settings are read once and
+// the destination index is updated after each successful write.
 bool WriteResolved(const Location& live, const Files& files) {
+    auto current = ReadFiles(live);
+    if (!current) {
+        return false;
+    }
     for (const auto& [name, contents] : files) {
-        const auto current = ReadFiles(live);
-        if (!current) {
-            return false;
-        }
         const auto destination = DestinationName(live, *current, name);
         if (!destination) {
             return false;
@@ -432,6 +435,7 @@ bool WriteResolved(const Location& live, const Files& files) {
             LOG_ERROR(Config, "Could not write {}", name);
             return false;
         }
+        current->insert_or_assign(name, contents);
     }
     return true;
 }
@@ -835,14 +839,85 @@ std::optional<std::vector<std::string>> UnpackTargets(const std::string& text) {
     return targets;
 }
 
-bool HasRecoveryFiles() {
-    for (const std::string_view suffix : {"", ".pending", ".staging", ".previous"}) {
+std::uint64_t Checksum(std::string_view data) {
+    std::uint64_t hash = 1469598103934665603ull;
+    for (const unsigned char c : data) {
+        hash ^= c;
+        hash *= 1099511628211ull;
+    }
+    return hash;
+}
+
+std::string PackSnapshot(const Files& files) {
+    std::string text;
+    for (const auto& [name, contents] : files) {
+        text += name;
+        text.push_back('\0');
+        text += std::to_string(contents.size());
+        text.push_back('\0');
+        text += std::to_string(Checksum(contents));
+        text.push_back('\0');
+    }
+    return text;
+}
+
+struct SnapshotEntry {
+    std::size_t size;
+    std::uint64_t checksum;
+};
+
+std::optional<std::map<std::string, SnapshotEntry>> UnpackSnapshot(std::string_view text) {
+    std::map<std::string, SnapshotEntry> entries;
+    std::size_t start = 0;
+    const auto field = [&](std::string_view& out) {
+        const auto end = text.find('\0', start);
+        if (end == std::string_view::npos) {
+            return false;
+        }
+        out = text.substr(start, end - start);
+        start = end + 1;
+        return true;
+    };
+    while (start < text.size()) {
+        std::string_view name;
+        std::string_view size_text;
+        std::string_view checksum_text;
+        if (!field(name) || !field(size_text) || !field(checksum_text)) {
+            return std::nullopt;
+        }
+        if (!IsSettingsFile(std::string{name}) || entries.contains(std::string{name})) {
+            return std::nullopt;
+        }
+        std::size_t size = 0;
+        std::uint64_t checksum = 0;
+        const auto [size_end, size_error] =
+            std::from_chars(size_text.data(), size_text.data() + size_text.size(), size);
+        const auto [checksum_end, checksum_error] =
+            std::from_chars(checksum_text.data(), checksum_text.data() + checksum_text.size(),
+                            checksum);
+        if (size_error != std::errc{} || size_end != size_text.data() + size_text.size() ||
+            checksum_error != std::errc{} ||
+            checksum_end != checksum_text.data() + checksum_text.size()) {
+            return std::nullopt;
+        }
+        entries.emplace(std::string{name}, SnapshotEntry{size, checksum});
+    }
+    return entries;
+}
+
+bool HasRecoveryArtifacts() {
+    for (const std::string_view suffix : {".pending", ".staging", ".previous"}) {
         const auto exists = Exists(BackupPath(suffix));
         if (!exists || *exists) {
             return true;
         }
     }
     return false;
+}
+
+bool HasPublishedBackup() {
+    const auto exists = Exists(BackupPath());
+    return !exists || *exists;
 }
 
 // Reverses only the files named in the journal, using the pre-import copy in the pending folder.
@@ -854,6 +929,24 @@ bool ReversePending(const Location& live) {
         LOG_ERROR(Config, "Could not read the pending settings import copy");
         return false;
     }
+    const auto manifest_text = ReadFile(pending.root / SnapshotManifestFile);
+    if (!manifest_text) {
+        LOG_ERROR(Config, "The pending settings import snapshot is incomplete");
+        return false;
+    }
+    const auto manifest = UnpackSnapshot(*manifest_text);
+    if (!manifest || manifest->size() != snapshot->size()) {
+        LOG_ERROR(Config, "The pending settings import snapshot is incomplete or damaged");
+        return false;
+    }
+    for (const auto& [name, entry] : *manifest) {
+        const auto found = snapshot->find(name);
+        if (found == snapshot->end() || found->second.size() != entry.size ||
+            Checksum(found->second) != entry.checksum) {
+            LOG_ERROR(Config, "The pending settings import snapshot for {} is incomplete", name);
+            return false;
+        }
+    }
     const auto target_text = ReadFile(pending.root / TargetListFile);
     if (!target_text) {
         LOG_ERROR(Config, "Could not read the pending settings import journal");
@@ -864,9 +957,17 @@ bool ReversePending(const Location& live) {
         LOG_ERROR(Config, "The pending settings import journal is damaged");
         return false;
     }
+    const auto current = ReadFiles(live);
+    if (!current) {
+        return false;
+    }
     for (const auto& name : *targets) {
         const auto original = snapshot->find(name);
         if (original == snapshot->end()) {
+            continue;
+        }
+        const auto live_file = current->find(name);
+        if (live_file != current->end() && live_file->second == original->second) {
             continue;
         }
         const auto path = live.PathOf(name);
@@ -1142,11 +1243,11 @@ ImportPlan Plan(const Bundle& bundle) {
 }
 
 bool RecoverInterruptedImport() {
-    if (!HasRecoveryFiles()) {
+    if (!HasRecoveryArtifacts()) {
         return true;
     }
     const auto config = ConfigDir();
-    Common::FS::FileLock lock(config / LockFile);
+    Common::FS::FileLock lock(config / LockFile, std::chrono::milliseconds{10000});
     if (!lock.Held()) {
         LOG_ERROR(Config, "Could not lock settings to recover an interrupted import");
         return false;
@@ -1196,6 +1297,7 @@ bool Apply(const ImportPlan& plan) {
     }
     MakePrivate(staging.root, true);
     bool staged = WriteFiles(staging, *current) &&
+                  WriteFile(staging.root / SnapshotManifestFile, PackSnapshot(*current)) &&
                   WriteFile(staging.root / TargetListFile, PackTargets(*resolved));
     if (!staged) {
         LOG_ERROR(Config, "Could not keep a copy of the current settings; nothing was imported");
@@ -1235,7 +1337,7 @@ bool HasBackup() {
 }
 
 bool RestoreBackup() {
-    if (!HasRecoveryFiles()) {
+    if (!HasRecoveryArtifacts() && !HasPublishedBackup()) {
         return false;
     }
     const auto config = ConfigDir();

@@ -21,6 +21,7 @@
 #endif
 #include <catch2/catch_test_macros.hpp>
 #include <fmt/format.h>
+#include "common/fs/file_lock.h"
 #include "common/fs/path_util.h"
 #include "frontend_common/settings_transfer.h"
 #include "tests/common/restore_eden_path.h"
@@ -365,6 +366,21 @@ TEST_CASE("A failed settings import keeps the previous Undo copy", "[settings_tr
     CHECK_FALSE(ST::HasBackup());
 }
 
+TEST_CASE("Startup recovery ignores the lock for a committed Undo copy", "[settings_transfer]") {
+    const Install install;
+    install.Write("qt-config.ini", "current");
+    install.Write("settings_import_backup/qt-config.ini", "previous");
+    {
+        Common::FS::FileLock lock(install.Config() / "settings_import.lock");
+        REQUIRE(lock.Held());
+        CHECK(ST::RecoverInterruptedImport());
+    }
+    CHECK(ST::HasBackup());
+    REQUIRE(ST::RestoreBackup());
+    CHECK(install.Read("qt-config.ini") == "previous");
+    CHECK_FALSE(ST::HasBackup());
+}
+
 #ifdef __linux__
 template <typename Action>
 void ExpectChildSucceeds(Action action) {
@@ -427,6 +443,65 @@ TEST_CASE("An interrupted settings import rolls back on restart and keeps the pr
     CHECK_FALSE(install.Has("custom/new.ini"));
     CHECK_FALSE(install.Has("input/pad.ini"));
     CHECK_FALSE(ST::HasBackup());
+}
+
+static void CrashApply(const ST::ImportPlan& plan) {
+    const auto child = fork();
+    REQUIRE(child >= 0);
+    if (child == 0) {
+        const rlimit limit{1024, 1024};
+        std::signal(SIGXFSZ, SIG_DFL);
+        if (setrlimit(RLIMIT_FSIZE, &limit) != 0) {
+            _exit(1);
+        }
+        _exit(ST::Apply(plan) ? 2 : 3);
+    }
+    int status{};
+    REQUIRE(waitpid(child, &status, 0) == child);
+    REQUIRE(WIFSIGNALED(status));
+    REQUIRE(WTERMSIG(status) == SIGXFSZ);
+}
+
+TEST_CASE("Recovery skips unchanged targets when a temporary path is blocked",
+          "[settings_transfer]") {
+    const Install install;
+    install.Write("qt-config.ini", "original");
+    install.Write("custom/Game.ini", "original");
+    ST::ImportPlan next;
+    next.files = {{"custom/Game.ini", "original"}, {"input/pad.ini", std::string(4096, 'x')}};
+    CrashApply(next);
+    REQUIRE(fs::is_directory(install.Config() / "settings_import_backup.pending"));
+    CHECK(install.Read("custom/Game.ini") == "original");
+    CHECK_FALSE(install.Has("input/pad.ini"));
+
+    install.Write("custom/Game.ini.import.tmp/block", "busy");
+    REQUIRE(ST::RecoverInterruptedImport());
+    CHECK(install.Read("custom/Game.ini") == "original");
+    CHECK_FALSE(install.Has("input/pad.ini"));
+    CHECK_FALSE(fs::exists(install.Config() / "settings_import_backup.pending"));
+    CHECK_FALSE(ST::HasBackup());
+}
+
+TEST_CASE("Recovery refuses an incomplete pending snapshot and keeps live settings",
+          "[settings_transfer]") {
+    const Install install;
+    install.Write("qt-config.ini", "original");
+    ST::ImportPlan next;
+    next.files = {{"custom/new.ini", std::string(4096, 'x')}};
+    CrashApply(next);
+    const auto pending = install.Config() / "settings_import_backup.pending";
+    REQUIRE(fs::is_directory(pending));
+    fs::remove(pending / "qt-config.ini");
+
+    CHECK_FALSE(ST::RecoverInterruptedImport());
+    CHECK(install.Read("qt-config.ini") == "original");
+    CHECK(fs::is_directory(pending));
+
+    install.Write("settings_import_backup.pending/qt-config.ini", "original");
+    REQUIRE(ST::RecoverInterruptedImport());
+    CHECK(install.Read("qt-config.ini") == "original");
+    CHECK_FALSE(install.Has("custom/new.ini"));
+    CHECK_FALSE(fs::exists(pending));
 }
 #endif
 
