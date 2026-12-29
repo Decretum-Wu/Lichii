@@ -316,9 +316,10 @@ TEST_CASE("Queued Switch 2 unmaps leave the pages of the process that comes next
         upload(game);
         REQUIRE(watched(game));
         registry.MapSparseTile(sparse, 0, size);
-        registry.DestroySparse(sparse, sparse_size);
     }
     container.CloseSession(game_session);
+    // The queued work keeps the process too: a game that exits loses the reference the test has.
+    CHECK(game.process->GetReferenceCount() > 1);
 
     const auto next_session = open(next);
     registry.Register(next.heap, size);
@@ -330,7 +331,8 @@ TEST_CASE("Queued Switch 2 unmaps leave the pages of the process that comes next
     CHECK(watched(next));
     CHECK_FALSE(watched(game));
 
-    // The unmaps have run, and the game's ASID is free again.
+    // The unmaps have run and let go of the game's process and ASID.
+    CHECK(game.process->GetReferenceCount() == 1);
     container.CloseSession(next_session);
     const auto first = container.OpenSession(game.process);
     const auto second = container.OpenSession(next.process);
