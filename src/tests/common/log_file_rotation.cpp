@@ -25,7 +25,9 @@ namespace {
 
 std::string ReadText(const fs::path& path) {
     std::ifstream in{path, std::ios::binary};
-    return {std::istreambuf_iterator<char>{in}, {}};
+    std::string text{std::istreambuf_iterator<char>{in}, {}};
+    std::erase(text, '\r');
+    return text;
 }
 
 size_t Count(const std::string& text, std::string_view what) {
