@@ -149,6 +149,54 @@ TEST_CASE("A later game's lines reach the log after an earlier game filled it",
     CHECK(after.find("rotation race marker 0\n") != std::string::npos);
     CHECK(after.find("rotation race marker 2999\n") != std::string::npos);
 
+    // While a roll waits for a writer to finish, the log path stays named and crash lines are
+    // kept instead of dropped between the old and fresh sessions.
+    std::atomic<bool> stop_path_check{false};
+    std::atomic<bool> path_changed{false};
+    std::thread path_observer([&] {
+        while (!stop_path_check.load(std::memory_order_relaxed)) {
+            if (Common::Log::FilePath() != log)
+                path_changed.store(true, std::memory_order_relaxed);
+            std::this_thread::yield();
+        }
+    });
+    constexpr int RaceLines = 2000;
+    std::atomic<int> race_logged{0};
+    std::thread race_writer([&] {
+        for (int i = 0; i < RaceLines; ++i) {
+            LOG_INFO(Log, "roll wait marker {}", i);
+            race_logged.fetch_add(1, std::memory_order_relaxed);
+            std::this_thread::sleep_for(std::chrono::microseconds{50});
+        }
+    });
+    while (race_logged.load(std::memory_order_relaxed) < 20) {
+        std::this_thread::yield();
+    }
+    std::atomic<bool> rotate_ok{true};
+    std::atomic<bool> rotate_done{false};
+    std::thread rotator([&] {
+        rotate_ok.store(Common::Log::RotateSession(true), std::memory_order_relaxed);
+        rotate_done.store(true, std::memory_order_release);
+    });
+    constexpr int CrashMarkers = 8;
+    for (int i = 0; i < CrashMarkers; ++i) {
+        Common::Log::FmtCrashMessage(__FILE__, __LINE__, __func__, "roll crash marker {}", i);
+    }
+    race_writer.join();
+    rotator.join();
+    stop_path_check.store(true, std::memory_order_relaxed);
+    path_observer.join();
+    Common::Log::Flush();
+
+    CHECK(rotate_ok.load());
+    CHECK_FALSE(path_changed.load());
+    CHECK(Common::Log::FilePath() == log);
+    const std::string crash_race = ReadText(log) + ReadText(old_log);
+    for (int i = 0; i < CrashMarkers; ++i) {
+        INFO("crash marker " << i);
+        CHECK(crash_race.find("roll crash marker " + std::to_string(i)) != std::string::npos);
+    }
+
     // If the previous copy cannot be replaced (a file another program holds, or a directory),
     // the old log is kept and appended to rather than truncated, and no fresh header is requested.
     std::error_code error;
@@ -163,4 +211,27 @@ TEST_CASE("A later game's lines reach the log after an earlier game filled it",
     CHECK(appended.find("fallback before marker") != std::string::npos);
     CHECK(appended.find("fallback after marker") != std::string::npos);
     CHECK(fs::is_directory(old_log));
+
+#ifndef _WIN32
+    // A rotation whose fresh file cannot be opened reports failure and leaves a disabled session,
+    // so a later roll retries instead of treating the silent log as healthy.
+    std::error_code cleanup_error;
+    fs::remove(log, cleanup_error);
+    REQUIRE_FALSE(cleanup_error);
+    REQUIRE(fs::create_directories(log));
+    CHECK_FALSE(Common::Log::RotateSession(true));
+    CHECK(Common::Log::FilePath() == log);
+    LOG_INFO(Log, "while open failed marker");
+    Common::Log::Flush();
+    REQUIRE(fs::remove_all(log) == 1);
+    REQUIRE(fs::remove_all(old_log) == 2);
+    {
+        std::ofstream{log, std::ios::binary} << "stale log\n";
+    }
+    CHECK(Common::Log::RotateSession(false));
+    LOG_INFO(Log, "after open retry marker");
+    Common::Log::Flush();
+    CHECK(ReadText(log).find("after open retry marker") != std::string::npos);
+    CHECK(ReadText(old_log) == "stale log\n");
+#endif
 }

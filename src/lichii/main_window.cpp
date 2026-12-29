@@ -3562,12 +3562,6 @@ void MainWindow::BootGame(const QString& filename, Service::AM::FrontendAppletPa
     if (close_pending) {
         return;
     }
-    // Each game gets its own log and size budget; the previous game stays in the .old.txt copy.
-    if (Common::Log::RotateSession(game_log_active)) {
-        QtCommon::LogSessionHeader();
-    }
-    game_log_active = false;
-    LOG_INFO(Frontend, "Lichii starting...");
     report_session.reset();
     game_list->SetReportableProgramId(0);
 
@@ -3808,6 +3802,15 @@ void MainWindow::BootGame(const QString& filename, Service::AM::FrontendAppletPa
                 .arg(Settings::values.use_asynchronous_shaders.GetValue() ? QStringLiteral("on")
                                                                           : QStringLiteral("off"));
     }
+
+    // Rotate only after the launch has passed its cancellation and failure exits, so a canceled
+    // or failed launch leaves the previous game's log in place. Each game gets its own log and
+    // size budget; the previous game stays in the .old.txt copy.
+    if (Common::Log::RotateSession(game_log_active)) {
+        QtCommon::LogSessionHeader();
+    }
+    game_log_active = false;
+    LOG_INFO(Frontend, "Lichii starting...");
 
     QtCommon::system->SetShuttingDown(false);
     game_list->setDisabled(true);
