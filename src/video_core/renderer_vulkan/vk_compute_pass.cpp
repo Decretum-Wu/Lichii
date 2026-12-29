@@ -19,6 +19,7 @@
 #include "common/common_types.h"
 #include "common/logging.h"
 #include "common/div_ceil.h"
+#include "common/scope_exit.h"
 #include "common/vector_math.h"
 #include "video_core/host_shaders/astc_bc_comp_spv.h"
 #include "video_core/host_shaders/astc_decoder_comp_spv.h"
@@ -640,8 +641,15 @@ void DepthStencilMsaaDownloadPass::Download(VkImage image, VkFormat format, VkBu
     });
 
     for (u32 layer = 0; layer < layers; ++layer) {
-        vk::ImageView depth_view = make_view(VK_IMAGE_ASPECT_DEPTH_BIT, base_layer + layer);
-        vk::ImageView stencil_view = make_view(VK_IMAGE_ASPECT_STENCIL_BIT, base_layer + layer);
+        views.push_back(Views{
+            .tick = ~u64{0},
+            .depth = make_view(VK_IMAGE_ASPECT_DEPTH_BIT, base_layer + layer),
+            .stencil = make_view(VK_IMAGE_ASPECT_STENCIL_BIT, base_layer + layer),
+        });
+        const size_t view_index = views.size() - 1;
+        SCOPE_EXIT {
+            views[view_index].tick = scheduler.CurrentTick();
+        };
         for (u32 z = 0; z < depth; ++z) {
             const u64 slice = u64{z} * layers + layer;
             const VkDeviceSize slice_base =
@@ -659,8 +667,8 @@ void DepthStencilMsaaDownloadPass::Download(VkImage image, VkFormat format, VkBu
                     const u64 span_words =
                         word_offset + (chunk_rows - 1) * row_length + chunk_columns;
                     descriptor_queue.Acquire(scheduler, 3);
-                    descriptor_queue.AddSampledImage(*depth_view, *sampler);
-                    descriptor_queue.AddSampledImage(*stencil_view, *sampler);
+                    descriptor_queue.AddSampledImage(*views[view_index].depth, *sampler);
+                    descriptor_queue.AddSampledImage(*views[view_index].stencil, *sampler);
                     descriptor_queue.AddBuffer(buffer, aligned_start, span_words * 4);
                     const void* const data = descriptor_queue.UpdateData();
                     const DepthStencilMsaaDownloadPushConstants constants{
@@ -691,11 +699,6 @@ void DepthStencilMsaaDownloadPass::Download(VkImage image, VkFormat format, VkBu
                 }
             }
         }
-        views.push_back(Views{
-            .tick = scheduler.CurrentTick(),
-            .depth = std::move(depth_view),
-            .stencil = std::move(stencil_view),
-        });
     }
     scheduler.Record([](vk::CommandBuffer cmdbuf) {
         const VkMemoryBarrier write_barrier{
