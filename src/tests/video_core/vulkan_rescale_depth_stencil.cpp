@@ -108,13 +108,25 @@ VideoCommon::ImageInfo Info(PixelFormat format, u32 samples) {
 }
 
 std::vector<u32> Read(Harness& h, Vulkan::Image& image) {
-    const Vulkan::StagingBufferRef map =
-        h.staging.Request(Bytes, Vulkan::MemoryUsage::Download);
-    std::ranges::fill(map.mapped_span.first(Bytes), u8{0});
-    image.DownloadMemory(map.buffer, map.offset, std::span{&WholeImage, 1});
+    const VkBufferCreateInfo ci{
+        .sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
+        .pNext = nullptr,
+        .flags = 0,
+        .size = Bytes,
+        .usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT |
+                 VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+        .sharingMode = VK_SHARING_MODE_EXCLUSIVE,
+        .queueFamilyIndexCount = 0,
+        .pQueueFamilyIndices = nullptr,
+    };
+    Vulkan::vk::Buffer download = h.allocator.CreateBuffer(ci, Vulkan::MemoryUsage::Download);
+    std::ranges::fill(download.Mapped().first(Bytes), u8{0});
+    download.Flush();
+    image.DownloadMemory(*download, 0, std::span{&WholeImage, 1});
     h.scheduler.Finish();
+    download.Invalidate();
     std::vector<u32> texels(size_t{Width} * Height);
-    std::memcpy(texels.data(), map.mapped_span.data(), Bytes);
+    std::memcpy(texels.data(), download.Mapped().data(), Bytes);
     return texels;
 }
 

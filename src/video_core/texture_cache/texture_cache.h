@@ -3835,7 +3835,15 @@ bool TextureCache<P>::IsDownloadable(const ImageBase& image) const noexcept {
         return true;
     }
     if constexpr (P::HAS_MSAA_DOWNLOADS) {
-        return runtime.CanDownloadMsaa(image.info);
+        if (!runtime.CanDownloadMsaa(image.info)) {
+            return false;
+        }
+        if constexpr (requires { runtime.CanDownloadMsaaStencil(image); }) {
+            if (!runtime.CanDownloadMsaaStencil(image)) {
+                return false;
+            }
+        }
+        return true;
     } else {
         return false;
     }
@@ -8839,6 +8847,9 @@ void TextureCache<P>::PrepareImage(ImageId image_id, bool is_modification, bool 
             image.first_written_frame = 0;
         }
         image.flags &= ~(ImageFlagBits::CpuModified | ImageFlagBits::GpuModified);
+        if constexpr (requires { image.MarkStencilDefined(); }) {
+            image.MarkStencilDefined();
+        }
         if (False(image.flags & ImageFlagBits::Tracked)) {
             TrackImage(image, image_id);
         }

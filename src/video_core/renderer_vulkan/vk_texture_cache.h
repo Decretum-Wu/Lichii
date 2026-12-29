@@ -206,6 +206,8 @@ public:
 
     bool CanDownloadMsaa(const VideoCommon::ImageInfo& info) const;
 
+    bool CanDownloadMsaaStencil(const VideoCommon::ImageBase& image) const;
+
     /// Null when the device has no memory for it.
     [[nodiscard]] VkImage AcquireMsaaScratchImage(const VkImageCreateInfo& image_ci);
 

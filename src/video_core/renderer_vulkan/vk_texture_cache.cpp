@@ -3783,6 +3783,9 @@ void TextureCacheRuntime::CopyImageMSAA(Image& dst, Image& src,
         blit_image_helper.CopyMSAADepth(render_pass_cache, dst.Handle(), dst.info.format,
                                         src.Handle(), src.info.format, num_samples, copies,
                                         copies_stencil, msaa_to_non_msaa);
+        if ((dst_aspect_mask & VK_IMAGE_ASPECT_STENCIL_BIT) != 0 && !copies_stencil) {
+            dst.InvalidateStencil();
+        }
         return;
     }
     if ((dst_aspect_mask & VK_IMAGE_ASPECT_COLOR_BIT) == 0) {
@@ -3863,6 +3866,13 @@ bool TextureCacheRuntime::CanDownloadMsaa(const VideoCommon::ImageInfo& info) co
         return DownloadsMsaaD24S8(info) || device.IsExtShaderStencilExportSupported();
     }
     return true;
+}
+
+bool TextureCacheRuntime::CanDownloadMsaaStencil(const VideoCommon::ImageBase& image) const {
+    if (!DownloadsMsaaD24S8(image.info) || device.IsExtShaderStencilExportSupported()) {
+        return true;
+    }
+    return image.HasValidStencil();
 }
 
 bool TextureCacheRuntime::CanReportMemoryUsage() const {
@@ -4645,6 +4655,13 @@ void Image::UploadMemory(VkBuffer buffer, VkDeviceSize offset,
             initialized = was_initialized;
             throw;
         }
+        if (msaa_upload_is_depth) {
+            if (msaa_upload_copies_stencil) {
+                MarkStencilDefined();
+            } else {
+                InvalidateStencil();
+            }
+        }
 
         if (is_rescaled) {
             ScaleUp();
@@ -4848,6 +4865,10 @@ bool Image::TryDownloadMemory(std::span<VkBuffer> buffers_span, std::span<size_t
     if (copies.empty()) {
         return true;
     }
+    const bool direct_msaa_depth_stencil = DownloadsMsaaD24S8(info);
+    if (direct_msaa_depth_stencil && !runtime->CanDownloadMsaaStencil(*this)) {
+        return false;
+    }
 
     if (!original_image) {
         LOG_CRITICAL(Render_Vulkan, "Missing image at download: gpu={:#x}, cpu={:#x}, type={}, format={}, flags={:#x}, size={}, dimensions={}x{}",
@@ -4886,7 +4907,6 @@ bool Image::TryDownloadMemory(std::span<VkBuffer> buffers_span, std::span<size_t
             runtime->staging_buffer_pool.FreeDeferred(scratch);
         }
     };
-    const bool direct_msaa_depth_stencil = DownloadsMsaaD24S8(info);
     VkImage msaa_scratch{};
     if (info.num_samples > 1 && !direct_msaa_depth_stencil &&
         runtime->CanDownloadMsaa(info)) {
@@ -6056,6 +6076,10 @@ bool Image::ScaleUp(bool ignore) {
     flags |= ImageFlagBits::Rescaled;
     has_scaled = true;
     current_image = &Image::scaled_image;
+    if ((ImageAspectMask(info.format) & VK_IMAGE_ASPECT_STENCIL_BIT) != 0 &&
+        !runtime->device.IsExtShaderStencilExportSupported()) {
+        InvalidateStencil();
+    }
     if (ignore) {
         return true;
     }
@@ -6113,6 +6137,10 @@ bool Image::ScaleDown(bool ignore) {
     ASSERT(info.type != ImageType::Linear);
     flags &= ~ImageFlagBits::Rescaled;
     current_image = &Image::original_image;
+    if ((ImageAspectMask(info.format) & VK_IMAGE_ASPECT_STENCIL_BIT) != 0 &&
+        !runtime->device.IsExtShaderStencilExportSupported()) {
+        InvalidateStencil();
+    }
     if (ignore) {
         return true;
     }
@@ -7983,6 +8011,7 @@ VideoCommon::RecycledFill TextureCacheRuntime::DefineRecycledContents(Image& ima
     // Only once the clear is recorded: if recording throws, the image is left unmarked, so a
     // later definition still gives it its zeros and its layout.
     void(image.ExchangeInitialization());
+    image.MarkStencilDefined();
     return RecycledFill::Zeroed;
 }
 
@@ -8097,6 +8126,7 @@ void TextureCacheRuntime::ClearZeroImage(Image& image) {
         cmdbuf.PipelineBarrier(VK_PIPELINE_STAGE_TRANSFER_BIT,
                                vk::PIPELINE_STAGE_GRAPHICS_COMPUTE_TRANSFER, 0, post_barrier);
     });
+    image.MarkStencilDefined();
 }
 
 } // namespace Vulkan

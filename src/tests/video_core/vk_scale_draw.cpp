@@ -587,16 +587,32 @@ u32 PackedWord(PixelFormat format, u32 depth, u32 stencil) {
                                                      : (depth | ((stencil & 0xffu) << 24));
 }
 
+Vulkan::vk::Buffer CreateReadbackBuffer(PlainHarness& h, size_t bytes) {
+    const VkBufferCreateInfo ci{
+        .sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
+        .pNext = nullptr,
+        .flags = 0,
+        .size = bytes,
+        .usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT |
+                 VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+        .sharingMode = VK_SHARING_MODE_EXCLUSIVE,
+        .queueFamilyIndexCount = 0,
+        .pQueueFamilyIndices = nullptr,
+    };
+    return h.allocator.CreateBuffer(ci, Vulkan::MemoryUsage::Download);
+}
+
 std::vector<u32> DownloadWords(PlainHarness& h, Vulkan::Image& image,
                                std::span<const VideoCommon::BufferImageCopy> copies,
                                size_t bytes) {
-    const Vulkan::StagingBufferRef map =
-        h.staging.Request(bytes, Vulkan::MemoryUsage::Download);
-    std::ranges::fill(map.mapped_span.first(bytes), u8{0});
-    image.DownloadMemory(map.buffer, map.offset, copies);
+    Vulkan::vk::Buffer download = CreateReadbackBuffer(h, bytes);
+    std::ranges::fill(download.Mapped().first(bytes), u8{0});
+    download.Flush();
+    image.DownloadMemory(*download, 0, copies);
     h.scheduler.Finish();
+    download.Invalidate();
     std::vector<u32> words(bytes / sizeof(u32));
-    std::memcpy(words.data(), map.mapped_span.data(), bytes);
+    std::memcpy(words.data(), download.Mapped().data(), bytes);
     return words;
 }
 
@@ -610,6 +626,44 @@ void ClearDepthStencil(PlainHarness& h, Vulkan::Image& image, f32 depth, u32 ste
             VkImageSubresourceRange{VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT, 0, 1,
                                     base_layer, 1});
     });
+}
+
+void ClearDepth(PlainHarness& h, Vulkan::Image& image, f32 depth, u32 base_layer = 0) {
+    h.scheduler.RequestOutsideRenderPassOperationContext();
+    h.scheduler.Record([target = image.Handle(), depth, base_layer](
+                           Vulkan::vk::CommandBuffer cmdbuf) {
+        cmdbuf.ClearDepthStencilImage(
+            target, VK_IMAGE_LAYOUT_GENERAL, VkClearDepthStencilValue{depth, 0},
+            VkImageSubresourceRange{VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, base_layer, 1});
+    });
+}
+
+u32 DepthOf(PixelFormat format, u32 word) {
+    return format == PixelFormat::S8_UINT_D24_UNORM ? (word >> 8) : (word & 0xffffffu);
+}
+
+u32 StencilOf(PixelFormat format, u32 word) {
+    return format == PixelFormat::S8_UINT_D24_UNORM ? (word & 0xffu) : (word >> 24);
+}
+
+std::vector<u32> TryDownloadWords(PlainHarness& h, Vulkan::Image& image,
+                                  std::span<const VideoCommon::BufferImageCopy> copies,
+                                  size_t bytes, std::span<const u32> initial, bool& downloaded) {
+    Vulkan::vk::Buffer download = CreateReadbackBuffer(h, bytes);
+    constexpr u32 Sentinel = 0xdeadbeef;
+    std::vector<u32> words(bytes / sizeof(u32), Sentinel);
+    if (!initial.empty()) {
+        std::memcpy(words.data(), initial.data(), bytes);
+    }
+    std::memcpy(download.Mapped().data(), words.data(), bytes);
+    download.Flush();
+    std::array<VkBuffer, 1> buffers{*download};
+    std::array<size_t, 1> offsets{0};
+    downloaded = image.TryDownloadMemory(buffers, offsets, copies);
+    h.scheduler.Finish();
+    download.Invalidate();
+    std::memcpy(words.data(), download.Mapped().data(), bytes);
+    return words;
 }
 } // Anonymous namespace
 
@@ -625,7 +679,8 @@ TEST_CASE("Plain readback of a 4-sample D24S8 image writes packed depth and sten
     Vulkan::Image image(h.runtime, info, 0x10000000, 0);
     REQUIRE_FALSE(image.OutOfMemory());
     CHECK(h.runtime.CanDownloadMsaa(info));
-    h.runtime.TransitionImageLayout(image);
+    REQUIRE(h.runtime.DefineRecycledContents(image, true) ==
+            VideoCommon::RecycledFill::Zeroed);
     const VkImageAspectFlags clear_aspect =
         format == PixelFormat::D32_FLOAT
             ? VkImageAspectFlags{VK_IMAGE_ASPECT_DEPTH_BIT}
@@ -659,7 +714,8 @@ TEST_CASE("Plain readback of a 4-sample D24S8 image follows the sample layout",
     VideoCommon::ImageInfo info = MultisampledInfo(format);
     Vulkan::Image image(h.runtime, info, 0x10000000, 0);
     REQUIRE_FALSE(image.OutOfMemory());
-    h.runtime.TransitionImageLayout(image);
+    REQUIRE(h.runtime.DefineRecycledContents(image, true) ==
+            VideoCommon::RecycledFill::Zeroed);
 
     constexpr size_t Texels = size_t{Size} * Size;
     constexpr size_t DepthBytes = Texels * 4;
@@ -705,7 +761,7 @@ TEST_CASE("Plain readback of a 4-sample D24S8 image follows the sample layout",
         cmdbuf.CopyBufferToImage(buffer, target, VK_IMAGE_LAYOUT_GENERAL, stencil_copy);
     });
 
-    const bool copy_stencil = !hide_stencil_export;
+    const bool copy_stencil = h.test.device->IsExtShaderStencilExportSupported();
     std::vector<VideoCommon::ImageCopy> image_copies{{
         .src_subresource = {0, 0, 1},
         .dst_subresource = {0, 0, 1},
@@ -718,6 +774,22 @@ TEST_CASE("Plain readback of a 4-sample D24S8 image follows the sample layout",
     if (!copy_stencil) {
         h.scheduler.RequestOutsideRenderPassOperationContext();
         h.scheduler.Record([target = image.Handle()](Vulkan::vk::CommandBuffer cmdbuf) {
+            const VkImageMemoryBarrier barrier{
+                .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
+                .pNext = nullptr,
+                .srcAccessMask = VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT |
+                                 VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_TRANSFER_WRITE_BIT,
+                .dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT,
+                .oldLayout = VK_IMAGE_LAYOUT_GENERAL,
+                .newLayout = VK_IMAGE_LAYOUT_GENERAL,
+                .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+                .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+                .image = target,
+                .subresourceRange{VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT, 0, 1,
+                                  0, 1},
+            };
+            cmdbuf.PipelineBarrier(VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+                                   VK_PIPELINE_STAGE_TRANSFER_BIT, 0, barrier);
             cmdbuf.ClearDepthStencilImage(
                 target, VK_IMAGE_LAYOUT_GENERAL, VkClearDepthStencilValue{0.0f, 0x11},
                 VkImageSubresourceRange{VK_IMAGE_ASPECT_STENCIL_BIT, 0, 1, 0, 1});
@@ -755,7 +827,8 @@ TEST_CASE("Plain readback of a 4-sample D24S8 image follows its copy rectangle a
     info.maybe_unaligned_layer_stride = VideoCommon::CalculateLayerSize(info);
     Vulkan::Image image(h.runtime, info, 0x10000000, 0);
     REQUIRE_FALSE(image.OutOfMemory());
-    h.runtime.TransitionImageLayout(image);
+    REQUIRE(h.runtime.DefineRecycledContents(image, true) ==
+            VideoCommon::RecycledFill::Zeroed);
     ClearDepthStencil(h, image, 0.25f, 0x11, 0);
     ClearDepthStencil(h, image, 0.75f, 0x5a, 1);
 
@@ -776,14 +849,15 @@ TEST_CASE("Plain readback of a 4-sample D24S8 image follows its copy rectangle a
         .image_extent = {Width, Height, 1},
     };
     constexpr size_t Bytes = 4096;
-    const Vulkan::StagingBufferRef map =
-        h.staging.Request(Bytes, Vulkan::MemoryUsage::Download);
+    Vulkan::vk::Buffer download = CreateReadbackBuffer(h, Bytes);
     constexpr u32 Sentinel = 0xdeadbeef;
     std::vector<u32> words(Bytes / sizeof(u32), Sentinel);
-    std::memcpy(map.mapped_span.data(), words.data(), Bytes);
-    image.DownloadMemory(map.buffer, map.offset, std::span{&copy, 1});
+    std::memcpy(download.Mapped().data(), words.data(), Bytes);
+    download.Flush();
+    image.DownloadMemory(*download, 0, std::span{&copy, 1});
     h.scheduler.Finish();
-    std::memcpy(words.data(), map.mapped_span.data(), Bytes);
+    download.Invalidate();
+    std::memcpy(words.data(), download.Mapped().data(), Bytes);
     const u32 expected[2] = {
         PackedWord(format, 0x400000, 0x11),
         PackedWord(format, 0xbfffff, 0x5a),
@@ -798,6 +872,123 @@ TEST_CASE("Plain readback of a 4-sample D24S8 image follows its copy rectangle a
         }
     }
     CHECK(words == expected_words);
+}
+
+TEST_CASE("Plain readback of a rescaled 4-sample D24S8 image leaves guest stencil alone",
+          "[video_core][vulkan][scale_draw]") {
+    const PixelFormat format =
+        GENERATE(PixelFormat::S8_UINT_D24_UNORM, PixelFormat::D24_UNORM_S8_UINT);
+    const bool hide_stencil_export = GENERATE(false, true);
+    const bool no_d24 = GENERATE(false, true);
+    CAPTURE(static_cast<int>(format), hide_stencil_export, no_d24);
+    const ScopedResolution resolution{Settings::ResolutionSetup::Res2X};
+    PlainHarness h{hide_stencil_export, no_d24};
+    VideoCommon::ImageInfo info = MultisampledInfo(format);
+    Vulkan::Image image(h.runtime, info, 0x10000000, 0);
+    REQUIRE_FALSE(image.OutOfMemory());
+    h.runtime.TransitionImageLayout(image);
+    REQUIRE(image.ScaleUp(true));
+    ClearDepthStencil(h, image, 0.75f, 0x5a);
+
+    constexpr u32 Sentinel = 0xdeadbeef;
+    const std::vector<VideoCommon::BufferImageCopy> copies = WholeCopy();
+    bool downloaded = false;
+    const std::vector<u32> words =
+        TryDownloadWords(h, image, copies, copies[0].buffer_size, {}, downloaded);
+    const u32 expected = PackedWord(format, 0xbfffff, 0x5a);
+    if (hide_stencil_export) {
+        // Without stencil export, ScaleDown copies depth only. The guest's words stay as they were
+        // unless the readback can write the stencil too.
+        if (downloaded) {
+            for (const u32 word : words) {
+                CHECK(word == expected);
+            }
+        } else {
+            for (const u32 word : words) {
+                CHECK(word == Sentinel);
+            }
+        }
+    } else {
+        REQUIRE(downloaded);
+        for (const u32 word : words) {
+            CHECK(word == expected);
+        }
+    }
+}
+
+TEST_CASE("Plain readback of an uploaded 4-sample D24S8 image leaves guest stencil alone",
+          "[video_core][vulkan][scale_draw]") {
+    const PixelFormat format =
+        GENERATE(PixelFormat::S8_UINT_D24_UNORM, PixelFormat::D24_UNORM_S8_UINT);
+    const bool scaled = GENERATE(false, true);
+    CAPTURE(static_cast<int>(format), scaled);
+    const ScopedResolution resolution{scaled ? Settings::ResolutionSetup::Res2X
+                                             : Settings::ResolutionSetup::Res1X};
+    PlainHarness h{true};
+    VideoCommon::ImageInfo info = MultisampledInfo(format);
+    Vulkan::Image image(h.runtime, info, 0x10000000, 0);
+    REQUIRE_FALSE(image.OutOfMemory());
+    h.runtime.TransitionImageLayout(image);
+    if (scaled) {
+        REQUIRE(image.ScaleUp(true));
+    }
+
+    constexpr size_t Texels = size_t{Size} * Size;
+    std::vector<u32> guest(Texels);
+    for (u32 index = 0; index < Texels; ++index) {
+        const u32 depth = 0x100000u + ((index * 7919u) & 0x3fffffu);
+        const u32 stencil = (index * 37u + 0x11u) & 0xffu;
+        guest[index] = PackedWord(format, depth, stencil);
+    }
+    const std::vector<VideoCommon::BufferImageCopy> copies = WholeCopy();
+    const Vulkan::StagingBufferRef upload =
+        h.staging.Request(copies[0].buffer_size, Vulkan::MemoryUsage::Upload);
+    std::memcpy(upload.mapped_span.data(), guest.data(), copies[0].buffer_size);
+    image.UploadMemory(upload, copies);
+    ClearDepth(h, image, 0.5f);
+
+    bool downloaded = false;
+    const std::vector<u32> words = TryDownloadWords(
+        h, image, copies, copies[0].buffer_size, guest, downloaded);
+    CHECK_FALSE(downloaded);
+    CHECK(words == guest);
+}
+
+TEST_CASE("Plain readback of a 4-sample D24S8 image without defined stencil leaves guest words alone",
+          "[video_core][vulkan][scale_draw]") {
+    const PixelFormat format =
+        GENERATE(PixelFormat::S8_UINT_D24_UNORM, PixelFormat::D24_UNORM_S8_UINT);
+    const bool defined = GENERATE(false, true);
+    CAPTURE(static_cast<int>(format), defined);
+    PlainHarness h{true};
+    VideoCommon::ImageInfo info = MultisampledInfo(format);
+    Vulkan::Image image(h.runtime, info, 0x10000000, 0);
+    REQUIRE_FALSE(image.OutOfMemory());
+    if (defined) {
+        REQUIRE(h.runtime.DefineRecycledContents(image, true) ==
+                VideoCommon::RecycledFill::Zeroed);
+    } else {
+        h.runtime.TransitionImageLayout(image);
+    }
+    ClearDepth(h, image, 0.5f);
+
+    constexpr u32 Sentinel = 0xdeadbeef;
+    const std::vector<VideoCommon::BufferImageCopy> copies = WholeCopy();
+    bool downloaded = false;
+    const std::vector<u32> words =
+        TryDownloadWords(h, image, copies, copies[0].buffer_size, {}, downloaded);
+    if (defined) {
+        REQUIRE(downloaded);
+        for (const u32 word : words) {
+            CHECK(DepthOf(format, word) == 0x800000u);
+            CHECK(StencilOf(format, word) == 0);
+        }
+    } else {
+        CHECK_FALSE(downloaded);
+        for (const u32 word : words) {
+            CHECK(word == Sentinel);
+        }
+    }
 }
 
 TEST_CASE("Images are scaled into framebuffers of their size", "[video_core][vulkan][scale_draw]") {
