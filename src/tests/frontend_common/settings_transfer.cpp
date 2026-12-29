@@ -503,6 +503,24 @@ TEST_CASE("Recovery refuses an incomplete pending snapshot and keeps live settin
     CHECK_FALSE(install.Has("custom/new.ini"));
     CHECK_FALSE(fs::exists(pending));
 }
+
+TEST_CASE("Recovery restores a snapshot over an unreadable live file", "[settings_transfer]") {
+    const Install install;
+    install.Write("qt-config.ini", "original");
+    ST::ImportPlan next;
+    next.files = {{"qt-config.ini", std::string(4096, 'x')}};
+    CrashApply(next);
+    REQUIRE(fs::is_directory(install.Config() / "settings_import_backup.pending"));
+    const auto live = install.Config() / "qt-config.ini";
+    fs::permissions(live, fs::perms::none);
+    if (!std::ifstream{live}) {
+        CHECK(ST::RecoverInterruptedImport());
+        CHECK(install.Read("qt-config.ini") == "original");
+        CHECK_FALSE(fs::exists(install.Config() / "settings_import_backup.pending"));
+        CHECK_FALSE(ST::HasBackup());
+    }
+    fs::permissions(live, fs::perms::owner_read | fs::perms::owner_write);
+}
 #endif
 
 TEST_CASE("Settings import moves the source install's folders and drops missing ones",

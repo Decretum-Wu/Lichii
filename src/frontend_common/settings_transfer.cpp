@@ -957,21 +957,21 @@ bool ReversePending(const Location& live) {
         LOG_ERROR(Config, "The pending settings import journal is damaged");
         return false;
     }
-    const auto current = ReadFiles(live);
-    if (!current) {
-        return false;
-    }
     for (const auto& name : *targets) {
         const auto original = snapshot->find(name);
         if (original == snapshot->end()) {
             continue;
         }
-        const auto live_file = current->find(name);
-        if (live_file != current->end() && live_file->second == original->second) {
+        const auto path = live.PathOf(name);
+        if (path.empty()) {
+            LOG_ERROR(Config, "Could not restore {} while rolling back the import", name);
+            return false;
+        }
+        if (const auto live_contents = ReadFile(path);
+            live_contents && *live_contents == original->second) {
             continue;
         }
-        const auto path = live.PathOf(name);
-        if (path.empty() || !WriteFile(path, original->second)) {
+        if (!WriteFile(path, original->second)) {
             LOG_ERROR(Config, "Could not restore {} while rolling back the import", name);
             return false;
         }
