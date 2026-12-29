@@ -113,6 +113,42 @@ class InputOverlay(context: Context, attrs: AttributeSet?) :
         NativeLibrary.submitInlineKeyboardState(imeEditable.toString(), cursorPosition())
     }
 
+    private fun insertInlineKeyboardText(text: String) {
+        val rawStart = Selection.getSelectionStart(imeEditable)
+        val rawEnd = Selection.getSelectionEnd(imeEditable)
+        val start =
+            if (rawStart < 0) imeEditable.length else rawStart.coerceIn(0, imeEditable.length)
+        val end = if (rawEnd < 0) start else rawEnd.coerceIn(0, imeEditable.length)
+        val from = minOf(start, end)
+        val to = maxOf(start, end)
+        imeEditable.replace(from, to, text)
+        Selection.setSelection(imeEditable, from + text.length)
+        syncInlineKeyboardState()
+    }
+
+    private fun deleteInlineKeyboardBackward() {
+        val rawStart = Selection.getSelectionStart(imeEditable)
+        val rawEnd = Selection.getSelectionEnd(imeEditable)
+        val start =
+            if (rawStart < 0) imeEditable.length else rawStart.coerceIn(0, imeEditable.length)
+        val end = if (rawEnd < 0) start else rawEnd.coerceIn(0, imeEditable.length)
+        var from = minOf(start, end)
+        val to = maxOf(start, end)
+        if (from == to) {
+            if (to == 0) {
+                return
+            }
+            val pair =
+                to >= 2 &&
+                    Character.isLowSurrogate(imeEditable[to - 1]) &&
+                    Character.isHighSurrogate(imeEditable[to - 2])
+            from = to - if (pair) 2 else 1
+        }
+        imeEditable.replace(from, to, "")
+        Selection.setSelection(imeEditable, from)
+        syncInlineKeyboardState()
+    }
+
     override fun onCreateInputConnection(outAttrs: EditorInfo): InputConnection {
         outAttrs.inputType =
             InputType.TYPE_CLASS_TEXT or
@@ -137,6 +173,10 @@ class InputOverlay(context: Context, attrs: AttributeSet?) :
                     if (!text.isNullOrEmpty()) {
                         forwardCommittedText(text)
                     }
+                    return super.commitText(text, newCursorPosition)
+                }
+                if (!hasMovedCursorOrSelection()) {
+                    forwardCommittedText(text)
                     return super.commitText(text, newCursorPosition)
                 }
                 val result = super.commitText(text, newCursorPosition)
@@ -192,15 +232,15 @@ class InputOverlay(context: Context, attrs: AttributeSet?) :
 
                 when (event.keyCode) {
                     KeyEvent.KEYCODE_BACK,
-                    KeyEvent.KEYCODE_DEL,
                     KeyEvent.KEYCODE_ENTER -> {
                         NativeLibrary.setInlineKeyboardCursor(cursorPosition())
                         NativeLibrary.submitInlineKeyboardInput(event.keyCode)
                     }
+                    KeyEvent.KEYCODE_DEL -> deleteInlineKeyboardBackward()
                     else -> {
                         val textChar = event.unicodeChar
                         if (textChar != 0) {
-                            NativeLibrary.submitInlineKeyboardText(textChar.toChar().toString())
+                            insertInlineKeyboardText(textChar.toChar().toString())
                         }
                     }
                 }

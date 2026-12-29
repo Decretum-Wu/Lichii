@@ -116,10 +116,10 @@ internal fun codePointDeleteValid(
 /**
  * [delsForUnitsBeforeCursor] for an explicit [cursor]: one DEL per code point in the units the
  * text holds before the cursor, and one per unit past its start. The field can hold less than
- * native's text (key events, from a hardware keyboard or a soft keyboard's key events, reach only
- * native), and a keyboard that sees nothing before the cursor still asks to delete one unit, so
- * those units each stay one DEL, as before. A range that starts inside a surrogate pair counts its
- * low half as one. The count never exceeds [units], so it doesn't overflow.
+ * native's text (hardware key events handled by EmulationActivity reach only native), and a
+ * keyboard that sees nothing before the cursor still asks to delete one unit, so those units each
+ * stay one DEL, as before. A range that starts inside a surrogate pair counts its low half as one.
+ * The count never exceeds [units], so it doesn't overflow.
  */
 internal fun delsForUnitsBefore(text: CharSequence, cursor: Int, units: Int): Int {
     val end = cursor.coerceIn(0, text.length)
