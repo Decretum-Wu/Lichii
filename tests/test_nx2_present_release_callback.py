@@ -9,6 +9,7 @@ suite. Requires Python 3 and a Linux GCC/Clang C++20 compiler with UBSan.
 """
 from pathlib import Path
 import argparse
+import re
 import shutil
 import subprocess
 import tempfile
@@ -345,7 +346,7 @@ int main() {
         }
     }
 
-    std::puts("PASS: release callback handoff, fallback, deferred composite and timing");
+    std::puts("runtime scenarios passed");
     return 0;
 }
 """
@@ -397,6 +398,29 @@ def extract(gsv_path, queue_path):
     return caller, reply, pacing, queue, pace
 
 
+def check_composite_handoff(gsv_text, caller):
+    composite = method(gsv_text, "    bool Composite(")
+    checks = (
+        ("Composite takes a callback pointer",
+         "std::function<void()>* on_composited" in composite),
+        ("caller passes the release callback by address",
+         re.search(r"release\s*\?\s*&release->on_composited\s*:\s*nullptr", caller)),
+        ("Composite moves the provided callback",
+         re.search(r"if\s*\(on_composited\s*!=\s*nullptr\)\s*\{\s*"
+                   r"callback\s*=\s*std::move\(\*on_composited\);\s*\}", composite)),
+        ("RequestComposite receives the moved callback",
+         re.search(r"RequestComposite\([^;]*std::move\(callback\)\)", composite)),
+    )
+    for label, ok in checks:
+        if not ok:
+            print(f"FAIL: production handoff assertion: {label}")
+            return False
+    if re.search(r"callback\s*=\s*\*on_composited\s*;", composite):
+        print("FAIL: production handoff assertion: callback copied instead of moved")
+        return False
+    return True
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--gsv", default=str(ROOT / "src/core/hle/service/nx2_gsv.h"))
@@ -432,6 +456,9 @@ def main():
                 check=True,
             )
             subprocess.run([str(output)], check=True)
+    if not check_composite_handoff(Path(args.gsv).read_text(encoding="utf-8"), caller):
+        raise SystemExit(1)
+    print("PASS: release callback handoff, fallback, deferred composite and timing")
 
 
 if __name__ == "__main__":
