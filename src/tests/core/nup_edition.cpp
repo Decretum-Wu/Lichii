@@ -229,7 +229,7 @@ TEST_CASE("NUP boots same-slot Switch 2 Edition updates over Switch 1 bases",
          0x04006F8002326800ULL},
         {"Pikmin 4", 0x0100B7C00933A000ULL, 0x0400B7C00933A000ULL, 0x0400B7C00933A800ULL},
         {"Pokémon Scarlet", 0x0100A3D008C5C000ULL, 0x0400A3D008C5C000ULL,
-         0x0400A3D008C5800ULL},
+         0x0400A3D008C5C800ULL},
     }};
 
     for (const auto& edition : editions) {
