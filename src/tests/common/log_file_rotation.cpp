@@ -49,7 +49,8 @@ TEST_CASE("A later game's lines reach the log after an earlier game filled it",
         Settings::values.censor_username.SetValue(censor);
     };
     {
-        std::ofstream{dir / "eden_log.txt.old.txt"} << "previous process marker\n";
+        std::ofstream{dir / "eden_log.txt.old.txt", std::ios::binary}
+            << "previous process marker\n";
     }
     Common::Log::Initialize();
     Common::Log::Start();
