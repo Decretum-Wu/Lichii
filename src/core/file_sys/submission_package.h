@@ -89,6 +89,8 @@ private:
     mutable std::map<std::array<u8, 16>, VirtualFile> resolved_nca_files;
     // Map title id -> {map type -> NCA}
     std::map<u64, std::map<std::pair<TitleType, ContentRecordType>, std::shared_ptr<NCA>>> ncas;
+    // Version of the CNMT that supplied each selected update Program NCA.
+    std::map<std::pair<u64, TitleType>, u32> update_program_versions;
     std::set<u64> program_ids;
     std::set<u64> application_program_ids;
     std::vector<VirtualFile> ticket_files;
