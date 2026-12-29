@@ -10,6 +10,7 @@
 #include <string_view>
 #include <vector>
 #include <QApplication>
+#include <QMessageBox>
 
 #include "common/driver_shader_cache.h"
 #include "common/fs/fs_paths.h"
@@ -34,8 +35,10 @@
 
 #if defined(__APPLE__)
 #include <climits>
+#include <cstdint>
 #include <cstdlib>
 #include <cstring>
+#include <mach-o/dyld.h>
 #endif
 
 #include "lichii/spotlight/startup_prompt.h"
@@ -195,11 +198,48 @@ static bool PrintInformationRequested(int argc, char* argv[]) {
     return true;
 }
 
+static void ShowRecoveryFailure(int argc, char* argv[]) {
+    constexpr char message[] =
+        "Could not recover an interrupted settings import. The recovery files were kept; "
+        "check configuration access and restart.";
+    std::fprintf(stderr, "%s\n", message);
+#ifdef _WIN32
+    MessageBoxW(nullptr, Common::UTF8ToUTF16W(message).c_str(), L"Lichii", MB_OK | MB_ICONERROR);
+#else
+#if defined(__unix__) && !defined(__APPLE__)
+    if (qEnvironmentVariableIsEmpty("DISPLAY") && qEnvironmentVariableIsEmpty("WAYLAND_DISPLAY")) {
+        qputenv("DISPLAY", ":0");
+    }
+#endif
+    QApplication app(argc, argv);
+    QMessageBox::critical(nullptr, QStringLiteral("Lichii startup stopped"),
+                          QString::fromUtf8(message));
+#endif
+}
+
 int main(int argc, char* argv[]) {
     if (PrintInformationRequested(argc, argv)) {
         return 0;
     }
 #if defined(__APPLE__)
+    {
+        // Resolve the executable before chdir so a relative bundle launch still finds Resources.
+        std::uint32_t executable_size = 0;
+        _NSGetExecutablePath(nullptr, &executable_size);
+        if (executable_size > 0) {
+            std::vector<char> executable(executable_size);
+            if (_NSGetExecutablePath(executable.data(), &executable_size) == 0) {
+                char resolved[PATH_MAX];
+                if (realpath(executable.data(), resolved)) {
+                    argv[0] = strdup(resolved);
+                }
+            }
+        }
+        char resolved[PATH_MAX];
+        if (argv[0][0] != '/' && realpath(argv[0], resolved)) {
+            argv[0] = strdup(resolved);
+        }
+    }
     // Convert the relative path to an absolute path before the chdir
     char resolved[PATH_MAX];
     for (int i = 1; i < argc; ++i) {
@@ -218,9 +258,7 @@ int main(int argc, char* argv[]) {
 #endif
     Common::SetUpNvidiaShaderDiskCache();
     if (!FrontendCommon::SettingsTransfer::RecoverInterruptedImport()) {
-        std::fprintf(stderr,
-                     "Could not recover an interrupted settings import. The recovery files were "
-                     "kept; check configuration access and restart.\n");
+        ShowRecoveryFailure(argc, argv);
         return EXIT_FAILURE;
     }
     LoadNx2Switches(argv[0]);
