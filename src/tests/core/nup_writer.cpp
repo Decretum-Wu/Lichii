@@ -3405,32 +3405,62 @@ TEST_CASE("PackDump accepts split multi-base dumps without a bootable first base
     REQUIRE(nup.GetStatus() == Loader::ResultStatus::Success);
     REQUIRE(nup.GetPackages().size() == (first_base == FirstBase::RootFiles ? 3 : 2));
     CHECK(nup.GetPackages()[0].kind == NupContainer::PackageKind::Base);
+    CHECK(nup.GetPackages()[0].title_id == TitleId);
+    const auto boot_romfs = nup.GetRomFSDir(0);
+    REQUIRE(boot_romfs);
+    REQUIRE(boot_romfs->GetFile("tv.bin"));
+    CHECK(Read(boot_romfs->GetFile("tv.bin")) == "tv");
     CHECK(nup.GetPackages()[1].kind == NupContainer::PackageKind::Base);
-    CHECK(nup.GetPackages()[1].title_id == TitleId);
-    if (first_base == FirstBase::RootFiles) {
+    if (first_base == FirstBase::RomFS) {
+        const auto other_romfs = nup.GetRomFSDir(1);
+        REQUIRE(other_romfs);
+        REQUIRE(other_romfs->GetFile("base.bin"));
+        CHECK(Read(other_romfs->GetFile("base.bin")) == "base");
+    } else if (first_base == FirstBase::RootFiles) {
+        const auto other_dir = nup.GetPackageDir(1);
+        REQUIRE(other_dir);
+        REQUIRE(other_dir->GetFile("extra.bin"));
+        CHECK(Read(other_dir->GetFile("extra.bin")) == "extra");
         CHECK(nup.GetPackages()[2].kind == NupContainer::PackageKind::Update);
         CHECK_FALSE(nup.GetPackages()[2].standalone_update);
-    }
-    const auto second_romfs = nup.GetRomFSDir(1);
-    REQUIRE(second_romfs);
-    REQUIRE(second_romfs->GetFile("tv.bin"));
-    CHECK(Read(second_romfs->GetFile("tv.bin")) == "tv");
-    if (first_base == FirstBase::RomFS) {
-        const auto first_romfs = nup.GetRomFSDir(0);
-        REQUIRE(first_romfs);
-        REQUIRE(first_romfs->GetFile("base.bin"));
-        CHECK(Read(first_romfs->GetFile("base.bin")) == "base");
-    } else if (first_base == FirstBase::RootFiles) {
-        const auto first_dir = nup.GetPackageDir(0);
-        REQUIRE(first_dir);
-        REQUIRE(first_dir->GetFile("extra.bin"));
-        CHECK(Read(first_dir->GetFile("extra.bin")) == "extra");
     } else {
-        const auto first_exefs = nup.GetExeFSDir(0);
-        REQUIRE(first_exefs);
-        REQUIRE(first_exefs->GetFile("main"));
-        CHECK(Read(first_exefs->GetFile("main")) == "incomplete");
+        const auto other_exefs = nup.GetExeFSDir(1);
+        REQUIRE(other_exefs);
+        REQUIRE(other_exefs->GetFile("main"));
+        CHECK(Read(other_exefs->GetFile("main")) == "incomplete");
     }
+    CHECK(Loader::IsBootableGameContainer(file, Loader::FileType::NUP));
+    Loader::AppLoader_NUP boot{file, 0};
+    u64 program_id{};
+    REQUIRE(boot.ReadProgramId(program_id) == Loader::ResultStatus::Success);
+    CHECK(program_id == TitleId);
+}
+
+TEST_CASE("PackDump packs a bare root dump even when base holds stray files", "[nup]") {
+    TempDir t;
+    const auto root = t.path / "Game";
+    Put(root / "ExeFS/main", "main");
+    Put(root / "ExeFS/main.npdm", Npdm(TitleId));
+    Put(root / "RomFS/file", "rom");
+    Put(root / "base/notes.txt", "stray");
+    const auto archive = t.path / "Game.nup";
+    REQUIRE(FileSys::Nup::PackDump(root, archive) == FileSys::Nup::PackResult::Success);
+    FileSys::RealVfsFilesystem vfs;
+    const auto file = vfs.OpenFile(archive.string(), FileSys::OpenMode::Read);
+    REQUIRE(file);
+    FileSys::NupContainer nup{file};
+    REQUIRE(nup.GetStatus() == Loader::ResultStatus::Success);
+    REQUIRE(nup.GetPackages().size() == 1);
+    CHECK(nup.GetPackages()[0].kind == NupContainer::PackageKind::Base);
+    const auto exefs = nup.GetExeFSDir(0);
+    REQUIRE(exefs);
+    REQUIRE(exefs->GetFile("main"));
+    CHECK(Read(exefs->GetFile("main")) == "main");
+    const auto romfs = nup.GetRomFSDir(0);
+    REQUIRE(romfs);
+    REQUIRE(romfs->GetFile("file"));
+    CHECK(Read(romfs->GetFile("file")) == "rom");
+    CHECK_FALSE(nup.GetPackageDir(0)->GetFile("notes.txt"));
 }
 
 TEST_CASE("Multi-program Switch 2 Edition NUP mounts distinct RomFS per program index",

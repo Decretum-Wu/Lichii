@@ -260,12 +260,13 @@ bool HasBaseContent(const fs::path& dir) {
            DirHasRegularFiles(FindDirectory(dir, "romfs")) || DirHasPackableFiles(dir);
 }
 
+bool IsBootableExeFS(const fs::path& exefs) {
+    return !exefs.empty() && IsFile(exefs / "main") && IsFile(exefs / "main.npdm");
+}
+
 // The exefs folder a dump boots from: the newest updates/<version>, else base, else the root.
 // Each must hold main, main.npdm and a romfs folder next to it or under base.
 bool HasBootableExeFS(const fs::path& root) {
-    const auto bootable = [](const fs::path& exefs) {
-        return !exefs.empty() && IsFile(exefs / "main") && IsFile(exefs / "main.npdm");
-    };
     fs::path exefs;
     fs::path update_dir;
     std::optional<u64> best_version;
@@ -279,14 +280,14 @@ bool HasBootableExeFS(const fs::path& root) {
                 continue;
             }
             auto candidate = FindDirectory(entry.path(), "exefs");
-            if (!bootable(candidate)) {
+            if (!IsBootableExeFS(candidate)) {
                 if (!base_id) {
                     base_id =
                         ReadLooseProgramId(FindDirectory(base.empty() ? root : base, "exefs"));
                 }
                 candidate = FindDirectory(FindEditionProgram(entry.path(), *base_id), "exefs");
             }
-            if (bootable(candidate) && (!best_version || *version > *best_version)) {
+            if (IsBootableExeFS(candidate) && (!best_version || *version > *best_version)) {
                 best_version = version;
                 exefs = candidate;
                 update_dir = entry.path();
@@ -295,10 +296,10 @@ bool HasBootableExeFS(const fs::path& root) {
     }
     if (exefs.empty()) {
         exefs = FindDirectory(base, "exefs");
-        if (!bootable(exefs) && !base.empty() && HasBaseContent(base)) {
+        if (!IsBootableExeFS(exefs) && !base.empty() && HasBaseContent(base)) {
             for (const auto& extra_base : FindExtraBaseDirs(root)) {
                 const auto candidate = FindDirectory(extra_base, "exefs");
-                if (bootable(candidate)) {
+                if (IsBootableExeFS(candidate)) {
                     exefs = candidate;
                     break;
                 }
@@ -308,7 +309,7 @@ bool HasBootableExeFS(const fs::path& root) {
     if (exefs.empty()) {
         exefs = FindDirectory(root, "exefs");
     }
-    if (!bootable(exefs)) {
+    if (!IsBootableExeFS(exefs)) {
         return false;
     }
     return !FindDirectory(exefs.parent_path(), "romfs").empty() ||
@@ -709,19 +710,28 @@ public:
 
         std::optional<u64> base_title_id;
         std::error_code ec;
-        const bool have_base = !base.empty() && HasBaseContent(base);
+        const bool root_content = HasContent(dump_root);
+        const bool have_base =
+            !base.empty() &&
+            (HasContent(base) || (!root_content && DirHasPackableFiles(base)));
         if (have_base) {
-            base_title_id = AddPackage(KindBase, base, 0, {});
-        } else if (HasContent(dump_root)) {
-            base_title_id = AddPackage(KindBase, dump_root, 0, {"base", "updates", "dlc"});
-        }
-
-        if (have_base) {
+            std::vector<fs::path> base_dirs{base};
             for (const auto& extra_base : FindExtraBaseDirs(dump_root)) {
                 if (HasBaseContent(extra_base)) {
-                    AddPackage(KindBase, extra_base, 0, {});
+                    base_dirs.push_back(extra_base);
                 }
             }
+            std::ranges::stable_sort(base_dirs, {}, [](const fs::path& dir) {
+                return !IsBootableExeFS(FindDirectory(dir, "exefs"));
+            });
+            for (const auto& dir : base_dirs) {
+                const auto id = AddPackage(KindBase, dir, 0, {});
+                if (!base_title_id) {
+                    base_title_id = id;
+                }
+            }
+        } else if (root_content) {
+            base_title_id = AddPackage(KindBase, dump_root, 0, {"base", "updates", "dlc"});
         }
 
         std::vector<std::pair<u64, fs::path>> versions;
