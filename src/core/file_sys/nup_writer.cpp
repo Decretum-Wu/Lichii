@@ -264,6 +264,46 @@ bool IsBootableExeFS(const fs::path& exefs) {
     return !exefs.empty() && IsFile(exefs / "main") && IsFile(exefs / "main.npdm");
 }
 
+bool HasExeFSOrRomFSFiles(const fs::path& dir) {
+    return DirHasRegularFiles(FindDirectory(dir, "exefs")) ||
+           DirHasRegularFiles(FindDirectory(dir, "romfs"));
+}
+
+struct BaseSelection {
+    bool root_content{};
+    std::vector<fs::path> dirs;
+};
+
+BaseSelection SelectBaseDirs(const fs::path& root) {
+    const auto base = FindDirectory(root, "base");
+    const bool root_content = HasExeFSOrRomFSFiles(root);
+    const bool base_content = HasExeFSOrRomFSFiles(base);
+    const bool have_base = !base.empty() &&
+                           (base_content || (!root_content && DirHasPackableFiles(base)));
+    std::vector<fs::path> dirs;
+    if (have_base) {
+        dirs.push_back(base);
+        for (const auto& extra_base : FindExtraBaseDirs(root)) {
+            if (HasBaseContent(extra_base)) {
+                dirs.push_back(extra_base);
+            }
+        }
+    } else if (!root_content && !base.empty()) {
+        for (const auto& extra_base : FindExtraBaseDirs(root)) {
+            if (HasBaseContent(extra_base)) {
+                dirs.push_back(extra_base);
+            }
+        }
+    }
+    std::ranges::stable_sort(dirs, {}, [](const fs::path& dir) {
+        if (!IsBootableExeFS(FindDirectory(dir, "exefs"))) {
+            return 2;
+        }
+        return FindDirectory(dir, "romfs").empty() ? 1 : 0;
+    });
+    return {root_content, std::move(dirs)};
+}
+
 // The exefs folder a dump boots from: the newest updates/<version>, else base, else the root.
 // Each must hold main, main.npdm and a romfs folder next to it or under base.
 bool HasBootableExeFS(const fs::path& root) {
@@ -271,6 +311,12 @@ bool HasBootableExeFS(const fs::path& root) {
     fs::path update_dir;
     std::optional<u64> best_version;
     const auto base = FindDirectory(root, "base");
+    const auto has_romfs = [&](const fs::path& candidate, const fs::path& update) {
+        return !FindDirectory(candidate.parent_path(), "romfs").empty() ||
+               !FindDirectory(update, "romfs").empty() ||
+               !FindDirectory(base, "romfs").empty() ||
+               (base.empty() && !FindDirectory(root, "romfs").empty());
+    };
     std::optional<u64> base_id;
     if (const auto updates = FindDirectory(root, "updates"); !updates.empty()) {
         std::error_code ec;
@@ -295,26 +341,25 @@ bool HasBootableExeFS(const fs::path& root) {
         }
     }
     if (exefs.empty()) {
-        exefs = FindDirectory(base, "exefs");
-        if (!IsBootableExeFS(exefs) && !base.empty() && HasBaseContent(base)) {
-            for (const auto& extra_base : FindExtraBaseDirs(root)) {
-                const auto candidate = FindDirectory(extra_base, "exefs");
-                if (IsBootableExeFS(candidate)) {
-                    exefs = candidate;
-                    break;
-                }
+        const auto selection = SelectBaseDirs(root);
+        for (const auto& dir : selection.dirs) {
+            const auto candidate = FindDirectory(dir, "exefs");
+            if (IsBootableExeFS(candidate) && has_romfs(candidate, {})) {
+                exefs = candidate;
+                break;
             }
         }
-    }
-    if (exefs.empty()) {
-        exefs = FindDirectory(root, "exefs");
+        if (exefs.empty()) {
+            exefs = FindDirectory(base, "exefs");
+            if (exefs.empty()) {
+                exefs = FindDirectory(root, "exefs");
+            }
+        }
     }
     if (!IsBootableExeFS(exefs)) {
         return false;
     }
-    return !FindDirectory(exefs.parent_path(), "romfs").empty() ||
-           !FindDirectory(update_dir, "romfs").empty() || !FindDirectory(base, "romfs").empty() ||
-           (base.empty() && !FindDirectory(root, "romfs").empty());
+    return has_romfs(exefs, update_dir);
 }
 
 std::optional<u64> ParseTitleId(const std::string& name) {
@@ -704,33 +749,20 @@ public:
         : dump_root{dump_root_}, excluded{std::move(excluded_)}, overrides{overrides_} {}
 
     Plan Run() {
-        const auto base = FindDirectory(dump_root, "base");
         const auto updates = FindDirectory(dump_root, "updates");
         const auto dlc = FindDirectory(dump_root, "dlc");
 
         std::optional<u64> base_title_id;
         std::error_code ec;
-        const bool root_content = HasContent(dump_root);
-        const bool have_base =
-            !base.empty() &&
-            (HasContent(base) || (!root_content && DirHasPackableFiles(base)));
-        if (have_base) {
-            std::vector<fs::path> base_dirs{base};
-            for (const auto& extra_base : FindExtraBaseDirs(dump_root)) {
-                if (HasBaseContent(extra_base)) {
-                    base_dirs.push_back(extra_base);
-                }
-            }
-            std::ranges::stable_sort(base_dirs, {}, [](const fs::path& dir) {
-                return !IsBootableExeFS(FindDirectory(dir, "exefs"));
-            });
-            for (const auto& dir : base_dirs) {
+        const auto selection = SelectBaseDirs(dump_root);
+        if (!selection.dirs.empty()) {
+            for (const auto& dir : selection.dirs) {
                 const auto id = AddPackage(KindBase, dir, 0, {});
                 if (!base_title_id) {
                     base_title_id = id;
                 }
             }
-        } else if (root_content) {
+        } else if (selection.root_content) {
             base_title_id = AddPackage(KindBase, dump_root, 0, {"base", "updates", "dlc"});
         }
 
@@ -790,8 +822,7 @@ public:
 
 private:
     static bool HasContent(const fs::path& dir) {
-        return DirHasFiles(FindDirectory(dir, "exefs")) ||
-               DirHasFiles(FindDirectory(dir, "romfs"));
+        return HasExeFSOrRomFSFiles(dir);
     }
 
     static bool DirHasFiles(const fs::path& dir) {
