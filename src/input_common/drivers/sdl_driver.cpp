@@ -23,6 +23,7 @@
 #include "common/logging.h"
 #include "common/math_util.h"
 #include "common/param_package.h"
+#include "common/scope_exit.h"
 #include "common/settings.h"
 #include "common/thread.h"
 #include "common/vector_math.h"
@@ -41,6 +42,7 @@
 namespace InputCommon {
 
 namespace {
+thread_local bool dispatching_gamepad_input{};
 #ifdef _WIN32
 bool HasXInput360UsbDevice() {
     constexpr wchar_t enumerator[] = L"USB";
@@ -626,6 +628,24 @@ public:
         return port;
     }
 
+    /// The name and number in the list of devices.
+    std::string GetLabel() const {
+        return fmt::format("{} {}", label_name, label_number);
+    }
+
+    bool HasLabel(std::string_view name, int number) const {
+        return label_name == name && label_number == number;
+    }
+
+    void SetLabel(std::string name, int number) {
+        label_name = std::move(name);
+        label_number = number;
+    }
+
+    bool IsLabelled(std::string_view name) const {
+        return label_number >= 0 && label_name == name;
+    }
+
     SDL_Joystick* GetSDLJoystick() const {
         return sdl_joystick.get();
     }
@@ -851,6 +871,8 @@ private:
 
     Common::UUID guid;
     int port;
+    std::string label_name;
+    int label_number{-1};
     std::unique_ptr<SDL_Joystick, decltype(&SDL_CloseJoystick)> sdl_joystick;
     std::unique_ptr<SDL_Gamepad, decltype(&SDL_CloseGamepad)> sdl_controller;
     std::atomic<u64> reversed_axes;
@@ -945,6 +967,41 @@ std::shared_ptr<SDLJoystick> SDLDriver::GetSDLJoystickBySDLID(SDL_JoystickID sdl
     return *vec_it;
 }
 
+Common::ParamPackage SDLDriver::GetGamepadDevice(SDL_JoystickID id) {
+    if (const auto joystick = GetSDLJoystickBySDLID(id)) {
+        return Common::ParamPackage{{"engine", GetEngineName()},
+                                    {"guid", joystick->GetGUID().RawString()},
+                                    {"port", std::to_string(joystick->GetPort())}};
+    }
+    return {};
+}
+
+std::vector<Settings::NativeButton::Values> SDLDriver::GetPressedGamepadButtons() {
+    std::vector<Settings::NativeButton::Values> buttons;
+    int count{};
+    auto* ids = SDL_GetGamepads(&count);
+    for (int i = 0; i < count && buttons.empty(); ++i) {
+        const auto joystick = GetSDLJoystickBySDLID(ids[i]);
+        auto* pad = joystick ? joystick->GetSDLGameController() : nullptr;
+        if (!pad) {
+            continue;
+        }
+        for (const auto& [native, button] : GetDefaultButtonBinding(joystick)) {
+            if (SDL_GetGamepadButton(pad, button)) {
+                buttons.push_back(native);
+            }
+        }
+        if (SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_LEFT_TRIGGER) > 16384) {
+            buttons.push_back(Settings::NativeButton::ZL);
+        }
+        if (SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER) > 16384) {
+            buttons.push_back(Settings::NativeButton::ZR);
+        }
+    }
+    SDL_free(ids);
+    return buttons;
+}
+
 std::shared_ptr<SDLJoystick> SDLDriver::GetSDLJoystickByGamepadID(SDL_JoystickID sdl_id) {
     auto* const sdl_gamepad = SDL_GetGamepadFromID(sdl_id);
     if (sdl_gamepad == nullptr) {
@@ -975,6 +1032,25 @@ std::shared_ptr<SDLJoystick> SDLDriver::GetSDLJoystickByGamepadID(SDL_JoystickID
     }
 
     return *vec_it;
+}
+
+void SDLDriver::LabelJoystick(SDLJoystick& joystick) {
+    std::string name = joystick.GetControllerName();
+    if (joystick.IsLabelled(name)) {
+        return;
+    }
+    int number = joystick.GetPort();
+    const auto is_taken = [&] {
+        return std::ranges::any_of(joystick_map, [&](const auto& entry) {
+            return std::ranges::any_of(entry.second, [&](const auto& other) {
+                return other->HasLabel(name, number);
+            });
+        });
+    };
+    while (is_taken()) {
+        ++number;
+    }
+    joystick.SetLabel(std::move(name), number);
 }
 
 void SDLDriver::InitJoystick(SDL_JoystickID joystick_id) {
@@ -1040,11 +1116,13 @@ void SDLDriver::InitJoystick(SDL_JoystickID joystick_id) {
         PreSetController(joystick->GetPadIdentifier());
         joystick_guid_list.emplace_back(joystick);
     }
+    LabelJoystick(*joystick);
     joystick->EnableMotion();
     SetBattery(joystick->GetPadIdentifier(),
                joystick->GetBatteryLevel(battery_state, battery_percent));
-    LOG_INFO(Input, "{} connected on port {} (instance {}, {})", joystick->GetControllerName(),
-             joystick->GetPort(), joystick_id, joystick_path);
+    LOG_INFO(Input, "{} connected on port {} (instance {}, {}), listed as \"{}\"",
+             joystick->GetControllerName(), joystick->GetPort(), joystick_id, joystick_path,
+             joystick->GetLabel());
     LogJoystickDetails(sdl_joystick, sdl_gamecontroller, joystick->GetReversedAxes());
     joystick->StartSilenceCheck(std::move(joystick_path));
 #ifdef HAVE_RENHDRUM
@@ -1158,38 +1236,35 @@ void SDLDriver::PumpEvents() {
     }
 }
 
+bool SDLDriver::IsDispatchingGamepadInput() {
+    return dispatching_gamepad_input;
+}
+
 void SDLDriver::HandleGameControllerEvent(const SDL_Event& event) {
     switch (event.type) {
-    case SDL_EVENT_JOYSTICK_BUTTON_UP: {
-        if (const auto joystick = GetSDLJoystickBySDLID(event.jbutton.which)) {
-            joystick->MarkInput();
-            const PadIdentifier identifier = joystick->GetPadIdentifier();
-            SetButton(identifier, event.jbutton.button, false);
-        }
-        break;
-    }
-    case SDL_EVENT_JOYSTICK_BUTTON_DOWN: {
-        if (const auto joystick = GetSDLJoystickBySDLID(event.jbutton.which)) {
-            joystick->MarkInput();
-            const PadIdentifier identifier = joystick->GetPadIdentifier();
-            SetButton(identifier, event.jbutton.button, true);
-        }
-        break;
-    }
-    case SDL_EVENT_JOYSTICK_HAT_MOTION: {
-        if (const auto joystick = GetSDLJoystickBySDLID(event.jhat.which)) {
-            joystick->MarkInput();
-            const PadIdentifier identifier = joystick->GetPadIdentifier();
-            SetHatButton(identifier, event.jhat.hat, event.jhat.value);
-        }
-        break;
-    }
+    case SDL_EVENT_JOYSTICK_BUTTON_UP:
+    case SDL_EVENT_JOYSTICK_BUTTON_DOWN:
+    case SDL_EVENT_JOYSTICK_HAT_MOTION:
     case SDL_EVENT_JOYSTICK_AXIS_MOTION: {
-        if (const auto joystick = GetSDLJoystickBySDLID(event.jaxis.which)) {
-            joystick->MarkInput();
-            const PadIdentifier identifier = joystick->GetPadIdentifier();
+        const auto id = event.type == SDL_EVENT_JOYSTICK_AXIS_MOTION ? event.jaxis.which
+                      : event.type == SDL_EVENT_JOYSTICK_HAT_MOTION  ? event.jhat.which
+                                                                     : event.jbutton.which;
+        const auto joystick = GetSDLJoystickBySDLID(id);
+        if (!joystick) {
+            break;
+        }
+        const bool previous = dispatching_gamepad_input;
+        dispatching_gamepad_input = joystick->GetSDLGameController() != nullptr;
+        SCOPE_EXIT { dispatching_gamepad_input = previous; };
+        joystick->MarkInput();
+        const PadIdentifier identifier = joystick->GetPadIdentifier();
+        if (event.type == SDL_EVENT_JOYSTICK_AXIS_MOTION) {
             SetAxis(identifier, event.jaxis.axis,
                     joystick->GetAxisValue(event.jaxis.axis, event.jaxis.value));
+        } else if (event.type == SDL_EVENT_JOYSTICK_HAT_MOTION) {
+            SetHatButton(identifier, event.jhat.hat, event.jhat.value);
+        } else {
+            SetButton(identifier, event.jbutton.button, event.type == SDL_EVENT_JOYSTICK_BUTTON_DOWN);
         }
         break;
     }
@@ -1225,11 +1300,16 @@ void SDLDriver::HandleGameControllerEvent(const SDL_Event& event) {
     case SDL_EVENT_JOYSTICK_ADDED:
         InitJoystick(event.jdevice.which);
         break;
-#ifdef HAVE_RENHDRUM
     case SDL_EVENT_GAMEPAD_STEAM_HANDLE_UPDATED:
+        // Steam put another controller behind this pad, which can change its name.
+        if (const auto joystick = GetSDLJoystickBySDLID(event.gdevice.which)) {
+            std::scoped_lock lock{joystick_map_mutex};
+            LabelJoystick(*joystick);
+        }
+#ifdef HAVE_RENHDRUM
         rumble_devices_changed = true;
-        break;
 #endif
+        break;
     case SDL_EVENT_AUDIO_DEVICE_REMOVED: {
         if (event.adevice.recording) {
             break;
@@ -1457,11 +1537,9 @@ std::vector<Common::ParamPackage> SDLDriver::GetInputDevices() const {
             if (!joystick->GetSDLJoystick()) {
                 continue;
             }
-            const std::string name =
-                fmt::format("{} {}", joystick->GetControllerName(), joystick->GetPort());
             devices.emplace_back(Common::ParamPackage{
                 {"engine", GetEngineName()},
-                {"display", std::move(name)},
+                {"display", joystick->GetLabel()},
                 {"guid", joystick->GetGUID().RawString()},
                 {"port", std::to_string(joystick->GetPort())},
             });

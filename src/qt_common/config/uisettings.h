@@ -103,6 +103,8 @@ struct Values {
     Setting<bool> system_title_bar{linkage, false, "system_title_bar", Category::UiGeneral};
     // Spotlight::SetBackgroundTone: the new design's background brightness, 0 by default.
     Setting<int> background_tone{linkage, 0, "backgroundTone", Category::Ui};
+    Setting<bool> big_picture_mode{linkage, false, "bigPictureMode", Category::Ui};
+    Setting<bool> big_picture_boot_animation{linkage, true, "bigPictureBootAnimation", Category::Ui};
 
     SwitchableSetting<ConfirmStop> confirm_before_stopping{linkage,
                                                            ConfirmStop::Ask_Always,
@@ -114,6 +116,13 @@ struct Values {
 
     Setting<bool> first_start{linkage, true, "firstStart", Category::Ui};
     Setting<u32> last_seen_release{linkage, 0, "last_seen_release", Category::Ui};
+    /// Whether Lichii sends automatic reports (docs/nx2/automatic-reports.md), and whether the
+    /// player was asked.
+    Setting<bool> automatic_reports{linkage, false, "automatic_reports", Category::Ui};
+    Setting<bool> automatic_reports_asked{linkage, false, "automatic_reports_asked", Category::Ui};
+    /// Whether the player was told that they have memory and graphics numbers.
+    Setting<bool> automatic_reports_numbers_told{linkage, false, "automatic_reports_numbers_told",
+                                                 Category::Ui};
     Setting<bool> show_low_ram_warning{linkage, true, "show_low_ram_warning", Category::Ui};
     Setting<bool> pause_when_in_background{linkage,
                                            false,
@@ -192,6 +201,8 @@ struct Values {
     Setting<bool> enable_screenshot_save_as{linkage, false, "enable_screenshot_save_as",
                                             Category::Screenshots};
     Setting<u32> screenshot_height{linkage, 0, "screenshot_height", Category::Screenshots};
+    Setting<bool> screenshot_flash{linkage, false, "screenshot_flash", Category::Screenshots};
+    Setting<bool> screenshot_sound{linkage, false, "screenshot_sound", Category::Screenshots};
 
     std::string roms_path;
     std::string game_dir_deprecated;
@@ -247,6 +258,9 @@ struct Values {
     Setting<u8> row_2_text_id{linkage, 2, "row_2_text_id", Category::UiGameList};
     Setting<Settings::GameListMode> game_list_mode{linkage, Settings::GameListMode::GridView,
                                                    "game_list_mode", Category::UiGameList};
+    Setting<Settings::GameListMode> big_picture_list_mode{
+        linkage, Settings::GameListMode::CarouselView, "big_picture_list_mode",
+        Category::UiGameList};
     Setting<bool> show_game_name{linkage, false, "show_game_name", Category::UiGameList};
     // The new design's banner height in pixels; 0 sizes it with the window.
     Setting<u16, true> banner_height{linkage, 0, 0, 1024, "banner_height", Category::UiGameList};
@@ -289,7 +303,7 @@ void SaveWindowState();
 void RestoreWindowState(std::unique_ptr<QtConfig>& qtConfig);
 
 // sync with uisettings.cpp
-extern const std::array<Shortcut, 37> default_hotkeys;
+extern const std::array<Shortcut, 38> default_hotkeys;
 
 } // namespace UISettings
 
