@@ -221,9 +221,26 @@ int main(int argc, char* argv[]) {
     if (PrintInformationRequested(argc, argv)) {
         return 0;
     }
+#if LICHII_ROOM
+    bool launch_room = false;
+    for (int i = 1; i < argc; i++) {
+        if (strcmp(argv[i], "--room") == 0) {
+            launch_room = true;
+        }
+    }
+
+    if (launch_room) {
+        Common::SetUpNvidiaShaderDiskCache();
+        LoadNx2Switches(argv[0]);
+        Common::Net::IgnoreBrokenPipes();
+        LaunchRoom(argc, argv, true);
+        return 0;
+    }
+#endif
+    std::string gui_executable;
 #if defined(__APPLE__)
     {
-        // Resolve the executable before chdir so a relative bundle launch still finds Resources.
+        // Resolve the GUI executable for switch lookup without changing argv.
         std::uint32_t executable_size = 0;
         _NSGetExecutablePath(nullptr, &executable_size);
         if (executable_size > 0) {
@@ -231,13 +248,13 @@ int main(int argc, char* argv[]) {
             if (_NSGetExecutablePath(executable.data(), &executable_size) == 0) {
                 char resolved[PATH_MAX];
                 if (realpath(executable.data(), resolved)) {
-                    argv[0] = strdup(resolved);
+                    gui_executable = resolved;
                 }
             }
         }
         char resolved[PATH_MAX];
-        if (argv[0][0] != '/' && realpath(argv[0], resolved)) {
-            argv[0] = strdup(resolved);
+        if (gui_executable.empty() && argv[0][0] != '/' && realpath(argv[0], resolved)) {
+            gui_executable = resolved;
         }
     }
     // Convert the relative path to an absolute path before the chdir
@@ -261,21 +278,8 @@ int main(int argc, char* argv[]) {
         ShowRecoveryFailure(argc, argv);
         return EXIT_FAILURE;
     }
-    LoadNx2Switches(argv[0]);
+    LoadNx2Switches(gui_executable.empty() ? argv[0] : gui_executable.c_str());
     Common::Net::IgnoreBrokenPipes();
-#if LICHII_ROOM
-    bool launch_room = false;
-    for (int i = 1; i < argc; i++) {
-        if (strcmp(argv[i], "--room") == 0) {
-            launch_room = true;
-        }
-    }
-
-    if (launch_room) {
-        LaunchRoom(argc, argv, true);
-        return 0;
-    }
-#endif
 
     bool has_broken_vulkan = false;
     if (CheckEnvVars()) {
