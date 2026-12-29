@@ -167,6 +167,14 @@ u64 ReadLooseProgramId(const fs::path& exefs, bool native_only = false) {
         .value_or(0);
 }
 
+std::optional<u64> ReadLooseSwitch2ProgramId(const fs::path& exefs) {
+    if (exefs.empty()) {
+        return std::nullopt;
+    }
+    RealVfsFilesystem vfs;
+    return ReadNpdmProgramId(vfs.OpenFile(ToUtf8(exefs / "main.npdm"), OpenMode::Read), true);
+}
+
 fs::path FindEditionProgram(const fs::path& update, u64 base_id) {
     const auto expected_id = NupContainer::GetEditionProgramId(base_id);
     if (base_id != 0 &&
@@ -347,14 +355,26 @@ bool HasBootableExeFS(const fs::path& root) {
     }
     if (exefs.empty()) {
         const auto selection = SelectBaseDirs(root);
-        for (const auto& dir : selection.dirs) {
-            const auto candidate = FindDirectory(dir, "exefs");
-            if (IsBootableExeFS(candidate) && has_romfs(candidate, {})) {
-                exefs = candidate;
-                break;
+        if (!selection.dirs.empty()) {
+            std::size_t selected = 0;
+            const auto first_exefs = FindDirectory(selection.dirs.front(), "exefs");
+            if (!ReadLooseSwitch2ProgramId(first_exefs)) {
+                const u64 first_id = ReadLooseProgramId(first_exefs);
+                if (const auto expected = NupContainer::GetEditionProgramId(first_id)) {
+                    for (std::size_t i = 1; i < selection.dirs.size(); ++i) {
+                        const auto candidate_exefs = FindDirectory(selection.dirs[i], "exefs");
+                        if (IsBootableExeFS(candidate_exefs) &&
+                            ReadLooseSwitch2ProgramId(candidate_exefs) == expected) {
+                            selected = i;
+                            break;
+                        }
+                    }
+                }
             }
-        }
-        if (exefs.empty()) {
+            exefs = FindDirectory(selection.dirs[selected], "exefs");
+        } else if (selection.root_content) {
+            exefs = FindDirectory(root, "exefs");
+        } else {
             exefs = FindDirectory(base, "exefs");
             if (exefs.empty()) {
                 exefs = FindDirectory(root, "exefs");
