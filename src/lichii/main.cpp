@@ -278,7 +278,9 @@ int main(int argc, char* argv[]) {
         ShowRecoveryFailure(argc, argv);
         return EXIT_FAILURE;
     }
-    LoadNx2Switches(gui_executable.empty() ? argv[0] : gui_executable.c_str());
+    const char* const gui_executable_path =
+        gui_executable.empty() ? argv[0] : gui_executable.c_str();
+    LoadNx2Switches(gui_executable_path);
     Common::Net::IgnoreBrokenPipes();
 
     bool has_broken_vulkan = false;
@@ -286,7 +288,8 @@ int main(int argc, char* argv[]) {
         return 0;
     }
 
-    StartupChecks(argv[0], &has_broken_vulkan, Settings::values.perform_vulkan_check.GetValue());
+    StartupChecks(gui_executable_path, &has_broken_vulkan,
+                  Settings::values.perform_vulkan_check.GetValue());
 
 #ifdef LICHII_CRASH_DUMPS
     Breakpad::InstallCrashHandler();
