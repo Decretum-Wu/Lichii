@@ -1409,6 +1409,18 @@ void Java_io_github_zortos293_lichii_NativeLibrary_submitInlineKeyboardText(JNIE
     EmulationSession::GetInstance().SoftwareKeyboard()->SubmitInlineKeyboardText(input);
 }
 
+void Java_io_github_zortos293_lichii_NativeLibrary_submitInlineKeyboardState(
+    JNIEnv* env, jclass clazz, jstring j_text, jint j_cursor) {
+    const std::u16string input = Common::UTF8ToUTF16(Common::Android::GetJString(env, j_text));
+    EmulationSession::GetInstance().SoftwareKeyboard()->SubmitInlineKeyboardState(input, j_cursor);
+}
+
+void Java_io_github_zortos293_lichii_NativeLibrary_setInlineKeyboardCursor(JNIEnv* env,
+                                                                          jclass clazz,
+                                                                          jint j_cursor) {
+    EmulationSession::GetInstance().SoftwareKeyboard()->SetInlineKeyboardCursor(j_cursor);
+}
+
 void Java_io_github_zortos293_lichii_NativeLibrary_submitInlineKeyboardInput(JNIEnv* env, jclass clazz,
                                                                      jint j_key_code) {
     EmulationSession::GetInstance().SoftwareKeyboard()->SubmitInlineKeyboardInput(j_key_code);

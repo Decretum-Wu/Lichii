@@ -98,26 +98,60 @@ class InputOverlay(context: Context, attrs: AttributeSet?) :
         Selection.setSelection(imeEditable, imeEditable.length)
     }
 
+    private fun cursorPosition(): Int {
+        val end = Selection.getSelectionEnd(imeEditable)
+        return if (end < 0) imeEditable.length else end.coerceIn(0, imeEditable.length)
+    }
+
+    private fun hasMovedCursorOrSelection(): Boolean {
+        val start = Selection.getSelectionStart(imeEditable)
+        val end = Selection.getSelectionEnd(imeEditable)
+        return start >= 0 && end >= 0 && (start != end || end != imeEditable.length)
+    }
+
+    private fun syncInlineKeyboardState() {
+        NativeLibrary.submitInlineKeyboardState(imeEditable.toString(), cursorPosition())
+    }
+
     override fun onCreateInputConnection(outAttrs: EditorInfo): InputConnection {
         outAttrs.inputType =
             InputType.TYPE_CLASS_TEXT or
                 InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS or
                 InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD
         outAttrs.imeOptions = EditorInfo.IME_FLAG_NO_EXTRACT_UI or EditorInfo.IME_ACTION_DONE
-        outAttrs.initialSelStart = imeEditable.length
-        outAttrs.initialSelEnd = imeEditable.length
+        val rawStart = Selection.getSelectionStart(imeEditable)
+        val rawEnd = Selection.getSelectionEnd(imeEditable)
+        val selectionStart =
+            if (rawStart < 0) imeEditable.length else rawStart.coerceIn(0, imeEditable.length)
+        val selectionEnd =
+            if (rawEnd < 0) selectionStart else rawEnd.coerceIn(0, imeEditable.length)
+        outAttrs.initialSelStart = selectionStart
+        outAttrs.initialSelEnd = selectionEnd
+        NativeLibrary.setInlineKeyboardCursor(selectionEnd)
 
         return object : BaseInputConnection(this, true) {
             override fun getEditable(): Editable = imeEditable
 
             override fun commitText(text: CharSequence?, newCursorPosition: Int): Boolean {
-                if (!text.isNullOrEmpty()) {
-                    forwardCommittedText(text)
+                if (text.isNullOrEmpty() || text.contains('\n')) {
+                    if (!text.isNullOrEmpty()) {
+                        forwardCommittedText(text)
+                    }
+                    return super.commitText(text, newCursorPosition)
                 }
-                return super.commitText(text, newCursorPosition)
+                val result = super.commitText(text, newCursorPosition)
+                syncInlineKeyboardState()
+                return result
             }
 
             override fun deleteSurroundingText(beforeLength: Int, afterLength: Int): Boolean {
+                if (hasMovedCursorOrSelection()) {
+                    val result = super.deleteSurroundingText(beforeLength, afterLength)
+                    if (beforeLength > 0 || afterLength > 0) {
+                        syncInlineKeyboardState()
+                    }
+                    return result
+                }
                 // The keyboard counts UTF-16 units (an emoji is two), while native removes one
                 // character, a whole surrogate pair, per KEYCODE_DEL, as for the hardware keyboard
                 // and keyboards that send DEL key events: one DEL per character deleted.
@@ -131,6 +165,14 @@ class InputOverlay(context: Context, attrs: AttributeSet?) :
                 beforeLength: Int,
                 afterLength: Int
             ): Boolean {
+                if (hasMovedCursorOrSelection()) {
+                    val result =
+                        super.deleteSurroundingTextInCodePoints(beforeLength, afterLength)
+                    if (beforeLength > 0 || afterLength > 0) {
+                        syncInlineKeyboardState()
+                    }
+                    return result
+                }
                 // Already in characters: one DEL each, as for deleteSurroundingText. Not clamped
                 // to the field, which can hold less than native (see delsForUnitsBefore). None
                 // when the field deletes nothing for an invalid surrogate pair in the range.
@@ -152,6 +194,7 @@ class InputOverlay(context: Context, attrs: AttributeSet?) :
                     KeyEvent.KEYCODE_BACK,
                     KeyEvent.KEYCODE_DEL,
                     KeyEvent.KEYCODE_ENTER -> {
+                        NativeLibrary.setInlineKeyboardCursor(cursorPosition())
                         NativeLibrary.submitInlineKeyboardInput(event.keyCode)
                     }
                     else -> {
@@ -165,6 +208,7 @@ class InputOverlay(context: Context, attrs: AttributeSet?) :
             }
 
             override fun performEditorAction(actionCode: Int): Boolean {
+                NativeLibrary.setInlineKeyboardCursor(cursorPosition())
                 NativeLibrary.submitInlineKeyboardInput(KeyEvent.KEYCODE_ENTER)
                 return true
             }

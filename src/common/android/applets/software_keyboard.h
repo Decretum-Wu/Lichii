@@ -37,6 +37,10 @@ public:
 
     void SubmitInlineKeyboardText(std::u16string submitted_text);
 
+    void SubmitInlineKeyboardState(std::u16string text, s32 cursor_position);
+
+    void SetInlineKeyboardCursor(s32 cursor_position);
+
     void SubmitInlineKeyboardInput(int key_code);
 
 private:
@@ -57,6 +61,7 @@ private:
 private:
     mutable bool m_is_inline_active{};
     std::u16string m_current_text;
+    s32 m_current_cursor_position{};
 };
 
 // Should be called in JNI_Load

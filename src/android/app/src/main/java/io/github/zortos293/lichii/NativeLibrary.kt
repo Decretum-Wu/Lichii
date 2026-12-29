@@ -482,6 +482,16 @@ object NativeLibrary {
     external fun submitInlineKeyboardText(text: String?)
 
     /**
+     * Replaces inline keyboard text and cursor with the current editable state.
+     */
+    external fun submitInlineKeyboardState(text: String?, cursor: Int)
+
+    /**
+     * Updates the inline keyboard cursor without sending a reply.
+     */
+    external fun setInlineKeyboardCursor(cursor: Int)
+
+    /**
      * Submits inline keyboard input. Used to indicate keys pressed that are not text.
      * @param key_code Android Key Code associated with the keyboard input.
      */

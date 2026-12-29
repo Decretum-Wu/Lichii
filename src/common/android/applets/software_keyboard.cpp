@@ -99,6 +99,7 @@ void AndroidKeyboard::InitializeKeyboard(
             "(STUBBED) called, backend requested to initialize the inline software keyboard.");
 
         m_current_text = initialize_parameters.initial_text;
+        m_current_cursor_position = static_cast<s32>(m_current_text.size());
         submit_inline_callback = std::move(submit_inline_callback_);
     } else {
         LOG_WARNING(
@@ -224,9 +225,30 @@ void AndroidKeyboard::SubmitInlineKeyboardText(std::u16string submitted_text) {
     }
 
     m_current_text += submitted_text;
+    m_current_cursor_position = static_cast<s32>(m_current_text.size());
 
     submit_inline_callback(Service::AM::Frontend::SwkbdReplyType::ChangedString, m_current_text,
-                           static_cast<int>(m_current_text.size()));
+                           m_current_cursor_position);
+}
+
+void AndroidKeyboard::SubmitInlineKeyboardState(std::u16string text, s32 cursor_position) {
+    if (!m_is_inline_active) {
+        return;
+    }
+
+    m_current_text = std::move(text);
+    m_current_cursor_position = cursor_position;
+
+    submit_inline_callback(Service::AM::Frontend::SwkbdReplyType::ChangedString, m_current_text,
+                           m_current_cursor_position);
+}
+
+void AndroidKeyboard::SetInlineKeyboardCursor(s32 cursor_position) {
+    if (!m_is_inline_active) {
+        return;
+    }
+
+    m_current_cursor_position = cursor_position;
 }
 
 void AndroidKeyboard::SubmitInlineKeyboardInput(int key_code) {
@@ -243,7 +265,7 @@ void AndroidKeyboard::SubmitInlineKeyboardInput(int key_code) {
     case KEYCODE_ENTER:
         m_is_inline_active = false;
         submit_inline_callback(Service::AM::Frontend::SwkbdReplyType::DecidedEnter, m_current_text,
-                               static_cast<s32>(m_current_text.size()));
+                               m_current_cursor_position);
         break;
     case KEYCODE_DEL: {
         if (m_current_text.empty()) {
@@ -257,8 +279,9 @@ void AndroidKeyboard::SubmitInlineKeyboardInput(int key_code) {
         const bool pair =
             size >= 2 && is_low(m_current_text[size - 1]) && is_high(m_current_text[size - 2]);
         m_current_text.resize(size - (pair ? 2 : 1));
+        m_current_cursor_position = static_cast<s32>(m_current_text.size());
         submit_inline_callback(Service::AM::Frontend::SwkbdReplyType::ChangedString, m_current_text,
-                               static_cast<int>(m_current_text.size()));
+                               m_current_cursor_position);
         break;
     }
     }
