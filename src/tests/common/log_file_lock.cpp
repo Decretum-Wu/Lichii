@@ -250,9 +250,6 @@ TEST_CASE("A third Lichii takes the next free log", "[common][logging]") {
 }
 
 TEST_CASE("A Lichii that finds every log held keeps no log file", "[common][logging]") {
-#ifdef _WIN32
-    SKIP("Windows holds no lock files: an open log can't be moved there");
-#else
     if (LogStarted()) {
         SKIP("Needs a process of its own");
     }
@@ -286,5 +283,4 @@ TEST_CASE("A Lichii that finds every log held keeps no log file", "[common][logg
         CHECK_FALSE(fs::exists(dir / (name + ".old.txt")));
     }
     CHECK_FALSE(fs::exists(dir / "eden_log_9.txt"));
-#endif
 }

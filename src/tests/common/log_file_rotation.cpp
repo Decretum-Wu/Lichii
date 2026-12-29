@@ -12,6 +12,7 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include "common/fs/file_lock.h"
 #include "common/fs/path_util.h"
 #include "common/logging.h"
 #include "common/scope_exit.h"
@@ -58,6 +59,17 @@ TEST_CASE("A later game's lines reach the log after an earlier game filled it",
     REQUIRE(log == dir / "eden_log.txt");
     REQUIRE(ReadText(old_log) == "previous process marker\n");
 
+    // The active log slot stays reserved by its lock file, on every platform, so another Lichii
+    // starting while the log rolls takes the next slot instead.
+    const auto check_slot_locked = [&log] {
+        auto lock_path = log;
+        lock_path += ".lock";
+        Common::FS::FileLock probe{lock_path};
+        CHECK_FALSE(probe.Held());
+        CHECK(probe.Busy());
+    };
+    check_slot_locked();
+
     LOG_INFO(Log, "Lichii Version: test build");
     LOG_INFO(Log, "first game marker");
     Common::Log::Flush();
@@ -81,6 +93,7 @@ TEST_CASE("A later game's lines reach the log after an earlier game filled it",
 
     // A full log rolls even before the first game of this process, giving the new game a fresh log.
     CHECK(Common::Log::RotateSession(false));
+    check_slot_locked();
     REQUIRE(fs::exists(old_log));
     CHECK(fs::file_size(old_log) >= 100ULL * 1024 * 1024);
     CHECK(ReadText(old_log).find("first game marker") != std::string::npos);
