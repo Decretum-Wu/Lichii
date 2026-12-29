@@ -58,6 +58,7 @@ class InputOverlay(context: Context, attrs: AttributeSet?) :
     private val overlayDpads: MutableSet<InputOverlayDrawableDpad> = HashSet()
     private val overlayJoysticks: MutableSet<InputOverlayDrawableJoystick> = HashSet()
     private val imeEditable = Editable.Factory.getInstance().newEditable("")
+    private var hasPendingComposition = false
 
     private var inEditMode = false
     private var gamelessMode = false
@@ -96,6 +97,7 @@ class InputOverlay(context: Context, attrs: AttributeSet?) :
         imeEditable.clear()
         imeEditable.append(text)
         Selection.setSelection(imeEditable, imeEditable.length)
+        hasPendingComposition = false
     }
 
     private fun cursorPosition(): Int {
@@ -111,6 +113,16 @@ class InputOverlay(context: Context, attrs: AttributeSet?) :
 
     private fun syncInlineKeyboardState() {
         NativeLibrary.submitInlineKeyboardState(imeEditable.toString(), cursorPosition())
+        hasPendingComposition = false
+    }
+
+    private fun submitInlineKeyboardConfirmation() {
+        if (hasPendingComposition) {
+            syncInlineKeyboardState()
+        } else {
+            NativeLibrary.setInlineKeyboardCursor(cursorPosition())
+        }
+        NativeLibrary.submitInlineKeyboardInput(KeyEvent.KEYCODE_ENTER)
     }
 
     private fun insertInlineKeyboardText(text: String) {
@@ -168,14 +180,34 @@ class InputOverlay(context: Context, attrs: AttributeSet?) :
         return object : BaseInputConnection(this, true) {
             override fun getEditable(): Editable = imeEditable
 
+            override fun setComposingText(
+                text: CharSequence?,
+                newCursorPosition: Int
+            ): Boolean {
+                val result = super.setComposingText(text, newCursorPosition)
+                if (result) {
+                    hasPendingComposition = true
+                }
+                return result
+            }
+
             override fun commitText(text: CharSequence?, newCursorPosition: Int): Boolean {
-                if (text.isNullOrEmpty() || text.contains('\n')) {
-                    if (!text.isNullOrEmpty()) {
-                        forwardCommittedText(text)
-                    }
+                if (text.isNullOrEmpty()) {
                     return super.commitText(text, newCursorPosition)
                 }
-                if (!hasMovedCursorOrSelection()) {
+                if (text.contains('\n')) {
+                    if (hasPendingComposition) {
+                        val result = super.commitText(text, newCursorPosition)
+                        val finalized = imeEditable.toString().substringBefore('\n')
+                        NativeLibrary.submitInlineKeyboardState(finalized, finalized.length)
+                        hasPendingComposition = false
+                        NativeLibrary.submitInlineKeyboardInput(KeyEvent.KEYCODE_ENTER)
+                        return result
+                    }
+                    forwardCommittedText(text)
+                    return super.commitText(text, newCursorPosition)
+                }
+                if (!hasPendingComposition && !hasMovedCursorOrSelection()) {
                     forwardCommittedText(text)
                     return super.commitText(text, newCursorPosition)
                 }
@@ -185,7 +217,7 @@ class InputOverlay(context: Context, attrs: AttributeSet?) :
             }
 
             override fun deleteSurroundingText(beforeLength: Int, afterLength: Int): Boolean {
-                if (hasMovedCursorOrSelection()) {
+                if (hasPendingComposition || hasMovedCursorOrSelection()) {
                     val result = super.deleteSurroundingText(beforeLength, afterLength)
                     if (beforeLength > 0 || afterLength > 0) {
                         syncInlineKeyboardState()
@@ -205,7 +237,7 @@ class InputOverlay(context: Context, attrs: AttributeSet?) :
                 beforeLength: Int,
                 afterLength: Int
             ): Boolean {
-                if (hasMovedCursorOrSelection()) {
+                if (hasPendingComposition || hasMovedCursorOrSelection()) {
                     val result =
                         super.deleteSurroundingTextInCodePoints(beforeLength, afterLength)
                     if (beforeLength > 0 || afterLength > 0) {
@@ -231,11 +263,13 @@ class InputOverlay(context: Context, attrs: AttributeSet?) :
                 }
 
                 when (event.keyCode) {
-                    KeyEvent.KEYCODE_BACK,
-                    KeyEvent.KEYCODE_ENTER -> {
-                        NativeLibrary.setInlineKeyboardCursor(cursorPosition())
+                    KeyEvent.KEYCODE_BACK -> {
+                        if (!hasPendingComposition) {
+                            NativeLibrary.setInlineKeyboardCursor(cursorPosition())
+                        }
                         NativeLibrary.submitInlineKeyboardInput(event.keyCode)
                     }
+                    KeyEvent.KEYCODE_ENTER -> submitInlineKeyboardConfirmation()
                     KeyEvent.KEYCODE_DEL -> deleteInlineKeyboardBackward()
                     else -> {
                         val textChar = event.unicodeChar
@@ -248,8 +282,7 @@ class InputOverlay(context: Context, attrs: AttributeSet?) :
             }
 
             override fun performEditorAction(actionCode: Int): Boolean {
-                NativeLibrary.setInlineKeyboardCursor(cursorPosition())
-                NativeLibrary.submitInlineKeyboardInput(KeyEvent.KEYCODE_ENTER)
+                submitInlineKeyboardConfirmation()
                 return true
             }
         }
