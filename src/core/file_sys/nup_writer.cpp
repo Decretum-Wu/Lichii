@@ -149,6 +149,9 @@ fs::path FindDirectory(const fs::path& parent, std::string_view name) {
     return folded_match;
 }
 
+std::vector<u8> ReadWholeFile(const fs::path& path);
+std::optional<u64> FindRawNpdmProgramId(std::span<const u8> npdm);
+
 std::optional<u64> ReadNpdmProgramId(const VirtualFile& file, bool native_only = false) {
     ProgramMetadata metadata;
     if (!file || metadata.Load(file) != Loader::ResultStatus::Success ||
@@ -162,9 +165,16 @@ u64 ReadLooseProgramId(const fs::path& exefs, bool native_only = false) {
     if (exefs.empty()) {
         return 0;
     }
+    const auto npdm_path = exefs / "main.npdm";
     RealVfsFilesystem vfs;
-    return ReadNpdmProgramId(vfs.OpenFile(ToUtf8(exefs / "main.npdm"), OpenMode::Read), native_only)
-        .value_or(0);
+    if (const auto id =
+            ReadNpdmProgramId(vfs.OpenFile(ToUtf8(npdm_path), OpenMode::Read), native_only)) {
+        return *id;
+    }
+    if (native_only) {
+        return 0;
+    }
+    return FindRawNpdmProgramId(ReadWholeFile(npdm_path)).value_or(0);
 }
 
 std::optional<u64> ReadLooseSwitch2ProgramId(const fs::path& exefs) {
@@ -1759,7 +1769,13 @@ std::optional<fs::path> DumpRootFromMain(const fs::path& main) {
         root = root.parent_path();
     } else if (IsExtraBaseFolder(name)) {
         const auto parent = root.parent_path();
-        if (IsLooseDump(parent)) {
+        const auto selection = SelectBaseDirs(parent);
+        const bool parent_selects_this_base =
+            std::ranges::any_of(selection.dirs, [&](const fs::path& dir) {
+                std::error_code ec;
+                return dir == root || (fs::equivalent(dir, root, ec) && !ec);
+            });
+        if (parent_selects_this_base) {
             root = parent;
         }
     } else {
