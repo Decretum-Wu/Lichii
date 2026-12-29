@@ -316,6 +316,16 @@ TEST_CASE("Settings import refuses case-colliding files on case-insensitive stor
     }
 }
 
+TEST_CASE("Recovery discards retired import cleanup without replaying it", "[settings_transfer]") {
+    const Install install;
+    install.Write("qt-config.ini", "current");
+    install.Write("settings_import_backup.staging/qt-config.ini", "partial");
+    REQUIRE(ST::RecoverInterruptedImport());
+    CHECK(install.Read("qt-config.ini") == "current");
+    CHECK_FALSE(fs::exists(install.Config() / "settings_import_backup.staging"));
+    CHECK_FALSE(ST::HasBackup());
+}
+
 TEST_CASE("A successful settings import replaces the earlier Undo copy", "[settings_transfer]") {
     const Install install;
     install.Write("qt-config.ini", "original");

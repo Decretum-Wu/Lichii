@@ -922,16 +922,28 @@ bool RecoverLocked() {
     if (!pending_exists || !published_exists || !previous_exists || !staging_exists) {
         return false;
     }
+    bool cleanup_staging = *staging_exists;
     if (*pending_exists) {
         if (!ReversePending(live)) {
             return false;
         }
         std::error_code ec;
-        fs::remove_all(pending, ec);
+        if (*staging_exists) {
+            fs::remove_all(staging, ec);
+            if (ec) {
+                LOG_ERROR(Config, "Could not clear the settings import staging copy: {}",
+                          ec.message());
+                return false;
+            }
+        }
+        // Retire the journal atomically before deleting it. A crash during cleanup then leaves
+        // only a staging folder, which is never replayed as a recovery snapshot.
+        fs::rename(pending, staging, ec);
         if (ec) {
             LOG_ERROR(Config, "Could not retire the recovered settings import: {}", ec.message());
             return false;
         }
+        cleanup_staging = true;
         LOG_INFO(Config, "Rolled back an interrupted settings import");
     }
     if (!*published_exists && *previous_exists) {
@@ -948,7 +960,7 @@ bool RecoverLocked() {
             LOG_WARNING(Config, "Could not remove the superseded settings copy: {}", ec.message());
         }
     }
-    if (*staging_exists) {
+    if (cleanup_staging) {
         std::error_code ec;
         fs::remove_all(staging, ec);
         if (ec) {

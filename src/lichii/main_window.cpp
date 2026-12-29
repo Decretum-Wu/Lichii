@@ -613,11 +613,6 @@ MainWindow::MainWindow(bool has_broken_vulkan)
     QtCommon::Init(this);
 
     Common::FS::CreateEdenPaths();
-    if (!FrontendCommon::SettingsTransfer::RecoverInterruptedImport()) {
-        throw std::runtime_error("Could not recover an interrupted settings import. The "
-                                 "recovery files were kept; check configuration access and "
-                                 "restart.");
-    }
     this->config = std::make_unique<QtConfig>();
     if (!PcTrial::Check(PcTrial::Stage::Global)) {
         throw std::runtime_error("PC trial refused: check the isolated profile and package.");

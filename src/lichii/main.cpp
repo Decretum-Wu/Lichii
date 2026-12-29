@@ -16,6 +16,7 @@
 #include "common/fs/path_util.h"
 #include "common/net/broken_pipe.h"
 #include "core/launch_params.h"
+#include "frontend_common/settings_transfer.h"
 #include "nx2_switches.h"
 #include "startup_checks.h"
 
@@ -198,7 +199,30 @@ int main(int argc, char* argv[]) {
     if (PrintInformationRequested(argc, argv)) {
         return 0;
     }
+#if defined(__APPLE__)
+    // Convert the relative path to an absolute path before the chdir
+    char resolved[PATH_MAX];
+    for (int i = 1; i < argc; ++i) {
+        if (strcmp(argv[i], "-u") == 0 || strcmp(argv[i], "-input-profile") == 0) {
+            ++i;
+        } else if (argv[i][0] != '-' && argv[i][0] != '/' && realpath(argv[i], resolved)) {
+            argv[i] = strdup(resolved);
+        }
+    }
+
+    // If you start a bundle (binary) on OSX without the Terminal, the working directory is "/".
+    // But since we require the working directory to be the executable path for the location of
+    // the user folder in the Qt Frontend, we need to cd into that working directory
+    const auto bin_path = Common::FS::GetBundleDirectory() / "..";
+    chdir(Common::FS::PathToUTF8String(bin_path).c_str());
+#endif
     Common::SetUpNvidiaShaderDiskCache();
+    if (!FrontendCommon::SettingsTransfer::RecoverInterruptedImport()) {
+        std::fprintf(stderr,
+                     "Could not recover an interrupted settings import. The recovery files were "
+                     "kept; check configuration access and restart.\n");
+        return EXIT_FAILURE;
+    }
     LoadNx2Switches(argv[0]);
     Common::Net::IgnoreBrokenPipes();
 #if LICHII_ROOM
@@ -249,24 +273,6 @@ int main(int argc, char* argv[]) {
         setrlimit(RLIMIT_NOFILE, &rl);
     }
 #endif // _WIN32
-
-#if defined(__APPLE__)
-    // Convert the relative path to an absolute path before the chdir
-    char resolved[PATH_MAX];
-    for (int i = 1; i < argc; ++i) {
-        if (strcmp(argv[i], "-u") == 0 || strcmp(argv[i], "-input-profile") == 0) {
-            ++i;
-        } else if (argv[i][0] != '-' && argv[i][0] != '/' && realpath(argv[i], resolved)) {
-            argv[i] = strdup(resolved);
-        }
-    }
-
-    // If you start a bundle (binary) on OSX without the Terminal, the working directory is "/".
-    // But since we require the working directory to be the executable path for the location of
-    // the user folder in the Qt Frontend, we need to cd into that working directory
-    const auto bin_path = Common::FS::GetBundleDirectory() / "..";
-    chdir(Common::FS::PathToUTF8String(bin_path).c_str());
-#endif
 
 #ifdef __unix__
     // Set the DISPLAY variable in order to open web browsers
