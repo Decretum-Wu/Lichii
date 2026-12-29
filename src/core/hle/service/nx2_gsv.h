@@ -2441,7 +2441,7 @@ private:
             release = QueueRelease(pacing, !release_paced, hold_until);
         }
         if (!Composite(w[5], ~w[22], w[24], w[7], w[8],
-                       release ? release->on_composited : std::function<void()>{}) &&
+                       release ? &release->on_composited : nullptr) &&
             release) {
             // Nothing will read the image.
             release->on_composited();
@@ -3122,10 +3122,10 @@ private:
     // surface in the console's native GOB layout at GPU address == CPU address.
     // shown_size: the present's word 7, ((height - 1) << 16) | (width - 1) of the area the game drew
     // into from the image's top-left corner (0 when it gives none). flags: word 8.
-    // on_composited runs once the renderer has composited the image. Returns whether a composite
-    // was requested.
+    // on_composited, when not null, is moved into the composite request and runs once the renderer
+    // has composited the image. Returns whether a composite was requested.
     bool Composite(u32 image_id, u32 fence_id, u32 fence_value, u32 shown_size, u32 flags,
-                   std::function<void()> on_composited) {
+                   std::function<void()>* on_composited) {
         NotifyHdrChange();
         u64 address{};
         u32 parent{};
@@ -3255,8 +3255,11 @@ private:
         if (fence_id < 192) {
             fences.push_back({static_cast<s32>(fence_id), fence_value});
         }
-        system.GPU().RequestComposite(std::move(layers), std::move(fences),
-                                      std::move(on_composited));
+        std::function<void()> callback;
+        if (on_composited != nullptr) {
+            callback = std::move(*on_composited);
+        }
+        system.GPU().RequestComposite(std::move(layers), std::move(fences), std::move(callback));
         CaptureFrame();
         DumpRanges();
         system.SpeedLimiter().DoSpeedLimiting(system.CoreTiming().GetGlobalTimeUs());
