@@ -77,17 +77,30 @@ public:
         }
         setFixedWidth(widest + 2 * Padding);
         setAccessibleName(InGameBar::tr("Console mode: %1").arg(mode));
-        setToolTip(accessibleName() + QLatin1Char('\n') +
-                   InGameBar::tr("Click to switch between Docked and Handheld"));
+        UpdateToolTip();
         update();
     }
 
 protected:
+    void changeEvent(QEvent* event) override {
+        if (event->type() == QEvent::EnabledChange) {
+            UpdateToolTip();
+        }
+        BarButton::changeEvent(event);
+    }
+
     void paintEvent(QPaintEvent*) override {
         QPainter painter(this);
         PaintPill(painter);
         painter.setPen(Color::Text());
         painter.drawText(rect(), Qt::AlignCenter, text());
+    }
+
+private:
+    void UpdateToolTip() {
+        setToolTip(isEnabled() ? accessibleName() + QLatin1Char('\n') +
+                                     InGameBar::tr("Click to switch between Docked and Handheld")
+                               : accessibleName());
     }
 };
 

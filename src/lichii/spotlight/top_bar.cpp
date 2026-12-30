@@ -514,7 +514,15 @@ FrameEdges::FrameEdges(QWidget* parent) : QWidget(parent) {
     setProperty("spotlightFrameEdges", true);
 }
 
+void FrameEdges::SetGameWindow(QWidget* game) {
+    game_window = game;
+}
+
 void FrameEdges::paintEvent(QPaintEvent*) {
+    if (game_window && game_window->isVisible()) {
+        const QPoint corner = game_window->mapTo(parentWidget(), QPoint());
+        QPainter(this).fillRect(QRect(corner, game_window->size()), Qt::black);
+    }
     const QWidget* frame = window();
     // On Windows the main window keeps its native frame without the caption.
     if ((!frame->windowFlags().testFlag(Qt::FramelessWindowHint) && !NativeMainWindowFrame) ||

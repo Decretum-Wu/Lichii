@@ -801,7 +801,8 @@ private:
         const QRect pill{mapToGlobal(QPoint{}), size()};
         QPoint at = list->pos();
         if (at.x() + list->width() > window()->geometry().right()) {
-            at.setX(pill.right() + 1 - list->width());
+            at.setX(
+                std::max(pill.right() + 1 - list->width(), screen()->availableGeometry().left()));
         }
         const bool below = at.y() >= pill.bottom();
         if (below && at.y() + list->height() + 5 <= screen()->availableGeometry().bottom()) {

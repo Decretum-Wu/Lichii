@@ -752,6 +752,12 @@ void Launcher::SetLibraryAvailable(bool available) {
     }
 }
 
+void Launcher::SetGameWindow(QWidget* game) {
+    if (edges) {
+        edges->SetGameWindow(game);
+    }
+}
+
 void Launcher::SetInlineEmulation(bool running) {
     inline_emulation = running;
     temporary_menu = false;

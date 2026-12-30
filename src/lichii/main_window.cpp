@@ -1472,6 +1472,7 @@ void MainWindow::InitializeWidgets() {
                                         .help = ui->menu_Help,
                                         .big_picture = big_picture_action},
                                        content);
+    launcher->SetGameWindow(render_window);
     ui->horizontalLayout->addWidget(launcher);
     if (const auto* const news = bug_reporter->News()) {
         launcher->SetSettingsDot(news->HasUnseen());

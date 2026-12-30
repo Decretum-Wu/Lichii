@@ -130,6 +130,7 @@ private slots:
         QCOMPARE(mode_toggles.count(), 1);
         QCOMPARE(fps_toggles.count(), 1);
         QVERIFY(!fps->isChecked());
+        QCOMPARE(mode->toolTip(), mode->accessibleName());
     }
 
     void BigPictureViewRemembered() {
