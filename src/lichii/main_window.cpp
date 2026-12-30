@@ -825,6 +825,7 @@ MainWindow::MainWindow(bool has_broken_vulkan)
                 game_list->IsVerifyingVisibleRows() || !QFileInfo::exists(path)) {
                 return false;
             }
+            QtCommon::Content::configureFilesystemProvider(path.toStdString());
             const auto file = Core::GetGameFileFromPath(QtCommon::vfs, path.toStdString());
             const auto loader = Loader::GetLoader(*QtCommon::system, file, 0, 0);
             u64 id{};
