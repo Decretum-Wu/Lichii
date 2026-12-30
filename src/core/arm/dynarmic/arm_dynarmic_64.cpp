@@ -617,6 +617,9 @@ void ArmDynarmic64::MakeJit(Common::PageTable* page_table, std::size_t address_s
         // known clear upper lanes are not cleared again, and FCMP, CBZ and TBZ fuse with the branch
         // across register writes in between.
         config.fp_codegen = true;
+        // A conditional branch links straight to its target with one jcc, and RET reads the PC from
+        // the register it was just written from.
+        config.branch_codegen = true;
         // One code cache for all cores of the process: a block is compiled once, not per core
         // (72-74% of the six caches' code was duplicated in Ocarina of Time). 1 GiB of address
         // space, committed as used.

@@ -145,6 +145,7 @@ public:
     bool EmitTerminal(IR::Term::Terminal const& terminal, IR::LocationDescriptor initial_location, bool is_single_step) noexcept override;
 
     // Patching
+    void EmitDirectCondLink(IR::Cond cond, const IR::LocationDescriptor& target_desc);
     void EmitPatchJg(const IR::LocationDescriptor& target_desc, CodePtr target_code_ptr = nullptr) override;
     void EmitPatchJz(const IR::LocationDescriptor& target_desc, CodePtr target_code_ptr = nullptr) override;
     void EmitPatchJmp(const IR::LocationDescriptor& target_desc, CodePtr target_code_ptr = nullptr) override;
@@ -180,6 +181,10 @@ public:
     ::Common::unordered_map<u64, CodePtr> exit_stubs;
     std::vector<std::pair<u64, Xbyak::Label*>> pending_exit_stubs;
     bool emitting_block = false;
+    // Set by EmitA64SetPC when the written PC is still live in ret_pc_reg at ret_pc_pos
+    // (used by PopRSBHint to avoid a store-to-load forwarding stall on [r15 + pc]).
+    const void* ret_pc_pos = nullptr;
+    Xbyak::Reg64 ret_pc_reg{0};
     Xbyak::Label* PendingExitStub(const IR::LocationDescriptor& target);
     void EnsureExitStub(const IR::LocationDescriptor& target);
     void FlushPendingExitStubs();

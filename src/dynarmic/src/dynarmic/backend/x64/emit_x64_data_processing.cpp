@@ -1387,6 +1387,31 @@ void EmitX64::EmitSignedDiv64(EmitContext& ctx, IR::Inst* inst) {
 void EmitX64::EmitAnd32(EmitContext& ctx, IR::Inst* inst) {
     auto args = ctx.reg_alloc.GetArgumentInfo(inst);
 
+    if (code.branch_codegen && args[1].IsImmediate() && !args[0].IsImmediate()) {
+        const u32 mask = args[1].GetImmediateU32();
+        if (mask == 0xffU || mask == 0xffffU) {
+            if (!args[0].IsLastUse(ctx.reg_alloc)) {
+                const Xbyak::Reg64 src = ctx.reg_alloc.UseGpr(code, args[0]);
+                const Xbyak::Reg32 result = ctx.reg_alloc.ScratchGpr(code).cvt32();
+                if (mask == 0xffU) {
+                    code.movzx(result, src.cvt8());
+                } else {
+                    code.movzx(result, src.cvt16());
+                }
+                ctx.reg_alloc.DefineValue(code, inst, result);
+            } else {
+                const Xbyak::Reg64 result = ctx.reg_alloc.UseScratchGpr(code, args[0]);
+                if (mask == 0xffU) {
+                    code.movzx(result.cvt32(), result.cvt8());
+                } else {
+                    code.movzx(result.cvt32(), result.cvt16());
+                }
+                ctx.reg_alloc.DefineValue(code, inst, result);
+            }
+            return;
+        }
+    }
+
     const Xbyak::Reg32 result = ctx.reg_alloc.UseScratchGpr(code, args[0]).cvt32();
 
     if (args[1].IsImmediate()) {
@@ -1405,6 +1430,31 @@ void EmitX64::EmitAnd32(EmitContext& ctx, IR::Inst* inst) {
 
 void EmitX64::EmitAnd64(EmitContext& ctx, IR::Inst* inst) {
     auto args = ctx.reg_alloc.GetArgumentInfo(inst);
+
+    if (code.branch_codegen && args[1].FitsInImmediateU32() && !args[0].IsImmediate()) {
+        const u32 mask = args[1].GetImmediateU32();
+        if (mask == 0xffU || mask == 0xffffU) {
+            if (!args[0].IsLastUse(ctx.reg_alloc)) {
+                const Xbyak::Reg64 src = ctx.reg_alloc.UseGpr(code, args[0]);
+                const Xbyak::Reg64 result = ctx.reg_alloc.ScratchGpr(code);
+                if (mask == 0xffU) {
+                    code.movzx(result.cvt32(), src.cvt8());
+                } else {
+                    code.movzx(result.cvt32(), src.cvt16());
+                }
+                ctx.reg_alloc.DefineValue(code, inst, result);
+            } else {
+                const Xbyak::Reg64 result = ctx.reg_alloc.UseScratchGpr(code, args[0]);
+                if (mask == 0xffU) {
+                    code.movzx(result.cvt32(), result.cvt8());
+                } else {
+                    code.movzx(result.cvt32(), result.cvt16());
+                }
+                ctx.reg_alloc.DefineValue(code, inst, result);
+            }
+            return;
+        }
+    }
 
     const Xbyak::Reg64 result = ctx.reg_alloc.UseScratchGpr(code, args[0]);
 

@@ -371,6 +371,11 @@ struct UserConfig {
     /// of reloading NZCV from the guest state (the state is still written).
     bool reuse_host_flags = false;
 
+    /// x64 only, for the links with compact_block_exits. A conditional branch whose target needs no
+    /// halt check links to it with the jcc itself, inverted if that is the not-taken side. RET takes
+    /// the PC from the register it was stored from, and AND with 0xff or 0xffff is a movzx.
+    bool branch_codegen = false;
+
     /// x64 only, without cycle counting and with omit_block_frame. BL and BLR become a host
     /// `call` and RET a host `ret` once the guest return address matches the one the call
     /// pushed (else the fast dispatcher runs), so the host's return predictor predicts guest

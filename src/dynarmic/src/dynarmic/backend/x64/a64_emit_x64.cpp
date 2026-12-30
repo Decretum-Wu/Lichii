@@ -245,6 +245,7 @@ A64EmitX64::A64EmitX64(BlockOfCode& code, A64::UserConfig conf, A64::Jit* jit_in
     code.elide_redundant_zext = conf.elide_redundant_zext;
     code.integer_codegen = conf.integer_codegen;
     code.fp_codegen = conf.fp_codegen;
+    code.branch_codegen = conf.branch_codegen;
     if (conf.far_code) {
         code.EnableFarCode(conf.code_cache_size / 4);
     }
@@ -514,6 +515,7 @@ A64EmitX64::BlockDescriptor A64EmitX64::Emit(IR::Block& block, std::atomic<u8>* 
     code.nzcv_flags_pos = nullptr;
     code.nzcv_live_pos = nullptr;
     check_bit_flag = CheckBitFlag::None;
+    ret_pc_pos = nullptr;
     call_return_target.reset();
     emitting_block = true;
     pending_exit_stubs.clear();
@@ -1184,6 +1186,10 @@ void A64EmitX64::EmitA64SetPC(A64EmitContext& ctx, IR::Inst* inst) {
     } else {
         const Xbyak::Reg64 to_store = ctx.reg_alloc.UseGpr(code, args[0]);
         code.mov(addr, to_store);
+        if (conf.branch_codegen) {
+            ret_pc_reg = to_store;
+            ret_pc_pos = code.getCurr();
+        }
     }
 }
 
@@ -1444,16 +1450,31 @@ bool EmitTerminalImpl(A64EmitX64& e, IR::Term::PopRSBHint, IR::LocationDescripto
         // Host `ret` when the guest returns to the address the innermost frame's call pushed:
         // its location descriptor is the PC masked to pc_mask plus this block's FPCR bits (an
         // RET does not change the FPCR). Else the frame stays and the fast dispatcher runs.
+        const bool pc_live = e.conf.branch_codegen && e.ret_pc_pos != nullptr && e.ret_pc_pos == e.code.getCurr();
+        e.ret_pc_pos = nullptr;
         e.code.cmp(dword[e.code.ABI_JIT_PTR + offsetof(A64JitState, halt_reason)], 0);
         e.code.jne(e.code.GetForceReturnFromRunCodeAddress());
-        e.code.mov(rax, qword[e.code.ABI_JIT_PTR + offsetof(A64JitState, pc)]);
+        if (pc_live) {
+            if (e.ret_pc_reg != rax) {
+                e.code.mov(rax, e.ret_pc_reg);
+            }
+        } else {
+            e.code.mov(rax, qword[e.code.ABI_JIT_PTR + offsetof(A64JitState, pc)]);
+        }
         static_assert(A64::LocationDescriptor::pc_mask == (u64(1) << 56) - 1);
-        e.code.shl(rax, 8);
-        e.code.shr(rax, 8);
         const u64 fpcr_bits = A64::LocationDescriptor{initial_location}.SetPC(0).UniqueHash();
-        if (fpcr_bits != 0) {
-            e.code.mov(rcx, fpcr_bits);
-            e.code.or_(rax, rcx);
+        if (e.conf.branch_codegen && fpcr_bits != 0) {
+            ASSERT((fpcr_bits & A64::LocationDescriptor::pc_mask) == 0);
+            e.code.shl(rax, 8);
+            e.code.mov(al, static_cast<u8>(fpcr_bits >> 56));
+            e.code.ror(rax, 8);
+        } else {
+            e.code.shl(rax, 8);
+            e.code.shr(rax, 8);
+            if (fpcr_bits != 0) {
+                e.code.mov(rcx, fpcr_bits);
+                e.code.or_(rax, rcx);
+            }
         }
         e.code.cmp(rax, qword[rsp + ABI_SHADOW_SPACE]);
         if (e.conf.HasOptimization(OptimizationFlag::FastDispatch)) {
@@ -1482,6 +1503,39 @@ bool EmitTerminalImpl(A64EmitX64& e, IR::Term::FastDispatchHint, IR::LocationDes
     return true;
 }
 
+std::optional<IR::LocationDescriptor> UncheckedLinkTarget(const A64EmitX64& e, const IR::Term::LeafTerminal& leaf,
+                                                          IR::LocationDescriptor initial_location, bool is_single_step) {
+    if (!e.conf.compact_block_exits || !e.conf.HasOptimization(OptimizationFlag::BlockLinking) || is_single_step) {
+        return std::nullopt;
+    }
+    if (const auto* lb = std::get_if<IR::Term::LinkBlock>(&leaf)) {
+        if (IsForwardLink(e, lb->next, initial_location)) {
+            return lb->next;
+        }
+        return std::nullopt;
+    }
+    if (const auto* lbf = std::get_if<IR::Term::LinkBlockFast>(&leaf)) {
+        if (!e.conf.halt_check_on_back_edges || e.conf.enable_cycle_counting ||
+            IsForwardLink(e, lbf->next, initial_location)) {
+            return lbf->next;
+        }
+        return std::nullopt;
+    }
+    return std::nullopt;
+}
+
+void PrepareFlagsForCond(BlockOfCode& code, IR::Cond cond) {
+    if (code.nzcv_live_pos != nullptr && code.nzcv_live_pos == code.getCurr()) {
+        if (cond == IR::Cond::HI || cond == IR::Cond::LS) {
+            code.cmc();
+        }
+        code.nzcv_live_pos = nullptr;
+    } else {
+        code.mov(eax, dword[code.ABI_JIT_PTR + code.GetJitStateInfo().offsetof_cpsr_nzcv]);
+        code.LoadRequiredFlagsForCondFromRax(cond);
+    }
+}
+
 bool EmitTerminalImpl(A64EmitX64& e, IR::Term::If terminal, IR::LocationDescriptor initial_location, bool is_single_step) {
     switch (terminal.if_) {
     case IR::Cond::AL:
@@ -1489,19 +1543,80 @@ bool EmitTerminalImpl(A64EmitX64& e, IR::Term::If terminal, IR::LocationDescript
         e.EmitLeafTerminal(terminal.then_, initial_location, is_single_step);
         break;
     default:
-        Xbyak::Label pass = e.EmitCond(terminal.if_);
-        e.EmitLeafTerminal(terminal.else_, initial_location, is_single_step);
-        e.code.L(pass);
-        e.EmitLeafTerminal(terminal.then_, initial_location, is_single_step);
+        if (e.conf.branch_codegen) {
+            if (const auto then_target = UncheckedLinkTarget(e, terminal.then_, initial_location, is_single_step)) {
+                PrepareFlagsForCond(e.code, terminal.if_);
+                e.EmitDirectCondLink(terminal.if_, *then_target);
+                e.EmitLeafTerminal(terminal.else_, initial_location, is_single_step);
+                break;
+            }
+            if (const auto else_target = UncheckedLinkTarget(e, terminal.else_, initial_location, is_single_step)) {
+                const auto inv = static_cast<IR::Cond>(static_cast<size_t>(terminal.if_) ^ 1);
+                PrepareFlagsForCond(e.code, inv);
+                e.EmitDirectCondLink(inv, *else_target);
+                e.EmitLeafTerminal(terminal.then_, initial_location, is_single_step);
+                break;
+            }
+        }
+        {
+            Xbyak::Label pass = e.EmitCond(terminal.if_);
+            e.EmitLeafTerminal(terminal.else_, initial_location, is_single_step);
+            e.code.L(pass);
+            e.EmitLeafTerminal(terminal.then_, initial_location, is_single_step);
+        }
         break;
     }
     return true;
 }
 
 bool EmitTerminalImpl(A64EmitX64& e, IR::Term::CheckBit terminal, IR::LocationDescriptor initial_location, bool is_single_step) {
-    Xbyak::Label fail;
     const auto flag = e.check_bit_flag;
     e.check_bit_flag = A64EmitX64::CheckBitFlag::None;
+    if (e.conf.branch_codegen) {
+        IR::Cond then_cond = IR::Cond::NE;
+        IR::Cond else_cond = IR::Cond::EQ;
+        switch (flag) {
+        case A64EmitX64::CheckBitFlag::ZfZeroFails:
+            then_cond = IR::Cond::NE;
+            else_cond = IR::Cond::EQ;
+            break;
+        case A64EmitX64::CheckBitFlag::ZfNonZeroFails:
+            then_cond = IR::Cond::EQ;
+            else_cond = IR::Cond::NE;
+            break;
+        case A64EmitX64::CheckBitFlag::CfZeroFails:
+            then_cond = IR::Cond::CS;
+            else_cond = IR::Cond::CC;
+            break;
+        case A64EmitX64::CheckBitFlag::None:
+            e.code.cmp(e.CheckBitAddress(), u8(0));
+            then_cond = IR::Cond::NE;
+            else_cond = IR::Cond::EQ;
+            break;
+        }
+        if (const auto then_target = UncheckedLinkTarget(e, terminal.then_, initial_location, is_single_step)) {
+            e.EmitDirectCondLink(then_cond, *then_target);
+            e.EmitLeafTerminal(terminal.else_, initial_location, is_single_step);
+            return true;
+        }
+        if (const auto else_target = UncheckedLinkTarget(e, terminal.else_, initial_location, is_single_step)) {
+            e.EmitDirectCondLink(else_cond, *else_target);
+            e.EmitLeafTerminal(terminal.then_, initial_location, is_single_step);
+            return true;
+        }
+        Xbyak::Label fail;
+        switch (else_cond) {
+        case IR::Cond::EQ: e.code.jz(fail); break;
+        case IR::Cond::NE: e.code.jnz(fail); break;
+        case IR::Cond::CC: e.code.jnc(fail); break;
+        default: UNREACHABLE();
+        }
+        e.EmitLeafTerminal(terminal.then_, initial_location, is_single_step);
+        e.code.L(fail);
+        e.EmitLeafTerminal(terminal.else_, initial_location, is_single_step);
+        return true;
+    }
+    Xbyak::Label fail;
     switch (flag) {
     case A64EmitX64::CheckBitFlag::ZfZeroFails:
         e.code.jz(fail);
@@ -1634,6 +1749,43 @@ void A64EmitX64::RelinkCompactPatch(const u8* displacement, const IR::LocationDe
         ASSERT(code.getCurr<const u8*>() == static_cast<const u8*>(patch_location) + pad + OPCODE_SIZE + 4);    \
         return;                                                                                                  \
     }
+
+void A64EmitX64::EmitDirectCondLink(IR::Cond cond, const IR::LocationDescriptor& target_desc) {
+    ASSERT(conf.compact_block_exits && emitting_block);
+    // PatchKind::Jz relinks the 4-byte displacement at +pad+2 without modifying the 0F 8x opcode.
+    AddPatchLocation(target_desc, EmitX64::PatchKind::Jz);
+    const CodePtr patch_location = code.getCurr();
+    const size_t pad = (4 - (reinterpret_cast<uintptr_t>(patch_location) + 2) % 4) % 4;
+    EnsureExitStub(target_desc);
+    code.nop(pad);
+    const auto emit_target = [&](auto emit_addr, auto emit_label) {
+        if (const auto next_bb = GetBasicBlock(target_desc)) {
+            emit_addr(next_bb->entrypoint);
+        } else if (const auto it = exit_stubs.find(target_desc.Value()); it != exit_stubs.end()) {
+            emit_addr(it->second);
+        } else {
+            emit_label(*PendingExitStub(target_desc));
+        }
+    };
+    switch (cond) {
+    case IR::Cond::EQ: emit_target([&](const void* p) { code.jz(p); }, [&](const Xbyak::Label& l) { code.jz(l, code.T_NEAR); }); break;
+    case IR::Cond::NE: emit_target([&](const void* p) { code.jnz(p); }, [&](const Xbyak::Label& l) { code.jnz(l, code.T_NEAR); }); break;
+    case IR::Cond::CS: emit_target([&](const void* p) { code.jc(p); }, [&](const Xbyak::Label& l) { code.jc(l, code.T_NEAR); }); break;
+    case IR::Cond::CC: emit_target([&](const void* p) { code.jnc(p); }, [&](const Xbyak::Label& l) { code.jnc(l, code.T_NEAR); }); break;
+    case IR::Cond::MI: emit_target([&](const void* p) { code.js(p); }, [&](const Xbyak::Label& l) { code.js(l, code.T_NEAR); }); break;
+    case IR::Cond::PL: emit_target([&](const void* p) { code.jns(p); }, [&](const Xbyak::Label& l) { code.jns(l, code.T_NEAR); }); break;
+    case IR::Cond::VS: emit_target([&](const void* p) { code.jo(p); }, [&](const Xbyak::Label& l) { code.jo(l, code.T_NEAR); }); break;
+    case IR::Cond::VC: emit_target([&](const void* p) { code.jno(p); }, [&](const Xbyak::Label& l) { code.jno(l, code.T_NEAR); }); break;
+    case IR::Cond::HI: emit_target([&](const void* p) { code.ja(p); }, [&](const Xbyak::Label& l) { code.ja(l, code.T_NEAR); }); break;
+    case IR::Cond::LS: emit_target([&](const void* p) { code.jna(p); }, [&](const Xbyak::Label& l) { code.jna(l, code.T_NEAR); }); break;
+    case IR::Cond::GE: emit_target([&](const void* p) { code.jge(p); }, [&](const Xbyak::Label& l) { code.jge(l, code.T_NEAR); }); break;
+    case IR::Cond::LT: emit_target([&](const void* p) { code.jl(p); }, [&](const Xbyak::Label& l) { code.jl(l, code.T_NEAR); }); break;
+    case IR::Cond::GT: emit_target([&](const void* p) { code.jg(p); }, [&](const Xbyak::Label& l) { code.jg(l, code.T_NEAR); }); break;
+    case IR::Cond::LE: emit_target([&](const void* p) { code.jle(p); }, [&](const Xbyak::Label& l) { code.jle(l, code.T_NEAR); }); break;
+    default: UNREACHABLE();
+    }
+    ASSERT(code.getCurr<const u8*>() == static_cast<const u8*>(patch_location) + pad + 6);
+}
 
 void A64EmitX64::EmitPatchJg(const IR::LocationDescriptor& target_desc, CodePtr target_code_ptr) {
     const CodePtr patch_location = code.getCurr();

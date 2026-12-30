@@ -201,6 +201,9 @@ public:
     /// A64 fp_codegen.
     bool fp_codegen = false;
 
+    /// A64 branch_codegen.
+    bool branch_codegen = false;
+
     // Scaled shift folding (A64 integer_codegen), per block: LogicalShiftLeft{32,64}(x, 1..3)
     // whose only use is an Add{32,64} without flags/carry.
     std::vector<std::pair<const void*, u8>> folded_scaled_shifts;
