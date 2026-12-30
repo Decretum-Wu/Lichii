@@ -613,6 +613,10 @@ void ArmDynarmic64::MakeJit(Common::PageTable* page_table, std::size_t address_s
         // address: the CPU's return predictor predicts guest returns instead of one shared
         // indirect jump through the return stack buffer (multicore only, no cycle counter).
         config.host_call_return = !config.enable_cycle_counting;
+        // Scalar FP and vector results go to a free register instead of overwriting an operand,
+        // known clear upper lanes are not cleared again, and FCMP, CBZ and TBZ fuse with the branch
+        // across register writes in between.
+        config.fp_codegen = true;
         // One code cache for all cores of the process: a block is compiled once, not per core
         // (72-74% of the six caches' code was duplicated in Ocarina of Time). 1 GiB of address
         // space, committed as used.

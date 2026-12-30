@@ -140,6 +140,91 @@ bool IsZeroExtendedU32Producer(IR::Inst* inst, bool extended) noexcept {
     }
 }
 
+bool HasZeroUpper96BitsInXmm(const IR::Inst* inst, bool allow_dn0_fp, int depth) noexcept {
+    if (!inst || depth > 4) {
+        return false;
+    }
+    using enum IR::Opcode;
+    switch (inst->GetOpcode()) {
+    case A64GetS:
+    case A64ReadMemory32:
+    case ZeroExtendWordToLong:
+    case FPAbs32:
+    case ZeroVector:
+        return true;
+    case VectorGetElement32: {
+        const u8 idx = inst->GetArg(1).GetU8();
+        if (idx != 0) {
+            return allow_dn0_fp;  // vinsertps (idx << 6) | 0x0E zeroes upper 96 bits when kept in XMM.
+        }
+        const auto vec = inst->GetArg(0);
+        return !vec.IsImmediate() && HasZeroUpper96BitsInXmm(vec.GetInst(), allow_dn0_fp, depth + 1);
+    }
+    case ZeroExtendLongToQuad: {
+        const auto src = inst->GetArg(0);
+        return !src.IsImmediate() && HasZeroUpper96BitsInXmm(src.GetInst(), allow_dn0_fp, depth + 1);
+    }
+    case FPNeg32: {
+        const auto src = inst->GetArg(0);
+        return !src.IsImmediate() && HasZeroUpper96BitsInXmm(src.GetInst(), allow_dn0_fp, depth + 1);
+    }
+    case FPAdd32:
+    case FPSub32:
+    case FPMul32:
+    case FPDiv32: {
+        if (!allow_dn0_fp) {
+            return false;
+        }
+        const auto op1 = inst->GetArg(0);
+        return !op1.IsImmediate() && HasZeroUpper96BitsInXmm(op1.GetInst(), allow_dn0_fp, depth + 1);
+    }
+    default:
+        return false;
+    }
+}
+
+bool HasZeroUpper64BitsInXmm(const IR::Inst* inst, bool allow_dn0_fp, int depth) noexcept {
+    if (!inst || depth > 4) {
+        return false;
+    }
+    if (HasZeroUpper96BitsInXmm(inst, allow_dn0_fp, depth)) {
+        return true;
+    }
+    using enum IR::Opcode;
+    switch (inst->GetOpcode()) {
+    case A64GetD:
+    case A64ReadMemory64:
+    case ZeroExtendLongToQuad:
+    case VectorZeroUpper:
+    case FPAbs64:
+        return true;
+    case VectorGetElement64: {
+        const u8 idx = inst->GetArg(1).GetU8();
+        if (idx != 0) {
+            return allow_dn0_fp;  // vpsrldq 8 zeroes upper 64 bits when kept in XMM.
+        }
+        const auto vec = inst->GetArg(0);
+        return !vec.IsImmediate() && HasZeroUpper64BitsInXmm(vec.GetInst(), allow_dn0_fp, depth + 1);
+    }
+    case FPNeg64: {
+        const auto src = inst->GetArg(0);
+        return !src.IsImmediate() && HasZeroUpper64BitsInXmm(src.GetInst(), allow_dn0_fp, depth + 1);
+    }
+    case FPAdd64:
+    case FPSub64:
+    case FPMul64:
+    case FPDiv64: {
+        if (!allow_dn0_fp) {
+            return false;
+        }
+        const auto op1 = inst->GetArg(0);
+        return !op1.IsImmediate() && HasZeroUpper64BitsInXmm(op1.GetInst(), allow_dn0_fp, depth + 1);
+    }
+    default:
+        return false;
+    }
+}
+
 void EmitX64::EmitIdentity(EmitContext& ctx, IR::Inst* inst) {
     auto args = ctx.reg_alloc.GetArgumentInfo(inst);
     if (!args[0].IsImmediate()) {

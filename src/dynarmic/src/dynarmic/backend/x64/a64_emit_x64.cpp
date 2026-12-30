@@ -244,6 +244,7 @@ A64EmitX64::A64EmitX64(BlockOfCode& code, A64::UserConfig conf, A64::Jit* jit_in
     code.fp_memory_in_xmm = conf.fp_memory_in_xmm;
     code.elide_redundant_zext = conf.elide_redundant_zext;
     code.integer_codegen = conf.integer_codegen;
+    code.fp_codegen = conf.fp_codegen;
     if (conf.far_code) {
         code.EnableFarCode(conf.code_cache_size / 4);
     }
@@ -256,7 +257,36 @@ A64EmitX64::A64EmitX64(BlockOfCode& code, A64::UserConfig conf, A64::Jit* jit_in
 
 A64EmitX64::~A64EmitX64() = default;
 
-// Match only the final pair. A later instruction could overwrite the host flags.
+static bool IsFlagNeutralTrailingStore(const IR::Inst& inst) noexcept {
+    using enum IR::Opcode;
+    switch (inst.GetOpcode()) {
+    case A64SetW:
+    case A64SetX: {
+        const auto val = inst.GetArg(1);
+        if (!val.IsImmediate()) {
+            return true;
+        }
+        const s64 imm = static_cast<s64>(val.GetImmediateAsU64());
+        return imm >= -0x8000'0000LL && imm <= 0x7FFF'FFFFLL;
+    }
+    case A64SetSP: {
+        const auto val = inst.GetArg(0);
+        if (!val.IsImmediate()) {
+            return true;
+        }
+        const s64 imm = static_cast<s64>(val.GetImmediateAsU64());
+        return imm >= -0x8000'0000LL && imm <= 0x7FFF'FFFFLL;
+    }
+    case A64SetS:
+    case A64SetD:
+    case A64SetQ:
+        return !inst.GetArg(1).IsImmediate();
+    default:
+        return false;
+    }
+}
+
+// Match only the final pair (or trailing flag-neutral register stores when fp_codegen is on).
 static const IR::Inst* TerminalFPCompare(IR::Block& block, const A64::UserConfig& conf) {
     const auto* branch = std::get_if<IR::Term::If>(&block.terminal);
     if (!conf.reuse_host_flags || conf.enable_cycle_counting || conf.very_verbose_debugging_output ||
@@ -264,6 +294,11 @@ static const IR::Inst* TerminalFPCompare(IR::Block& block, const A64::UserConfig
         return nullptr;
     }
     auto it = block.instructions.rbegin();
+    if (conf.fp_codegen) {
+        while (it != block.instructions.rend() && IsFlagNeutralTrailingStore(*it)) {
+            ++it;
+        }
+    }
     if (it == block.instructions.rend() || it->GetOpcode() != IR::Opcode::A64SetNZCV ||
         it->GetArg(0).IsImmediate()) {
         return nullptr;
@@ -275,6 +310,35 @@ static const IR::Inst* TerminalFPCompare(IR::Block& block, const A64::UserConfig
     }
     const auto op = producer->GetOpcode();
     return op == IR::Opcode::FPCompare32 || op == IR::Opcode::FPCompare64 ? producer : nullptr;
+}
+
+static const IR::Inst* TerminalCheckBitProducer(IR::Block& block, const A64::UserConfig& conf) {
+    if (!conf.fp_codegen || !conf.reuse_host_flags || conf.enable_cycle_counting ||
+        conf.very_verbose_debugging_output || !std::holds_alternative<IR::Term::CheckBit>(block.terminal)) {
+        return nullptr;
+    }
+    auto it = block.instructions.rbegin();
+    if (it == block.instructions.rend() || it->GetOpcode() != IR::Opcode::A64SetCheckBit ||
+        it->GetArg(0).IsImmediate()) {
+        return nullptr;
+    }
+    const auto* producer = it->GetArg(0).GetInst();
+    ++it;
+    while (it != block.instructions.rend() && &*it != producer && IsFlagNeutralTrailingStore(*it)) {
+        ++it;
+    }
+    if (it == block.instructions.rend() || &*it != producer || producer->UseCount() != 1) {
+        return nullptr;
+    }
+    switch (producer->GetOpcode()) {
+    case IR::Opcode::IsZero32:
+    case IR::Opcode::IsZero64:
+        return !producer->GetArg(0).IsImmediate() ? producer : nullptr;
+    case IR::Opcode::TestBit:
+        return !producer->GetArg(0).IsImmediate() && producer->GetArg(1).IsImmediate() ? producer : nullptr;
+    default:
+        return nullptr;
+    }
 }
 
 static void EmitBranchCompare(BlockOfCode& code, A64EmitContext& ctx, IR::Inst* inst, IR::Cond cond) {
@@ -449,7 +513,7 @@ A64EmitX64::BlockDescriptor A64EmitX64::Emit(IR::Block& block, std::atomic<u8>* 
     }
     code.nzcv_flags_pos = nullptr;
     code.nzcv_live_pos = nullptr;
-    check_bit_in_zf = false;
+    check_bit_flag = CheckBitFlag::None;
     call_return_target.reset();
     emitting_block = true;
     pending_exit_stubs.clear();
@@ -489,8 +553,46 @@ A64EmitX64::BlockDescriptor A64EmitX64::Emit(IR::Block& block, std::atomic<u8>* 
     };
 
     const auto* fp_compare = TerminalFPCompare(block, conf);
+    IR::Inst* const check_bit_producer = const_cast<IR::Inst*>(TerminalCheckBitProducer(block, conf));
     for (auto& inst : block.instructions) {
         auto const opcode = inst.GetOpcode();
+        if (check_bit_producer) {
+            if (&inst == check_bit_producer) {
+                continue;  // Fused directly into the trailing A64SetCheckBit + CheckBit terminal.
+            }
+            if (opcode == IR::Opcode::A64SetCheckBit && !inst.GetArg(0).IsImmediate() &&
+                inst.GetArg(0).GetInst() == check_bit_producer) {
+                auto cb_args = ctx.reg_alloc.GetArgumentInfo(check_bit_producer);
+                const Xbyak::Reg64 src = ctx.reg_alloc.UseGpr(code, cb_args[0]);
+                switch (check_bit_producer->GetOpcode()) {
+                case IR::Opcode::IsZero32:
+                    code.test(src.cvt32(), src.cvt32());
+                    check_bit_flag = CheckBitFlag::ZfNonZeroFails;
+                    break;
+                case IR::Opcode::IsZero64:
+                    code.test(src, src);
+                    check_bit_flag = CheckBitFlag::ZfNonZeroFails;
+                    break;
+                case IR::Opcode::TestBit: {
+                    const u8 bit = cb_args[1].GetImmediateU8();
+                    if (bit < 8) {
+                        code.test(src.cvt8(), u8(1u << bit));
+                        check_bit_flag = CheckBitFlag::ZfZeroFails;
+                    } else if (bit < 32) {
+                        code.test(src.cvt32(), u32(1u << bit));
+                        check_bit_flag = CheckBitFlag::ZfZeroFails;
+                    } else {
+                        code.bt(src, bit);
+                        check_bit_flag = CheckBitFlag::CfZeroFails;
+                    }
+                    break;
+                }
+                default:
+                    UNREACHABLE();
+                }
+                goto finish_this_inst;
+            }
+        }
         if (pending_select) {
             if (&inst == pending_select) {
                 EmitFPSelect(code, ctx, pending_compare, pending_select);
@@ -592,7 +694,7 @@ finish_this_inst:
     code.folded_scaled_shifts.clear();
     code.nzcv_flags_pos = nullptr;
     code.nzcv_live_pos = nullptr;
-    check_bit_in_zf = false;
+    check_bit_flag = CheckBitFlag::None;
     code.int3();
     const bool far_code = code.HasFarCode();
     if (far_code) {
@@ -763,7 +865,7 @@ void A64EmitX64::EmitA64SetCheckBit(A64EmitContext& ctx, IR::Inst* inst) {
     if (conf.reuse_host_flags && !conf.enable_cycle_counting && &*ctx.block.instructions.rbegin() == inst &&
         std::holds_alternative<IR::Term::CheckBit>(ctx.block.GetTerminal())) {
         code.test(to_store, to_store);
-        check_bit_in_zf = true;
+        check_bit_flag = CheckBitFlag::ZfZeroFails;
         return;
     }
     code.mov(CheckBitAddress(), to_store);
@@ -936,6 +1038,11 @@ void A64EmitX64::EmitA64SetW(A64EmitContext& ctx, IR::Inst* inst) {
     } else if (conf.elide_redundant_zext && !args[1].IsImmediate() && IsZeroExtendedU32Producer(args[1].GetInst(), conf.integer_codegen)) {
         const Xbyak::Reg64 to_store = ctx.reg_alloc.UseGpr(code, args[1]);
         code.mov(addr, to_store);
+    } else if (conf.fp_codegen && !args[1].IsLastUse(ctx.reg_alloc)) {
+        const Xbyak::Reg64 src = ctx.reg_alloc.UseGpr(code, args[1]);
+        const Xbyak::Reg64 tmp = ctx.reg_alloc.ScratchGpr(code);
+        code.mov(tmp.cvt32(), src.cvt32());
+        code.mov(addr, tmp);
     } else {
         // TODO: zext tracking, xmm variant
         const Xbyak::Reg64 to_store = ctx.reg_alloc.UseScratchGpr(code, args[1]);
@@ -969,6 +1076,22 @@ void A64EmitX64::EmitA64SetS(A64EmitContext& ctx, IR::Inst* inst) {
     const A64::Vec vec = inst->GetArg(0).GetA64VecRef();
     const auto addr = xword[code.ABI_JIT_PTR + offsetof(A64JitState, vec) + sizeof(u64) * 2 * static_cast<size_t>(vec)];
 
+    if (conf.fp_codegen) {
+        if (!args[1].IsImmediate() && args[1].IsInXmm(ctx.reg_alloc) &&
+            HasZeroUpper96BitsInXmm(args[1].GetInst(), true)) {
+            const Xbyak::Xmm to_store = ctx.reg_alloc.UseXmm(code, args[1]);
+            code.movaps(addr, to_store);
+            return;
+        }
+        if (code.HasHostFeature(HostFeature::AVX)) {
+            const Xbyak::Xmm to_store = ctx.reg_alloc.UseXmm(code, args[1]);
+            const Xbyak::Xmm tmp = ctx.reg_alloc.ScratchXmm(code);
+            code.vinsertps(tmp, to_store, to_store, 0x0E);
+            code.movaps(addr, tmp);
+            return;
+        }
+    }
+
     const Xbyak::Xmm to_store = ctx.reg_alloc.UseXmm(code, args[1]);
     const Xbyak::Xmm tmp = ctx.reg_alloc.ScratchXmm(code);
     // TODO: Optimize
@@ -981,6 +1104,22 @@ void A64EmitX64::EmitA64SetD(A64EmitContext& ctx, IR::Inst* inst) {
     auto args = ctx.reg_alloc.GetArgumentInfo(inst);
     const A64::Vec vec = inst->GetArg(0).GetA64VecRef();
     const auto addr = xword[code.ABI_JIT_PTR + offsetof(A64JitState, vec) + sizeof(u64) * 2 * static_cast<size_t>(vec)];
+
+    if (conf.fp_codegen) {
+        if (!args[1].IsImmediate() && args[1].IsInXmm(ctx.reg_alloc) &&
+            HasZeroUpper64BitsInXmm(args[1].GetInst(), true)) {
+            const Xbyak::Xmm to_store = ctx.reg_alloc.UseXmm(code, args[1]);
+            code.movaps(addr, to_store);
+            return;
+        }
+        if (code.HasHostFeature(HostFeature::AVX) && !args[1].IsLastUse(ctx.reg_alloc)) {
+            const Xbyak::Xmm src = ctx.reg_alloc.UseXmm(code, args[1]);
+            const Xbyak::Xmm tmp = ctx.reg_alloc.ScratchXmm(code);
+            code.vmovq(tmp, src);
+            code.movaps(addr, tmp);
+            return;
+        }
+    }
 
     const Xbyak::Xmm to_store = ctx.reg_alloc.UseScratchXmm(code, args[1]);
     code.movq(to_store, to_store);  // TODO: Remove when able
@@ -1361,13 +1500,23 @@ bool EmitTerminalImpl(A64EmitX64& e, IR::Term::If terminal, IR::LocationDescript
 
 bool EmitTerminalImpl(A64EmitX64& e, IR::Term::CheckBit terminal, IR::LocationDescriptor initial_location, bool is_single_step) {
     Xbyak::Label fail;
-    if (e.check_bit_in_zf) {
-        // EmitA64SetCheckBit left `test bit, bit`: ZF set means the bit is clear.
-        e.check_bit_in_zf = false;
-    } else {
+    const auto flag = e.check_bit_flag;
+    e.check_bit_flag = A64EmitX64::CheckBitFlag::None;
+    switch (flag) {
+    case A64EmitX64::CheckBitFlag::ZfZeroFails:
+        e.code.jz(fail);
+        break;
+    case A64EmitX64::CheckBitFlag::ZfNonZeroFails:
+        e.code.jnz(fail);
+        break;
+    case A64EmitX64::CheckBitFlag::CfZeroFails:
+        e.code.jnc(fail);
+        break;
+    case A64EmitX64::CheckBitFlag::None:
         e.code.cmp(e.CheckBitAddress(), u8(0));
+        e.code.jz(fail);
+        break;
     }
-    e.code.jz(fail);
     e.EmitLeafTerminal(terminal.then_, initial_location, is_single_step);
     e.code.L(fail);
     e.EmitLeafTerminal(terminal.else_, initial_location, is_single_step);

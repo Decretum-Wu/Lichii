@@ -160,8 +160,14 @@ public:
     /// Byte offset mask of a set (or entry) in fast_dispatch_table.
     u32 fast_dispatch_table_mask = 0;
     size_t fast_dispatch_set_size = 1;
-    /// EmitA64SetCheckBit left the check bit in ZF for the CheckBit terminal.
-    bool check_bit_in_zf = false;
+    enum class CheckBitFlag : u8 {
+        None,
+        ZfZeroFails,     // jz fail  (test bit, bit or test r, 1<<b)
+        ZfNonZeroFails,  // jnz fail (test r, r for IsZero)
+        CfZeroFails,     // jnc fail (bt r, b for TestBit >= 32)
+    };
+    /// EmitA64SetCheckBit left the check bit in host flags for the CheckBit terminal.
+    CheckBitFlag check_bit_flag = CheckBitFlag::None;
     /// host_call_return: the guest return address of the block's BL/BLR, pushed as a host call
     /// frame right before the terminal.
     std::optional<IR::LocationDescriptor> call_return_target;

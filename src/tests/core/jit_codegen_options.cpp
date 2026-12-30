@@ -1126,4 +1126,103 @@ TEST_CASE("A64 integer_codegen matches baseline across forwarding, zext, scaled 
     CHECK(s3_base == s3_opt);
     CHECK((s3_opt.regs[4] >> 32) == 0);
 }
+
+TEST_CASE("A64 fp_codegen matches baseline across DN=0 NaN upper lanes, FCMP, CheckBit and SIMD",
+          "[jit_codegen_options][fp_codegen]") {
+    auto run = [](bool opt_v2, u32 fpcr, const std::vector<u32>& code, std::array<u64, 31> regs,
+                  std::array<Vector, 32> vecs) {
+        RandomBlockEnv env;
+        env.code = code;
+        env.code_start = 0x1000;
+        ExclusiveMonitor monitor{1};
+        A64::UserConfig cfg{};
+        cfg.callbacks = &env;
+        cfg.global_monitor = &monitor;
+        cfg.enable_cycle_counting = false;
+        EnableCodegenOptions(cfg);
+        cfg.fp_codegen = opt_v2;
+        A64::Jit jit{cfg};
+        env.jit = &jit;
+        jit.SetRegisters(regs);
+        jit.SetVectors(vecs);
+        jit.SetFpcr(fpcr);
+        jit.SetFpsr(0);
+        jit.SetPC(env.code_start);
+        jit.Run();
+        return Capture(jit, env.memory);
+    };
+
+    // 1. DN=0 scalar FADD/FMUL 32 & 64 with QNaN + SNaN where op2 has dirty upper lanes!
+    std::array<u64, 31> regs{};
+    std::array<Vector, 32> vecs{};
+    vecs[0] = {0xDEAD'BEEF'7FC0'0001ULL, 0xCAFE'BABE'1234'5678ULL}; // QNaN S0 + dirty upper
+    vecs[1] = {0xABCD'EF01'7F80'0002ULL, 0x9988'7766'5544'3322ULL}; // SNaN S1 + dirty upper
+    vecs[2] = {0x7FF8'0000'0000'0001ULL, 0x1111'2222'3333'4444ULL}; // QNaN D2 + dirty upper
+    vecs[3] = {0x7FF0'0000'0000'0002ULL, 0x5555'6666'7777'8888ULL}; // SNaN D3 + dirty upper
+    vecs[4] = {0x3F80'0000'4000'0000ULL, 0x4040'0000'4080'0000ULL}; // {2.0, 1.0, 4.0, 3.0}
+    const std::vector<u32> p_fp{
+        0x1E212805U, // FADD S5, S0, S1 (QNaN + SNaN, DN=0: must silence SNaN & zero upper 96b)
+        0x1E632846U, // FADD D6, D2, D3 (QNaN + SNaN, DN=0: must silence SNaN & zero upper 64b)
+        0x1E240887U, // FMUL S7, S4, S4 (dirty upper on input S4 -> must zero upper 96b)
+        0x1E2728E8U, // FADD S8, S7, S7 (clean upper S7 -> elided vinsertps)
+        0x6E24D489U, // FADDP V9.4S, V4.4S, V4.4S
+        0x6E0C0C8AU, // INS V10.S[1], V4.S[3] (XMM lane-to-lane without GPR roundtrip)
+        0x4E1C048BU, // DUP V11.4S, V4.S[3] (non-destructive vpshufd, V4 stays live)
+        0x1E242080U, // FCMP S4, S4 (EQ)
+        Svc0,
+    };
+    for (u32 fpcr : {0x00000000U, 0x02000000U, 0x01000000U, 0x03000000U}) {
+        const auto s_base = run(false, fpcr, p_fp, regs, vecs);
+        const auto s_opt = run(true, fpcr, p_fp, regs, vecs);
+        CHECK(s_base == s_opt);
+        CHECK((s_opt.vecs[5][0] >> 32) == 0);
+        CHECK(s_opt.vecs[5][1] == 0);
+        CHECK(s_opt.vecs[6][1] == 0);
+    }
+
+    // 2. FCMP all 4 outcomes (<, >, ==, NaN) + trailing flag-neutral store before B.cond
+    for (auto [a, b] : std::array<std::pair<u64, u64>, 4>{{{0x3F800000ULL, 0x40000000ULL},
+                                                           {0x40000000ULL, 0x3F800000ULL},
+                                                           {0x3F800000ULL, 0x3F800000ULL},
+                                                           {0x7FC00001ULL, 0x3F800000ULL}}}) {
+        vecs[0] = {a, 0};
+        vecs[1] = {b, 0};
+        regs[0] = 0x1234;
+        const std::vector<u32> p_cmp{
+            0x1E212000U, // FCMP S0, S1
+            0xAA0003E1U, // MOV X1, X0 (flag-neutral store between FCMP and B.LT)
+            0x5400004BU, // B.LT +8
+            0xD2800022U, // MOV X2, #1
+            Svc0,
+        };
+        CHECK(run(false, 0, p_cmp, regs, vecs) == run(true, 0, p_cmp, regs, vecs));
+    }
+
+    // 3. CBZ/CBNZ/TBZ/TBNZ across bit 0, 7, 8, 31, 32, 63 + non-destructive SXTW/UXTB
+    for (u64 v : {0ULL, 1ULL, 0x80ULL, 0x100ULL, 0x8000'0000ULL, 0x1'0000'0000ULL,
+                  0x8000'0000'0000'0000ULL}) {
+        regs[0] = v;
+        for (u32 br : {
+                 0x34000040U, // CBZ W0, +8
+                 0xB4000040U, // CBZ X0, +8
+                 0x35000040U, // CBNZ W0, +8
+                 0xB5000040U, // CBNZ X0, +8
+                 0x36000040U, // TBZ W0, #0, +8
+                 0x36380040U, // TBZ W0, #7, +8
+                 0x36400040U, // TBZ W0, #8, +8
+                 0x36F80040U, // TBZ W0, #31, +8
+                 0xB6000040U, // TBZ X0, #32, +8
+                 0xB7F80040U, // TBNZ X0, #63, +8
+             }) {
+            const std::vector<u32> p_br{
+                0x93407C01U, // SXTW X1, W0 (X0 stays live!)
+                0x53001C02U, // UXTB W2, W0 (X0 stays live!)
+                br,
+                0xD2800023U, // MOV X3, #1
+                Svc0,
+            };
+            CHECK(run(false, 0, p_br, regs, vecs) == run(true, 0, p_br, regs, vecs));
+        }
+    }
+}
 #endif

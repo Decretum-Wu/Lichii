@@ -224,6 +224,16 @@ bool IsZeroExtendedU8Producer(IR::Inst* inst) noexcept;
 bool IsZeroExtendedU16Producer(IR::Inst* inst) noexcept;
 bool IsZeroExtendedU32Producer(IR::Inst* inst, bool extended = false) noexcept;
 
+/// True when an XMM-resident value is guaranteed to have bits [127:32] cleared.
+bool HasZeroUpper96BitsInXmm(const IR::Inst* inst, bool allow_dn0_fp = false, int depth = 0) noexcept;
+
+/// True when an XMM-resident value is guaranteed to have bits [127:64] cleared.
+bool HasZeroUpper64BitsInXmm(const IR::Inst* inst, bool allow_dn0_fp = false, int depth = 0) noexcept;
+
+inline std::vector<DeferredEmit>& ColdDeferredEmits(BlockOfCode& code, EmitContext& ctx) {
+    return code.fp_codegen && code.HasFarCode() ? ctx.far_deferred_emits : ctx.deferred_emits;
+}
+
 class EmitX64 {
 public:
     struct BlockDescriptor {

@@ -56,6 +56,14 @@ void EmitX64::EmitPack2x64To1x128(EmitContext& ctx, IR::Inst* inst) {
 void EmitX64::EmitLeastSignificantWord(EmitContext& ctx, IR::Inst* inst) {
     auto args = ctx.reg_alloc.GetArgumentInfo(inst);
 
+    if (code.fp_codegen && !args[0].IsLastUse(ctx.reg_alloc)) {
+        const Xbyak::Reg64 src = ctx.reg_alloc.UseGpr(code, args[0]);
+        const Xbyak::Reg64 res = ctx.reg_alloc.ScratchGpr(code);
+        code.mov(res.cvt32(), src.cvt32());
+        ctx.reg_alloc.DefineValue(code, inst, res);
+        return;
+    }
+
     // TODO: DefineValue directly on Argument
     const Xbyak::Reg64 res = ctx.reg_alloc.UseScratchGpr(code, args[0]);
     code.mov(res.cvt32(), res.cvt32());
@@ -1594,6 +1602,13 @@ void EmitX64::EmitNot64(EmitContext& ctx, IR::Inst* inst) {
 
 void EmitX64::EmitSignExtendByteToWord(EmitContext& ctx, IR::Inst* inst) {
     auto args = ctx.reg_alloc.GetArgumentInfo(inst);
+    if (code.fp_codegen && !args[0].IsLastUse(ctx.reg_alloc)) {
+        const Xbyak::Reg64 src = ctx.reg_alloc.UseGpr(code, args[0]);
+        const Xbyak::Reg64 result = ctx.reg_alloc.ScratchGpr(code);
+        code.movsx(result.cvt32(), src.cvt8());
+        ctx.reg_alloc.DefineValue(code, inst, result);
+        return;
+    }
     const Xbyak::Reg64 result = ctx.reg_alloc.UseScratchGpr(code, args[0]);
     code.movsx(result.cvt32(), result.cvt8());
     ctx.reg_alloc.DefineValue(code, inst, result);
@@ -1601,6 +1616,13 @@ void EmitX64::EmitSignExtendByteToWord(EmitContext& ctx, IR::Inst* inst) {
 
 void EmitX64::EmitSignExtendHalfToWord(EmitContext& ctx, IR::Inst* inst) {
     auto args = ctx.reg_alloc.GetArgumentInfo(inst);
+    if (code.fp_codegen && !args[0].IsLastUse(ctx.reg_alloc)) {
+        const Xbyak::Reg64 src = ctx.reg_alloc.UseGpr(code, args[0]);
+        const Xbyak::Reg64 result = ctx.reg_alloc.ScratchGpr(code);
+        code.movsx(result.cvt32(), src.cvt16());
+        ctx.reg_alloc.DefineValue(code, inst, result);
+        return;
+    }
     const Xbyak::Reg64 result = ctx.reg_alloc.UseScratchGpr(code, args[0]);
     code.movsx(result.cvt32(), result.cvt16());
     ctx.reg_alloc.DefineValue(code, inst, result);
@@ -1608,6 +1630,13 @@ void EmitX64::EmitSignExtendHalfToWord(EmitContext& ctx, IR::Inst* inst) {
 
 void EmitX64::EmitSignExtendByteToLong(EmitContext& ctx, IR::Inst* inst) {
     auto args = ctx.reg_alloc.GetArgumentInfo(inst);
+    if (code.fp_codegen && !args[0].IsLastUse(ctx.reg_alloc)) {
+        const Xbyak::Reg64 src = ctx.reg_alloc.UseGpr(code, args[0]);
+        const Xbyak::Reg64 result = ctx.reg_alloc.ScratchGpr(code);
+        code.movsx(result.cvt64(), src.cvt8());
+        ctx.reg_alloc.DefineValue(code, inst, result);
+        return;
+    }
     const Xbyak::Reg64 result = ctx.reg_alloc.UseScratchGpr(code, args[0]);
     code.movsx(result.cvt64(), result.cvt8());
     ctx.reg_alloc.DefineValue(code, inst, result);
@@ -1615,6 +1644,13 @@ void EmitX64::EmitSignExtendByteToLong(EmitContext& ctx, IR::Inst* inst) {
 
 void EmitX64::EmitSignExtendHalfToLong(EmitContext& ctx, IR::Inst* inst) {
     auto args = ctx.reg_alloc.GetArgumentInfo(inst);
+    if (code.fp_codegen && !args[0].IsLastUse(ctx.reg_alloc)) {
+        const Xbyak::Reg64 src = ctx.reg_alloc.UseGpr(code, args[0]);
+        const Xbyak::Reg64 result = ctx.reg_alloc.ScratchGpr(code);
+        code.movsx(result.cvt64(), src.cvt16());
+        ctx.reg_alloc.DefineValue(code, inst, result);
+        return;
+    }
     const Xbyak::Reg64 result = ctx.reg_alloc.UseScratchGpr(code, args[0]);
     code.movsx(result.cvt64(), result.cvt16());
     ctx.reg_alloc.DefineValue(code, inst, result);
@@ -1622,6 +1658,13 @@ void EmitX64::EmitSignExtendHalfToLong(EmitContext& ctx, IR::Inst* inst) {
 
 void EmitX64::EmitSignExtendWordToLong(EmitContext& ctx, IR::Inst* inst) {
     auto args = ctx.reg_alloc.GetArgumentInfo(inst);
+    if (code.fp_codegen && !args[0].IsLastUse(ctx.reg_alloc)) {
+        const Xbyak::Reg64 src = ctx.reg_alloc.UseGpr(code, args[0]);
+        const Xbyak::Reg64 result = ctx.reg_alloc.ScratchGpr(code);
+        code.movsxd(result.cvt64(), src.cvt32());
+        ctx.reg_alloc.DefineValue(code, inst, result);
+        return;
+    }
     const Xbyak::Reg64 result = ctx.reg_alloc.UseScratchGpr(code, args[0]);
     code.movsxd(result.cvt64(), result.cvt32());
     ctx.reg_alloc.DefineValue(code, inst, result);
@@ -1632,6 +1675,13 @@ void EmitX64::EmitZeroExtendByteToWord(EmitContext& ctx, IR::Inst* inst) {
     if (code.integer_codegen && code.elide_redundant_zext && !args[0].IsImmediate() &&
         IsZeroExtendedU8Producer(args[0].GetInst()) && args[0].IsInGpr(ctx.reg_alloc)) {
         ctx.reg_alloc.DefineValue(code, inst, args[0]);
+        return;
+    }
+    if (code.fp_codegen && !args[0].IsLastUse(ctx.reg_alloc)) {
+        const Xbyak::Reg64 src = ctx.reg_alloc.UseGpr(code, args[0]);
+        const Xbyak::Reg64 result = ctx.reg_alloc.ScratchGpr(code);
+        code.movzx(result.cvt32(), src.cvt8());
+        ctx.reg_alloc.DefineValue(code, inst, result);
         return;
     }
     const Xbyak::Reg64 result = ctx.reg_alloc.UseScratchGpr(code, args[0]);
@@ -1646,6 +1696,13 @@ void EmitX64::EmitZeroExtendHalfToWord(EmitContext& ctx, IR::Inst* inst) {
     if (code.integer_codegen && code.elide_redundant_zext && !args[0].IsImmediate() &&
         IsZeroExtendedU16Producer(args[0].GetInst()) && args[0].IsInGpr(ctx.reg_alloc)) {
         ctx.reg_alloc.DefineValue(code, inst, args[0]);
+        return;
+    }
+    if (code.fp_codegen && !args[0].IsLastUse(ctx.reg_alloc)) {
+        const Xbyak::Reg64 src = ctx.reg_alloc.UseGpr(code, args[0]);
+        const Xbyak::Reg64 result = ctx.reg_alloc.ScratchGpr(code);
+        code.movzx(result.cvt32(), src.cvt16());
+        ctx.reg_alloc.DefineValue(code, inst, result);
         return;
     }
     const Xbyak::Reg64 result = ctx.reg_alloc.UseScratchGpr(code, args[0]);
@@ -1713,9 +1770,20 @@ void EmitX64::EmitZeroExtendWordToLong(EmitContext& ctx, IR::Inst* inst) {
     }
     if (!args[0].IsImmediate() && args[0].IsInXmm(ctx.reg_alloc) &&
         code.HasHostFeature(HostFeature::SSE41)) {
+        if (code.fp_codegen && HasZeroUpper96BitsInXmm(args[0].GetInst(), true)) {
+            ctx.reg_alloc.DefineValue(code, inst, args[0]);
+            return;
+        }
         if (code.elide_redundant_zext && ctx.FPCR().DN() &&
             HasZeroUpperLanes(args[0].GetInst())) {
             ctx.reg_alloc.DefineValue(code, inst, args[0]);
+            return;
+        }
+        if (code.fp_codegen && code.HasHostFeature(HostFeature::AVX) && !args[0].IsLastUse(ctx.reg_alloc)) {
+            const Xbyak::Xmm src = ctx.reg_alloc.UseXmm(code, args[0]);
+            const Xbyak::Xmm result = ctx.reg_alloc.ScratchXmm(code);
+            code.vinsertps(result, src, src, 0x0E);
+            ctx.reg_alloc.DefineValue(code, inst, result);
             return;
         }
         const Xbyak::Xmm result = ctx.reg_alloc.UseScratchXmm(code, args[0]);
@@ -1724,6 +1792,13 @@ void EmitX64::EmitZeroExtendWordToLong(EmitContext& ctx, IR::Inst* inst) {
         } else {
             code.insertps(result, result, 0x0E);
         }
+        ctx.reg_alloc.DefineValue(code, inst, result);
+        return;
+    }
+    if (code.fp_codegen && !args[0].IsLastUse(ctx.reg_alloc)) {
+        const Xbyak::Reg64 src = ctx.reg_alloc.UseGpr(code, args[0]);
+        const Xbyak::Reg64 result = ctx.reg_alloc.ScratchGpr(code);
+        code.mov(result.cvt32(), src.cvt32());
         ctx.reg_alloc.DefineValue(code, inst, result);
         return;
     }
@@ -1741,12 +1816,20 @@ void EmitX64::EmitZeroExtendLongToQuad(EmitContext& ctx, IR::Inst* inst) {
         const Xbyak::Xmm result = ctx.reg_alloc.ScratchXmm(code);
         code.movq(result, source);
         ctx.reg_alloc.DefineValue(code, inst, result);
+    } else if (code.fp_codegen && !args[0].IsImmediate() && args[0].IsInXmm(ctx.reg_alloc) &&
+               HasZeroUpper64BitsInXmm(args[0].GetInst(), true)) {
+        ctx.reg_alloc.DefineValue(code, inst, args[0]);
     } else if (!args[0].IsImmediate() && args[0].IsInXmm(ctx.reg_alloc) &&
                args[0].GetInst()->GetOpcode() == IR::Opcode::ZeroExtendWordToLong &&
                code.HasHostFeature(HostFeature::SSE41)) {
         ctx.reg_alloc.DefineValue(code, inst, args[0]);
     } else if (IsLoadInXmm(code, ctx, args[0], IR::Opcode::A64ReadMemory64)) {
         ctx.reg_alloc.DefineValue(code, inst, args[0]);
+    } else if (code.fp_codegen && code.HasHostFeature(HostFeature::AVX) && !args[0].IsLastUse(ctx.reg_alloc)) {
+        const Xbyak::Xmm src = ctx.reg_alloc.UseXmm(code, args[0]);
+        const Xbyak::Xmm result = ctx.reg_alloc.ScratchXmm(code);
+        code.vmovq(result, src);
+        ctx.reg_alloc.DefineValue(code, inst, result);
     } else {
         const Xbyak::Xmm result = ctx.reg_alloc.UseScratchXmm(code, args[0]);
         code.movq(result, result);

@@ -335,6 +335,12 @@ struct UserConfig {
     /// is one LEA that keeps its operands, and %rax is handed out after the callee-saved GPRs.
     bool integer_codegen = false;
 
+    /// x64 only. Shorter FP and vector code: three-operand AVX forms where the host has them, no
+    /// second clear of upper lanes known to be zero, lane reads that stay in an XMM register, NaN
+    /// handling in far code, and (with reuse_host_flags) FCMP, CBZ and TBZ fused with their branch
+    /// when only register writes lie in between.
+    bool fp_codegen = false;
+
     /// x64 only. Blocks do not save and set up %rbp as a frame pointer (nothing in the JIT
     /// reads it; Windows unwinding does not use it).
     bool omit_block_frame = false;

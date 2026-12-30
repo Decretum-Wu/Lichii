@@ -137,6 +137,7 @@ public:
     bool IsInGpr(RegAlloc& reg_alloc) const noexcept;
     bool IsInXmm(RegAlloc& reg_alloc) const noexcept;
     bool IsInMemory(RegAlloc& reg_alloc) const noexcept;
+    bool IsLastUse(const RegAlloc& reg_alloc) const noexcept;
 private:
     friend class RegAlloc;
     explicit Argument() {}
