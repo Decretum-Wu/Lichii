@@ -3378,35 +3378,38 @@ void PipelineCache::PrecacheShaders(u64 title_id, std::stop_token stop_loading,
         batch.Wait();
     }
     const size_t total_built = static_cast<size_t>(std::count(built.begin(), built.end(), u8{1}));
-    if (compute_pending && !skipped) {
+    std::function<void()> commit;
+    if (compute_pending && !skipped && !stop_loading.stop_requested()) {
         // Programs without a local memory layout count as done: the file records none, so no
-        // later precache translates them either.
+        // later precache translates them either. The marker follows a whole cache save, like the
+        // graphics one, so a partial save cannot leave it vouching for missing builds.
         if (const auto stamp_done = stamp(file_entries)) {
-            ShaderWarm::WriteWarmMarker(warm_file, *stamp_done);
+            commit = [warm_file, stamp_done = *stamp_done] {
+                ShaderWarm::WriteWarmMarker(warm_file, stamp_done);
+                std::error_code ignored;
+                std::filesystem::remove(ShaderWarm::WarmProgressPath(warm_file), ignored);
+            };
         }
-        std::filesystem::remove(ShaderWarm::WarmProgressPath(warm_file), ec);
-    }
-    std::function<void()> commit_progress;
-    if (compute_pending && skipped && current && persisted && total_built != 0 &&
-        !stop_loading.stop_requested()) {
+    } else if (compute_pending && skipped && current && persisted && total_built != 0 &&
+               !stop_loading.stop_requested()) {
         // A closed load saves no Vulkan pipeline cache below.
         for (size_t index = 0; index < jobs.size(); ++index) {
             if (built[index]) {
                 built_before.insert(job_keys[index]);
             }
         }
-        commit_progress = [warm_file, at = *current, keys = std::move(built_before)] {
+        commit = [warm_file, at = *current, keys = std::move(built_before)] {
             ShaderWarm::WriteWarmProgress(warm_file, at, keys);
         };
-        if (!vulkan_cache) {
-            commit_progress();
-            commit_progress = {};
-        }
     }
-    if (!stop_loading.stop_requested() && total_built != 0) {
+    if (commit && !stop_loading.stop_requested()) {
         // Without this, the builds reach the file only at the next boot, game change or clean
         // close, and are lost if the app ends otherwise.
-        QueueVulkanPipelineCacheSave(std::move(commit_progress));
+        if (driver_cache) {
+            commit();
+        } else if (vulkan_cache) {
+            QueueVulkanPipelineCacheSave(std::move(commit));
+        }
     }
     const double seconds =
         std::chrono::duration<double>(std::chrono::steady_clock::now() - begin).count();

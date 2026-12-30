@@ -7780,19 +7780,24 @@ QString GameTitleName(const std::string& game_path) {
 }
 /// The game's own shader_warm_states value, else the active global value.
 u32 EffectiveShaderWarmStates(u64 title_id) {
+    const u32 default_states = Settings::values.shader_warm_states.GetDefault();
+    const auto parse = [default_states](const std::string& text) -> u32 {
+        if (text.empty()) {
+            return default_states;
+        }
+        try {
+            return std::clamp(static_cast<u32>(std::stoll(text)), 1u, 32u);
+        } catch (const std::exception&) {
+            return default_states;
+        }
+    };
     if (title_id != 0) {
         if (const auto value = Config::LoadGameValue(fmt::format("{:016X}", title_id),
                                                      Settings::values.shader_warm_states)) {
-            char* end = nullptr;
-            errno = 0;
-            const unsigned long parsed = std::strtoul(value->c_str(), &end, 10);
-            if (errno == 0 && end != value->c_str() && *end == '\0' && parsed >= 1 &&
-                parsed <= 32) {
-                return static_cast<u32>(parsed);
-            }
+            return parse(*value);
         }
     }
-    return Settings::values.shader_warm_states.GetValue();
+    return Settings::values.shader_warm_states.GetValue(true);
 }
 } // namespace
 

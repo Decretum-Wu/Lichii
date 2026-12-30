@@ -666,7 +666,8 @@ Result BuildWarmFilesWith(Core::System& system, const fs::path& game_path, u64 t
         caches = FindRuntimeCaches(TitleDir(title_id));
     }
     const u32 state_variants =
-        options.state_variants.value_or(Settings::values.shader_warm_states.GetValue());
+        options.state_variants ? *options.state_variants
+                               : Settings::values.shader_warm_states.GetValue();
     RuntimeStats stats = ReadRuntimeStats(caches, state_variants);
     if (!options.runtime_caches && stats.occurrences == 0 && !caches.empty()) {
         // A cache without graphics records (a v2 log unreadable or with only compute so far, or
