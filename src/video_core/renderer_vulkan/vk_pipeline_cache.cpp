@@ -560,12 +560,11 @@ std::vector<u32> ComputeModuleCode(std::span<const u32> code, u64 shader_hash) {
 /// Also keeps the SPIR-V, compressed, for frame dumps.
 vk::ShaderModule MakeComputeModule(const Device& device, std::span<const u32> code, u64 shader_hash,
                                    std::vector<u8>& kept_spirv) {
-    kept_spirv = Common::Compression::CompressDataZSTD(reinterpret_cast<const u8*>(code.data()),
-                                                       code.size() * sizeof(u32), 1);
-    device.SaveShader(code);
-    // Saved as emitted, built from ComputeModuleCode's words
-    vk::ShaderModule spv_module{
-        BuildGuestShader(device, ComputeModuleCode(code, shader_hash), shader_hash)};
+    const std::vector<u32> module_code = ComputeModuleCode(code, shader_hash);
+    kept_spirv = Common::Compression::CompressDataZSTD(
+        reinterpret_cast<const u8*>(module_code.data()), module_code.size() * sizeof(u32), 1);
+    device.SaveShader(module_code);
+    vk::ShaderModule spv_module{BuildGuestShader(device, module_code, shader_hash)};
 
     // Text log + .spv dump. Same split as the graphics path.
     const bool should_log = GPU::Logging::IsActive();
@@ -1809,11 +1808,16 @@ void PipelineCache::LoadDiskResources(u64 title_id, std::stop_token stop_loading
         vulkan_pipeline_cache =
             LoadVulkanPipelineCache(vulkan_pipeline_cache_filename, CACHE_VERSION);
         if (!vulkan_pipeline_cache_restored) {
-            // The precache progress names builds the lost cache held. Dropped before the empty
-            // cache is saved, which would make the progress readable again at the next boot.
+            // The precache progress and graphics completion markers name builds the lost cache
+            // held. Dropped before the empty cache is saved, which would make them readable again
+            // at the next boot.
             std::error_code ec;
             std::filesystem::remove(
                 ShaderWarm::WarmProgressPath(ShaderWarm::ComputeWarmPath(title_id)), ec);
+            const auto graphics_file = ShaderWarm::GraphicsWarmPath(title_id);
+            std::filesystem::remove(ShaderWarm::WarmMarkerPath(graphics_file), ec);
+            std::filesystem::remove(
+                ShaderWarm::WarmMarkerPath(ShaderWarm::WarmRetryPath(graphics_file)), ec);
         }
     }
     if (boot_lock.Held() && !Common::FS::NewFile(boot_marker)) {
@@ -2819,7 +2823,7 @@ size_t PipelineCache::PrecacheGraphicsWarm(u64 title_id, size_t num_threads, siz
                                            const VideoCore::DiskResourceLoadCallback& callback,
                                            bool& skipped) {
     namespace ShaderWarm = VideoCommon::ShaderWarm;
-    if (!device.IsExtGraphicsPipelineLibrarySupported()) {
+    if (!device.IsExtGraphicsPipelineLibraryEnabled()) {
         return 0;
     }
     const std::filesystem::path warm_file = ShaderWarm::GraphicsWarmPath(title_id);
@@ -3076,7 +3080,7 @@ void PipelineCache::PrecacheShaders(u64 title_id, std::stop_token stop_loading,
     const bool vulkan_cache = use_vulkan_pipeline_cache && !vulkan_pipeline_cache_filename.empty();
     const bool persisted = driver_cache || vulkan_cache;
     const bool progress_kept = driver_cache || (vulkan_cache && vulkan_pipeline_cache_restored);
-    const bool libraries_supported = device.IsExtGraphicsPipelineLibrarySupported();
+    const bool libraries_supported = device.IsExtGraphicsPipelineLibraryEnabled();
     const bool low_only = device.GetDriverID() == VK_DRIVER_ID_NVIDIA_PROPRIETARY &&
                           !pipeline_binaries &&
                           (title_id == Settings::KirbyAirRidersProgramId ||
@@ -3220,7 +3224,7 @@ void PipelineCache::PrecacheShaders(u64 title_id, std::stop_token stop_loading,
         }
     }
     const bool graphics_warm_pending = [&] {
-        if (!device.IsExtGraphicsPipelineLibrarySupported()) {
+        if (!device.IsExtGraphicsPipelineLibraryEnabled()) {
             return false;
         }
         const auto graphics_file = ShaderWarm::GraphicsWarmPath(title_id);
@@ -3781,7 +3785,7 @@ VideoCommon::DepthFeedback PipelineCache::CurrentDepthFeedback() const noexcept 
 PipelineCache::WarmResult PipelineCache::WarmGraphicsLibraries(
     ShaderPools& pools, const GraphicsPipelineCacheKey& key,
     std::span<Shader::Environment* const> envs) {
-    if (!device.IsExtGraphicsPipelineLibrarySupported()) {
+    if (!device.IsExtGraphicsPipelineLibraryEnabled()) {
         return WarmResult::Unbuildable;
     }
     pools.ReleaseContents();
@@ -3798,7 +3802,7 @@ void PipelineCache::TickFrame(bool allow_evict) {
     ++frame_count;
     native_wait_budget_us =
         static_cast<s64>(Settings::values.native_pipeline_wait_ms.GetValue()) * 1000;
-    if (device.IsExtGraphicsPipelineLibrarySupported()) {
+    if (device.IsExtGraphicsPipelineLibraryEnabled()) {
         graphics_libraries.Report();
     }
     HarvestReadyAsyncGraphicsBuilds();
@@ -3814,7 +3818,7 @@ void PipelineCache::TickFrame(bool allow_evict) {
     constexpr u64 EvictCheckFrames = 600;
     if (allow_evict && frame_count % EvictCheckFrames == 0) {
         EvictUnusedPipelines();
-        if (device.IsExtGraphicsPipelineLibrarySupported()) {
+        if (device.IsExtGraphicsPipelineLibraryEnabled()) {
             // The libraries of pipelines destroyed since the last check (an evicted pipeline
             // goes once the GPU is done with it, above).
             graphics_libraries.PruneUnused();
@@ -4226,7 +4230,7 @@ std::unique_ptr<GraphicsPipeline> PipelineCache::CreateGraphicsPipeline(
     }
     const auto determine_use_libraries = [&](const auto& progs,
                                              const Shader::IR::Program* layer_source) -> bool {
-        if (!device.IsExtGraphicsPipelineLibrarySupported() || key.state.xfb_enabled != 0) {
+        if (!device.IsExtGraphicsPipelineLibraryEnabled() || key.state.xfb_enabled != 0) {
             return false;
         }
         if (key.unique_hashes[Maxwell::MaxShaderProgram - 1] == 0 && !libraries_only) {

@@ -1000,9 +1000,6 @@ Result BuildWarmFilesWith(Core::System& system, const fs::path& game_path, u64 t
     for (auto& archive : archives) {
         archive.file = nullptr;
     }
-    // A new file: the count of the old one no longer applies, and its marker only when the
-    // contents changed (the marker also carries the driver and variant, checked at boot).
-    DropStaleWarmMarker(compute_path, compute_tmp);
     effects.clear();
     dictionary_pack = nullptr;
     game.romfs.clear();
@@ -1112,6 +1109,7 @@ Result BuildWarmFilesWith(Core::System& system, const fs::path& game_path, u64 t
                 report(StageWriting, done, patches.size());
             }
         }
+        patch.close();
         if (!patch) {
             return fail("Writing the precache files failed");
         }
@@ -1120,15 +1118,17 @@ Result BuildWarmFilesWith(Core::System& system, const fs::path& game_path, u64 t
     if (stop.stop_requested()) {
         return fail("Stopped");
     }
-    // New files: the markers and counts of the old ones no longer apply. Each is removed right
-    // before its file is replaced, so a failed replacement leaves the other file's marker intact.
+    // New files: the markers and counts of the old ones no longer apply. Each marker is dropped
+    // only when the finalized contents differ, right before its file is replaced, so an
+    // identical rebuild keeps it and a failed replacement leaves the other marker intact.
     std::error_code ignored;
+    DropStaleWarmMarker(compute_path, compute_tmp);
     fs::remove(WarmCountPath(compute_path), ignored);
     fs::rename(compute_tmp, compute_path, ec);
     if (ec) {
         return fail("Cannot replace " + Common::FS::PathToUTF8String(compute_path));
     }
-    fs::remove(WarmMarkerPath(graphics_path), ignored);
+    DropStaleWarmMarker(graphics_path, graphics_tmp);
     fs::remove(WarmCountPath(graphics_path), ignored);
     fs::rename(graphics_tmp, graphics_path, ec);
     if (ec) {

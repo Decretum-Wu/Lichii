@@ -649,7 +649,7 @@ PipelineCache::Impl::Impl(const Device& device_, PipelineCacheOptions options_)
                                                        Common::ThreadPlacement::Background));
     }
     if (options.graphics_pipeline_library) {
-        if (device.IsExtGraphicsPipelineLibrarySupported()) {
+        if (device.IsExtGraphicsPipelineLibraryEnabled()) {
             library_cache = std::make_shared<GraphicsPipelineLibraryCache>(device);
             gpl_dynamic_fixed = device.IsExtExtendedDynamicStateSupported() &&
                                 device.IsExtExtendedDynamicState2Supported();

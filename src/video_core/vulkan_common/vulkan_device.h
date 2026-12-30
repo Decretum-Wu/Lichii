@@ -419,16 +419,6 @@ public:
         return extensions.draw_indirect_count;
     }
 
-    bool IsExtGraphicsPipelineLibrarySupported() const {
-        return extensions.graphics_pipeline_library;
-    }
-
-    /// Whether pipelines linked from graphics pipeline libraries without link time optimization
-    /// draw correctly. The enabled drivers support fast linking; AMD's proprietary driver does not.
-    bool CanFastLinkGraphicsLibraries() const {
-        return GetDriverID() != VK_DRIVER_ID_AMD_PROPRIETARY;
-    }
-
     const VkPhysicalDeviceMeshShaderPropertiesEXT& MeshShaderProperties() const {
         return properties.mesh_shader;
     }
@@ -1546,6 +1536,12 @@ FN_MAX_LIMIT_LIST
 
     bool IsExtGraphicsPipelineLibraryEnabled() const {
         return extensions.graphics_pipeline_library;
+    }
+
+    /// Whether pipelines linked from graphics pipeline libraries without link time optimization
+    /// draw correctly. The enabled drivers support fast linking; AMD's proprietary driver does not.
+    bool CanFastLinkGraphicsLibraries() const {
+        return GetDriverID() != VK_DRIVER_ID_AMD_PROPRIETARY;
     }
 
     /// Returns true if the device supports VK_KHR_maintenance5.
