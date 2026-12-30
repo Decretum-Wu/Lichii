@@ -243,6 +243,7 @@ A64EmitX64::A64EmitX64(BlockOfCode& code, A64::UserConfig conf, A64::Jit* jit_in
     }
     code.fp_memory_in_xmm = conf.fp_memory_in_xmm;
     code.elide_redundant_zext = conf.elide_redundant_zext;
+    code.integer_codegen = conf.integer_codegen;
     if (conf.far_code) {
         code.EnableFarCode(conf.code_cache_size / 4);
     }
@@ -345,7 +346,8 @@ A64EmitX64::BlockDescriptor A64EmitX64::Emit(IR::Block& block, std::atomic<u8>* 
             gprs.reset(size_t(HostLoc::R14));
         return gprs;
     }(), any_xmm, conf.spill_to_free_gpr, conf.scratch_copy_to_free_reg,
-       HostCallReturn(conf) ? std::optional<s32>{s32(offsetof(A64JitState, spill))} : std::nullopt);
+       HostCallReturn(conf) ? std::optional<s32>{s32(offsetof(A64JitState, spill))} : std::nullopt,
+       conf.integer_codegen);
 
     deferred_emits.clear();
     far_deferred_emits.clear();
@@ -390,6 +392,46 @@ A64EmitX64::BlockDescriptor A64EmitX64::Emit(IR::Block& block, std::atomic<u8>* 
                 continue;
             }
             code.folded_address_adds.emplace_back(add, static_cast<s32>(disp));
+        }
+    }
+
+    code.folded_scaled_shifts.clear();
+    if (conf.integer_codegen) {
+        for (auto& inst : block.instructions) {
+            const auto op = inst.GetOpcode();
+            if (op != IR::Opcode::Add64 && op != IR::Opcode::Add32) {
+                continue;
+            }
+            if (inst.HasAssociatedPseudoOperation()) {
+                continue;
+            }
+            const IR::Value carry = inst.GetArg(2);
+            if (!carry.IsImmediate() || carry.GetU1()) {
+                continue;
+            }
+            if (op == IR::Opcode::Add64 && !code.folded_address_adds.empty() && code.FoldedAddressDisp(&inst)) {
+                continue;
+            }
+            const auto expected_shl = op == IR::Opcode::Add64 ? IR::Opcode::LogicalShiftLeft64 : IR::Opcode::LogicalShiftLeft32;
+            for (size_t idx = 0; idx < 2; ++idx) {
+                const IR::Value other = inst.GetArg(1 - idx);
+                const IR::Value cand = inst.GetArg(idx);
+                if (other.IsImmediate() || cand.IsImmediate()) {
+                    continue;
+                }
+                IR::Inst* const shl = cand.GetInst();
+                if (shl->GetOpcode() != expected_shl || shl->UseCount() != 1 || shl->HasAssociatedPseudoOperation()) {
+                    continue;
+                }
+                if (shl->GetArg(0).IsImmediate() || !shl->GetArg(1).IsImmediate()) {
+                    continue;
+                }
+                const u8 shift = shl->GetArg(1).GetU8();
+                if (shift >= 1 && shift <= 3) {
+                    code.folded_scaled_shifts.emplace_back(shl, static_cast<u8>(1u << shift));
+                    break;
+                }
+            }
         }
     }
 
@@ -547,6 +589,7 @@ finish_this_inst:
         EmitTerminal(block.terminal, location, ctx.IsSingleStep());
     }
     code.folded_address_adds.clear();
+    code.folded_scaled_shifts.clear();
     code.nzcv_flags_pos = nullptr;
     code.nzcv_live_pos = nullptr;
     check_bit_in_zf = false;
@@ -887,7 +930,10 @@ void A64EmitX64::EmitA64SetW(A64EmitContext& ctx, IR::Inst* inst) {
     const auto addr = qword[code.ABI_JIT_PTR + offsetof(A64JitState, reg) + sizeof(u64) * static_cast<size_t>(reg)];
     if (args[1].FitsInImmediateS32()) {
         code.mov(addr, args[1].GetImmediateS32());
-    } else if (conf.elide_redundant_zext && !args[1].IsImmediate() && IsZeroExtendedU32Producer(args[1].GetInst())) {
+    } else if (conf.integer_codegen && args[1].IsImmediate()) {
+        const Xbyak::Reg64 to_store = ctx.reg_alloc.UseGpr(code, args[1]);
+        code.mov(addr, to_store);
+    } else if (conf.elide_redundant_zext && !args[1].IsImmediate() && IsZeroExtendedU32Producer(args[1].GetInst(), conf.integer_codegen)) {
         const Xbyak::Reg64 to_store = ctx.reg_alloc.UseGpr(code, args[1]);
         code.mov(addr, to_store);
     } else {

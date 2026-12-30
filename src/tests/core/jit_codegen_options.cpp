@@ -1054,4 +1054,76 @@ TEST_CASE("A64 reciprocal estimates ignore inactive lanes",
         }
     }
 }
+
+TEST_CASE("A64 integer_codegen matches baseline across forwarding, zext, scaled LEA and LSE",
+          "[jit_codegen_options][integer_codegen]") {
+    auto run = [](bool on, const std::vector<u32>& code, std::array<u64, 31> regs,
+                  std::map<u64, u8> mem) {
+        RandomBlockEnv env;
+        env.code = code;
+        env.code_start = 0x1000;
+        env.memory = std::move(mem);
+        ExclusiveMonitor monitor{1};
+        A64::UserConfig cfg{};
+        cfg.callbacks = &env;
+        cfg.global_monitor = &monitor;
+        cfg.enable_cycle_counting = false;
+        EnableCodegenOptions(cfg);
+        cfg.integer_codegen = on;
+        A64::Jit jit{cfg};
+        env.jit = &jit;
+        jit.SetRegisters(regs);
+        jit.SetPC(env.code_start);
+        jit.Run();
+        return Capture(jit, env.memory);
+    };
+
+    std::array<u64, 31> regs{};
+    regs[0] = 0x2000;
+    regs[1] = 0xDEAD'BEEF'0000'0005ULL;
+    regs[2] = 0xCAFE'BABE'FFFF'FFFCULL;
+    regs[3] = 0x1122'3344'5566'7788ULL;
+    std::map<u64, u8> mem{{0x2000, 0xAB}, {0x2001, 0xCD}, {0x2002, 0xEF}, {0x2003, 0x80}};
+
+    // 1. SetW -> GetX (reg and imm) + UXTW scaled add + LDRB/LDRH zext + SetW 0xFFFFFFFF
+    const std::vector<u32> p1{
+        0x39400004U, // LDRB W4, [X0]
+        0x79400005U, // LDRH W5, [X0]
+        0x0B040026U, // ADD W6, W1, W4
+        0x8B060C07U, // ADD X7, X0, X6, LSL #3
+        0x8B264C08U, // ADD X8, X0, W6, UXTW #3
+        0x52800029U, // MOV W9, #1
+        0x9AC4212AU, // LSL X10, X9, X4
+        0x1280000BU, // MOV W11, #0xFFFFFFFF
+        0x8B0B080CU, // ADD X12, X0, X11, LSL #2
+        0x8B01042DU, // ADD X13, X1, X1, LSL #1 (self alias)
+        0x0B02084EU, // ADD W14, W2, W2, LSL #2 (32-bit dirty upper bits)
+        Svc0,
+    };
+    CHECK(run(false, p1, regs, mem) == run(true, p1, regs, mem));
+
+    // 2. GetW -> GetX must NOT zero-extend X1 (high 32 bits must survive!)
+    const std::vector<u32> p2{
+        0x0B010024U, // ADD W4, W1, W1 (reads W1 via GetW)
+        0x8B010065U, // ADD X5, X3, X1 (reads X1 via GetX; must see 0xDEADBEEF upper half)
+        Svc0,
+    };
+    const auto s2_base = run(false, p2, regs, mem);
+    const auto s2_opt = run(true, p2, regs, mem);
+    CHECK(s2_base == s2_opt);
+    CHECK((s2_opt.regs[5] >> 32) != 0);
+
+    // 3. 32-bit LSE CAS with dirty upper 32 bits in expected (must zero-extend result on success!)
+    regs[4] = 0xDEAD'BEEF'80EF'CDABULL; // matches low 32 bits of mem[0x2000]
+    regs[5] = 0x1234'5678'0000'0042ULL;
+    const std::vector<u32> p3{
+        0x88A47C05U, // CAS W4, W5, [X0]
+        0x8B040066U, // ADD X6, X3, X4
+        Svc0,
+    };
+    const auto s3_base = run(false, p3, regs, mem);
+    const auto s3_opt = run(true, p3, regs, mem);
+    CHECK(s3_base == s3_opt);
+    CHECK((s3_opt.regs[4] >> 32) == 0);
+}
 #endif

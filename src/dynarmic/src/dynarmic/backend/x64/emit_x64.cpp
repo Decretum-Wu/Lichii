@@ -71,8 +71,48 @@ void EmitX64::EmitInvalid(EmitContext&, IR::Inst* inst) {
 void EmitX64::EmitVoid(EmitContext&, IR::Inst*) {
 }
 
-bool IsZeroExtendedU32Producer(IR::Inst* inst) noexcept {
+bool IsZeroExtendedU8Producer(IR::Inst* inst) noexcept {
     switch (inst->GetOpcode()) {
+    case IR::Opcode::A64ReadMemory8:
+    case IR::Opcode::A64AtomicAdd8:
+    case IR::Opcode::A64AtomicSwap8:
+    case IR::Opcode::A64AtomicCas8:
+    case IR::Opcode::ZeroExtendByteToWord:
+    case IR::Opcode::ZeroExtendByteToLong:
+        return true;
+    default:
+        return false;
+    }
+}
+
+bool IsZeroExtendedU16Producer(IR::Inst* inst) noexcept {
+    if (IsZeroExtendedU8Producer(inst)) {
+        return true;
+    }
+    switch (inst->GetOpcode()) {
+    case IR::Opcode::A64ReadMemory16:
+    case IR::Opcode::A64AtomicAdd16:
+    case IR::Opcode::A64AtomicSwap16:
+    case IR::Opcode::A64AtomicCas16:
+    case IR::Opcode::ZeroExtendHalfToWord:
+    case IR::Opcode::ZeroExtendHalfToLong:
+        return true;
+    default:
+        return false;
+    }
+}
+
+bool IsZeroExtendedU32Producer(IR::Inst* inst, bool extended) noexcept {
+    switch (inst->GetOpcode()) {
+    case IR::Opcode::A64AtomicAdd8:
+    case IR::Opcode::A64AtomicAdd16:
+    case IR::Opcode::A64AtomicAdd32:
+    case IR::Opcode::A64AtomicSwap8:
+    case IR::Opcode::A64AtomicSwap16:
+    case IR::Opcode::A64AtomicSwap32:
+    case IR::Opcode::A64AtomicCas8:
+    case IR::Opcode::A64AtomicCas16:
+        return extended;
     case IR::Opcode::A64GetW:              // mov r32, [mem]
     case IR::Opcode::A64ReadMemory8:       // movzx r32, byte [mem]
     case IR::Opcode::A64ReadMemory16:      // movzx r32, word [mem]

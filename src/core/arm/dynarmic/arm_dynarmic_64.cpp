@@ -581,6 +581,9 @@ void ArmDynarmic64::MakeJit(Common::PageTable* page_table, std::size_t address_s
         // W-register writes and zero-extends of values a 32-bit instruction produced skip the
         // second `mov r32, r32`.
         config.elide_redundant_zext = true;
+        // Shifted adds become one LEA, X reads see an earlier W write without a trip through the
+        // guest state, and results no longer overwrite an operand that is still needed.
+        config.integer_codegen = true;
         // ldr/str of an S or D register: one XMM load or store instead of a trip through a GPR.
         config.fp_memory_in_xmm = true;
         // ldr/str [xN, #imm]: the immediate goes into the fastmem addressing mode instead of a

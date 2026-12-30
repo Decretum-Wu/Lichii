@@ -330,6 +330,11 @@ struct UserConfig {
     /// 32-bit instruction) is not zero-extended again by SetW / ZeroExtendWordToLong.
     bool elide_redundant_zext = false;
 
+    /// x64 only. Shorter integer code: X reads take the value of an earlier W write, more producers
+    /// count as zero-extended (bytes, halfwords, immediates, atomics), Add with a left shift by 1-3
+    /// is one LEA that keeps its operands, and %rax is handed out after the callee-saved GPRs.
+    bool integer_codegen = false;
+
     /// x64 only. Blocks do not save and set up %rbp as a frame pointer (nothing in the JIT
     /// reads it; Windows unwinding does not use it).
     bool omit_block_frame = false;

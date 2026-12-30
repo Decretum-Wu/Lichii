@@ -43,6 +43,7 @@ inline void EnableCodegenOptions(A64::UserConfig& config) {
     config.reuse_host_flags = true;
     config.halt_check_on_back_edges = true;
     config.host_call_return = true;
+    config.integer_codegen = true;
 }
 
 /// Memory is a map with a pattern for unwritten bytes; code outside the block is SVC #0, which

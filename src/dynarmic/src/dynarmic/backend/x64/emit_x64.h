@@ -218,9 +218,11 @@ struct EmitContext {
     LabelPool& shared_labels;
 };
 
-/// True when the producer of a U32 value always writes it with a 32-bit instruction, so its
-/// host register is already zero-extended to 64 bits.
-bool IsZeroExtendedU32Producer(IR::Inst* inst) noexcept;
+/// True when the producer of a U8, U16 or U32 value always clears the bits above it, so its host
+/// register is already zero-extended to 64 bits. `extended` also counts the atomics.
+bool IsZeroExtendedU8Producer(IR::Inst* inst) noexcept;
+bool IsZeroExtendedU16Producer(IR::Inst* inst) noexcept;
+bool IsZeroExtendedU32Producer(IR::Inst* inst, bool extended = false) noexcept;
 
 class EmitX64 {
 public:
