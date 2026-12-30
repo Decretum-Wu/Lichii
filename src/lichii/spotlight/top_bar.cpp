@@ -519,7 +519,7 @@ void FrameEdges::SetGameWindow(QWidget* game) {
 }
 
 void FrameEdges::paintEvent(QPaintEvent*) {
-    if (game_window && game_window->isVisible()) {
+    if (game_window && !game_window->isWindow() && game_window->isVisible()) {
         const QPoint corner = game_window->mapTo(parentWidget(), QPoint());
         QPainter(this).fillRect(QRect(corner, game_window->size()), Qt::black);
     }
