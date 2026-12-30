@@ -73,6 +73,7 @@ struct Session::Impl {
     bool play{};
     bool ready{};
     bool interruptible = true;
+    bool asking{}; // A request is running
     std::optional<Launch> launch;
     std::optional<EndReason> failure;
 
@@ -86,6 +87,7 @@ struct Session::Impl {
     std::string admission;
     bool party_relay_only{};
 
+    std::jthread interrupter;
     std::jthread thread;
 
     Impl(Game game_, bool allow_direct, Events events_, Service service_)
@@ -113,8 +115,9 @@ struct Session::Impl {
     void Stop() {
         std::scoped_lock lock{mutex};
         stop = true;
-        if (interruptible) {
-            http.stop();
+        // Stopping the client waits for a connection attempt or the server's TLS goodbye.
+        if (interruptible && asking && !interrupter.joinable()) {
+            interrupter = std::jthread{[this] { http.stop(); }};
         }
         wake.notify_all();
     }
@@ -142,6 +145,9 @@ struct Session::Impl {
                 reason = EndReason::Disconnected;
             }
         }
+        if (interrupter.joinable()) {
+            interrupter.join();
+        }
         http.set_connection_timeout(2);
         http.set_read_timeout(2);
         if (preparing) {
@@ -162,7 +168,18 @@ struct Session::Impl {
         if (!bearer.empty()) {
             headers.emplace("Authorization", "Bearer " + bearer);
         }
+        {
+            std::scoped_lock lock{mutex};
+            if (interruptible && stop) {
+                throw Finished{EndReason::Disconnected};
+            }
+            asking = true;
+        }
         const auto response = http.Post(path, headers, body.dump(), "application/json");
+        {
+            std::scoped_lock lock{mutex};
+            asking = false;
+        }
         if (!response) {
             return {0, {}};
         }

@@ -3,6 +3,7 @@
 // SPDX-FileCopyrightText: Copyright 2018 Citra Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include <initializer_list>
 #include <QAction>
 #include <QApplication>
 #include <QIcon>
@@ -25,6 +26,18 @@
 #include "lichii/spotlight/dialog.h"
 #include "lichii/spotlight/theme.h"
 #include "lichii/util/clickable_label.h"
+
+static bool WarnFriendLink() {
+#ifdef LICHII_FRIENDS
+    if (FriendLink::attached) {
+        QMessageBox::information(QApplication::activeWindow(),
+                                 MultiplayerState::tr("Playing with a friend"),
+                                 MultiplayerState::tr("Stop the game before using other rooms."));
+        return true;
+    }
+#endif
+    return false;
+}
 
 MultiplayerState::MultiplayerState(QWidget* parent, QStandardItemModel* game_list_model_,
                                    QAction* leave_room_, QAction* show_room_, Core::System& system_)
@@ -160,6 +173,14 @@ void MultiplayerState::OnNetworkStateChanged(const Network::RoomMember::State& s
 #ifdef LICHII_FRIENDS
     if (FriendLink::attached) {
         current_state = state;
+        if (state == Network::RoomMember::State::Joining) {
+            for (QWidget* dialog :
+                 std::initializer_list<QWidget*>{lobby, host_room, client_room, direct_connect}) {
+                if (dialog) {
+                    dialog->close();
+                }
+            }
+        }
         return;
     }
 #endif
@@ -262,6 +283,9 @@ static void BringWidgetToFront(Spotlight::Dialog* widget) {
 }
 
 void MultiplayerState::OnViewLobby() {
+    if (WarnFriendLink()) {
+        return;
+    }
     if (lobby == nullptr) {
         lobby = new Lobby(this, game_list_model, announce_multiplayer_session, system, room_join);
         connect(lobby, &Lobby::SaveConfig, this, &MultiplayerState::OnSaveConfig);
@@ -274,6 +298,9 @@ void MultiplayerState::OnViewLobby() {
 }
 
 void MultiplayerState::OnCreateRoom() {
+    if (WarnFriendLink()) {
+        return;
+    }
     if (host_room == nullptr) {
         host_room = new HostRoomWindow(this, game_list_model, announce_multiplayer_session, system,
                                        room_join);
@@ -324,6 +351,9 @@ void MultiplayerState::HideNotification() {
 }
 
 void MultiplayerState::OnOpenNetworkRoom() {
+    if (WarnFriendLink()) {
+        return;
+    }
     if (auto member = Network::GetRoomMember().lock()) {
         if (room_join.Busy() && member->GetState() == Network::RoomMember::State::Joining) {
             return;
@@ -347,6 +377,9 @@ void MultiplayerState::OnOpenNetworkRoom() {
 }
 
 void MultiplayerState::OnDirectConnectToRoom() {
+    if (WarnFriendLink()) {
+        return;
+    }
     if (direct_connect == nullptr) {
         direct_connect = new DirectConnectWindow(system, room_join, this);
         connect(direct_connect, &DirectConnectWindow::SaveConfig, this,
