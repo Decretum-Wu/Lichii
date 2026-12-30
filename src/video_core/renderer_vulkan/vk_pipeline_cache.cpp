@@ -3187,8 +3187,12 @@ void PipelineCache::PrecacheShaders(u64 title_id, std::stop_token stop_loading,
                     ++in_cache;
                     continue;
                 }
-                // Two layouts of one key are two programs (old progress entries match neither)
-                const u64 progress_key{lookup.Hash()};
+                // Two layouts of one key are two programs (old progress entries match neither).
+                // Entries with the same lookup key can also differ in their recorded constant
+                // tables; include the environment's content identity in the progress key.
+                const u64 progress_key =
+                    Common::CityHash64WithSeed(reinterpret_cast<const char*>(&lookup),
+                                               sizeof(lookup), env.ContentHash());
                 if (built_before.contains(progress_key)) {
                     continue;
                 }
@@ -5969,6 +5973,14 @@ vk::PipelineCache PipelineCache::LoadVulkanPipelineCache(const std::filesystem::
 
         static constexpr size_t header_size = magic_number.size() + sizeof(cache_version);
         const size_t cache_size = static_cast<size_t>(end) - header_size;
+        if (!UsableVulkanPipelineCacheData(VK_SUCCESS, cache_size)) {
+            // ClearPipelineCache leaves a header-only placeholder when older caches exist. It is
+            // not a driver cache, so the boot must not treat its pipelines as restored.
+            LOG_INFO(Render_Vulkan,
+                     "Vulkan driver pipeline cache {} has no usable data; starting empty",
+                     Common::FS::PathToUTF8String(filename));
+            return create_pipeline_cache(0, nullptr);
+        }
         std::vector<char> cache_data(cache_size);
         file.read(cache_data.data(), cache_size);
 

@@ -365,6 +365,22 @@ VkShaderStageFlagBits SlotStage(size_t index) {
     return stages.at(index);
 }
 
+/// Whether a stage depends on running its guest 32-thread warp together.
+bool UsesGuestWarp(const Shader::Info& info) {
+    return info.demoted_conditional_barrier || info.orders_warp_shared_memory ||
+           info.uses_subgroup_vote || info.uses_subgroup_invocation_id ||
+           info.uses_subgroup_shuffles || info.uses_subgroup_mask ||
+           info.uses_quad_shuffles || info.uses_fswzadd || info.uses_cooperative_matrix;
+}
+
+/// Whether `info` must be built with the guest 32-thread subgroup size on `device`.
+bool ForceGuestWarpSize(const Device& device, const Shader::Info& info,
+                        VkShaderStageFlagBits stage, bool emulated_vertex = false) {
+    return !emulated_vertex && UsesGuestWarp(info) &&
+           device.IsExtSubgroupSizeControlSupported() &&
+           device.IsGuestWarpSizeSupported(stage);
+}
+
 /// The stage flags MakeBuilder gives the program in slot `index`.
 VkShaderStageFlags MakeBuilderStageFlag(const Shader::Info& info, size_t index,
                                         bool mesh_emulation) {
@@ -4671,13 +4687,8 @@ vk::Pipeline GraphicsPipeline::MakePipeline(VkRenderPass render_pass) {
         // Their binaries are stored under the graphics key, one key per program
         const auto make_compute = [&](VkShaderModule module, VkPipelineLayout layout,
                                       const Shader::Info* info, u64 program) {
-            const bool uses_warp_ops{info && (info->uses_subgroup_vote ||
-                                              info->uses_subgroup_invocation_id ||
-                                              info->uses_subgroup_shuffles ||
-                                              info->uses_subgroup_mask ||
-                                              info->uses_quad_shuffles || info->uses_fswzadd)};
-            const bool force_warp_size{uses_warp_ops && device.IsExtSubgroupSizeControlSupported() &&
-                                       device.IsGuestWarpSizeSupported(VK_SHADER_STAGE_COMPUTE_BIT)};
+            const bool force_warp_size =
+                info && ForceGuestWarpSize(device, *info, VK_SHADER_STAGE_COMPUTE_BIT);
             const VkComputePipelineCreateInfo compute_ci{
                 .sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO,
                 .pNext = nullptr,
@@ -4738,12 +4749,7 @@ vk::Pipeline GraphicsPipeline::MakePipeline(VkRenderPass render_pass) {
                 : StageFlag(info, MaxwellToVK::ShaderStage(Shader::StageFromIndex(stage)))};
         // Votes, ballots and shuffles span the guest's 32-thread warp. A driver free to pick a
         // narrower subgroup (Intel runs mesh shaders SIMD16) splits the warp and breaks them.
-        const bool uses_warp_ops = info.demoted_conditional_barrier ||
-                                   info.orders_warp_shared_memory || info.uses_subgroup_vote ||
-                                   info.uses_subgroup_invocation_id ||
-                                   info.uses_subgroup_shuffles || info.uses_subgroup_mask;
-        const bool force_warp_size = !emulated_vertex && uses_warp_ops && device.IsExtSubgroupSizeControlSupported() &&
-                                     device.IsGuestWarpSizeSupported(stage_flag);
+        const bool force_warp_size = ForceGuestWarpSize(device, info, stage_flag, emulated_vertex);
         shader_stages.emplace_back(VkPipelineShaderStageCreateInfo{
             .sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
             .pNext = force_warp_size ? &subgroup_size_ci : nullptr,
@@ -4876,7 +4882,12 @@ std::string GraphicsPipeline::ShaderLibraryKey(GplPart part, const PipelineState
         }
         key_writer.Add(static_cast<u32>(stage));
         key_writer.Add(static_cast<u32>(spv_modules[stage] ? 1 : 0));
-        key_writer.Add(static_cast<u32>(StageFlag(stage_infos[stage], SlotStage(stage))));
+        const VkShaderStageFlagBits stage_flag =
+            StageFlag(stage_infos[stage], SlotStage(stage));
+        key_writer.Add(static_cast<u32>(stage_flag));
+        key_writer.Add(ForceGuestWarpSize(device, stage_infos[stage], stage_flag)
+                           ? GuestWarpSize
+                           : 0U);
         key_writer.Add(spirv_hashes[stage]);
         key_writer.AddBytes(stage_set_signatures[stage]);
     }
@@ -4990,10 +5001,7 @@ GplLibrary GraphicsPipeline::MakeShaderLibrary(GplPart part, const PipelineState
         const VkShaderStageFlagBits stage_flag{
             StageFlag(info, MaxwellToVK::ShaderStage(Shader::StageFromIndex(stage)))};
         // Same warp size rule as the monolithic pipeline (MakePipeline).
-        const bool uses_warp_ops = info.uses_subgroup_vote || info.uses_subgroup_invocation_id ||
-                                   info.uses_subgroup_shuffles || info.uses_subgroup_mask;
-        const bool force_warp_size = uses_warp_ops && device.IsExtSubgroupSizeControlSupported() &&
-                                     device.IsGuestWarpSizeSupported(stage_flag);
+        const bool force_warp_size = ForceGuestWarpSize(device, info, stage_flag);
         shader_stages.push_back({
             .sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
             .pNext = force_warp_size ? &subgroup_size_ci : nullptr,

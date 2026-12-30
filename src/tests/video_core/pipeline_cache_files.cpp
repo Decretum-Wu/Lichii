@@ -24,6 +24,7 @@
 #include "common/fs/file_lock.h"
 #include "video_core/pipeline_cache_files.h"
 #include "video_core/renderer_vulkan/vk_pipeline_cache.h"
+#include "video_core/renderer_vulkan/vk_pipeline_cache_data.h"
 #include "video_core/renderer_vulkan/vk_pipeline_cache_records.h"
 #include "video_core/shader_environment.h"
 
@@ -450,6 +451,21 @@ TEST_CASE("A cleared cache stays empty while an older cache could replace it",
     REQUIRE_FALSE(carried.version);
     REQUIRE_FALSE(carried.failed);
     REQUIRE(ReadAll(v54).size() == 12);
+}
+
+TEST_CASE("A cleared cache placeholder is not usable pipeline data",
+          "[pipeline_cache_files][carry_over]") {
+    TempDir temp;
+    constexpr std::array<u32, 2> versions{53, 52};
+    const auto v53 = VideoCommon::VersionedPipelineCachePath(temp.path, "vulkan", 53);
+    const auto v54 = VideoCommon::VersionedPipelineCachePath(temp.path, "vulkan", 54);
+    WriteCache(v53, Magic, 53, "pipelines");
+    REQUIRE(VideoCommon::ClearPipelineCache(temp.path, "vulkan", Magic, versions, 54) ==
+            VideoCommon::PipelineCacheClear::Cleared);
+    const auto bytes = ReadAll(v54);
+    REQUIRE(bytes.size() == 12);
+    REQUIRE_FALSE(Vulkan::UsableVulkanPipelineCacheData(
+        VK_SUCCESS, bytes.size() - (Magic.size() + sizeof(u32))));
 }
 
 TEST_CASE("A cleared cache without an older one is removed", "[pipeline_cache_files][carry_over]") {

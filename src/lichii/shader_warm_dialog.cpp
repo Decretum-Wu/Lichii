@@ -34,7 +34,8 @@ bool ShaderWarmFilesExist(u64 title_id) {
         return false;
     }
     std::error_code ec;
-    return std::filesystem::exists(ShaderWarm::ComputeWarmPath(title_id), ec);
+    return std::filesystem::exists(ShaderWarm::ComputeWarmPath(title_id), ec) ||
+           std::filesystem::exists(ShaderWarm::GraphicsWarmPath(title_id), ec);
 }
 
 bool ShaderWarmRequested(u64 title_id) {

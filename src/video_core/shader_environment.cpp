@@ -1650,6 +1650,59 @@ size_t FileEnvironment::MemorySize() const {
            map_bytes(storage_pointer_types) + map_bytes(cbuf_replacements);
 }
 
+u64 FileEnvironment::ContentHash() const {
+    u64 hash = 0;
+    const auto add = [&hash](const void* data, size_t size) {
+        if (size != 0) {
+            hash = Common::CityHash64WithSeed(static_cast<const char*>(data), size, hash);
+        }
+    };
+    const auto add_value = [&add](const auto& value) { add(&value, sizeof(value)); };
+    const auto add_map = [&add, &add_value](const auto& map) {
+        using Key = typename std::decay_t<decltype(map)>::key_type;
+        std::vector<Key> keys;
+        keys.reserve(map.size());
+        for (const auto& entry : map) {
+            keys.push_back(entry.first);
+        }
+        std::ranges::sort(keys);
+        add_value(static_cast<u64>(keys.size()));
+        for (const Key& key : keys) {
+            add_value(key);
+            add_value(map.find(key)->second);
+        }
+    };
+    add(code.data(), code.size() * sizeof(u64));
+    add(&sph, sizeof(sph));
+    add_value(workgroup_size);
+    add_value(local_memory_size);
+    add_value(local_memory_high_size.has_value());
+    if (local_memory_high_size) {
+        add_value(*local_memory_high_size);
+    }
+    add_value(shared_memory_size);
+    add_value(texture_bound);
+    add_value(read_lowest);
+    add_value(read_highest);
+    add_value(initial_offset);
+    add_value(viewport_transform_state);
+    add_value(static_cast<u32>(stage));
+    add_value(recorded_read_properties.has_value());
+    if (recorded_read_properties) {
+        add_value(*recorded_read_properties);
+    }
+    add_map(texture_types);
+    add_map(texture_pixel_formats);
+    add_map(cbuf_values);
+    add_map(storage_pointer_types);
+    add_map(cbuf_replacements);
+    std::vector<u32> dropped = dropped_texture_handles;
+    std::ranges::sort(dropped);
+    add_value(static_cast<u64>(dropped.size()));
+    add(dropped.data(), dropped.size() * sizeof(u32));
+    return hash;
+}
+
 void FileEnvironment::Dump(u64 pipeline_hash, u64 shader_hash) {
     DumpImpl(pipeline_hash, shader_hash, code, read_highest, read_lowest, initial_offset, stage);
 }

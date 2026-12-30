@@ -792,6 +792,7 @@ Result BuildWarmFilesWith(Core::System& system, const fs::path& game_path, u64 t
     size_t archive_errors = 0;
     size_t member_errors = 0;
     size_t seq = 0;
+    size_t compute_seq = 0;
 
     const size_t threads =
         options.threads != 0 ? options.threads
@@ -905,6 +906,7 @@ Result BuildWarmFilesWith(Core::System& system, const fs::path& game_path, u64 t
             }
             job.control = *values;
             job.stage = 5;
+            ++compute_seq;
         }
         job.seq = seq++;
         job.program.assign(record.code.begin(), record.code.end());
@@ -959,7 +961,7 @@ Result BuildWarmFilesWith(Core::System& system, const fs::path& game_path, u64 t
             drain();
             return bytes;
         };
-        const size_t compute_before = seq;
+        const size_t compute_before = compute_seq;
         const u32 pack_origin = static_cast<u32>(archives.size() + (&pack - packs.data()));
         const auto scanned = ScanFrames(
             size, read, &dictionaries,
@@ -973,7 +975,7 @@ Result BuildWarmFilesWith(Core::System& system, const fs::path& game_path, u64 t
                  "Shader precache: {}: {} zstd frames, {} failed, {} too large, {} new compute "
                  "programs",
                  pack.path, scanned.frames, scanned.failed, scanned.oversized,
-                 seq - compute_before);
+                 compute_seq - compute_before);
         if (scanned.stopped) {
             converter.reset();
             return fail("Stopped");

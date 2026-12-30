@@ -382,6 +382,10 @@ public:
 
     [[nodiscard]] size_t MemorySize() const;
 
+    /// A hash of the recorded environment's contents, including its constant tables, for
+    /// identifying one warm-file entry independently of its pipeline lookup key.
+    [[nodiscard]] u64 ContentHash() const;
+
     [[nodiscard]] u64 ReadInstruction(u32 address) override;
 
     [[nodiscard]] u32 ProgramSizeLimit() const override;

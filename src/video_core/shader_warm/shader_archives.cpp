@@ -1126,7 +1126,8 @@ void FindBarePrograms(std::span<const u8> data,
         if (!stage) {
             continue;
         }
-        on_record({*stage, code, control});
+        const Record record{*stage, code, control};
+        on_record({*stage, code, control, Walker::ConstantTable(record)});
         it = data.begin() + static_cast<std::ptrdiff_t>(base + own + code_size);
     }
 }
