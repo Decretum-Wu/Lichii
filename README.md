@@ -68,6 +68,10 @@ The supplied Lichii logo, icon and library artwork are in [dist/branding](dist/b
 
 ## Support Lichii
 
+![Exa logo](https://exa.imgix.net/site/brand/exa-mark-email.png)
+
+Sponsored by **Exa**, the search engine for AI. [Try Exa Search →](<https://exa.ai/?utm_source=github&utm_medium=readme&utm_campaign=oss_builder_grant&utm_content=oss_122ef0357840dd2d60ee9cf609547bd3>)
+
 Lichii is free and stays free. If you want to help, you can donate in crypto. Donations help pay for the AI tools and build machines used to develop this open-source project faster.
 
 **Solana (SOL)**
