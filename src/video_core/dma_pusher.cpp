@@ -219,9 +219,7 @@ private:
 
     void Loop(std::stop_token token) {
         Common::SetCurrentThreadName("GPUSnapshot");
-        if (Settings::values.pin_gpu_threads.GetValue()) {
-            Common::PinCurrentThread(Common::PinnedRole::GuestCore);
-        }
+        Common::PinCurrentThread(Common::PinnedRole::GuestCore);
         Common::SetCurrentThreadPriority(Common::ThreadPriority::High);
         u64 done = 0;
         while (!token.stop_requested()) {

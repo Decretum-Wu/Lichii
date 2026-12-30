@@ -328,7 +328,7 @@ std::vector<LogicalProcessor> Ryzen5900X() {
     std::vector<LogicalProcessor> processors;
     for (u32 cpu = 0; cpu < 24; ++cpu) {
         const u32 core = cpu % 12;
-        processors.push_back({cpu, core < 6 ? core : core + 2, 128, core / 6, 32768});
+        processors.push_back({cpu, core < 6 ? core : core + 2, 128, core / 6, 32768, 12});
     }
     return processors;
 }
@@ -364,10 +364,12 @@ TEST_CASE("Core pinning: the split plan needs two equal CCDs with all twelve cor
         std::vector<LogicalProcessor> processors;
         u32 domain = 0;
         for (const u32 cores : sizes) {
+            const std::size_t first = processors.size();
             AddCores(processors, cores, 2, 0, domain++);
-        }
-        for (LogicalProcessor& processor : processors) {
-            processor.cache_size = 32768;
+            for (std::size_t i = first; i < processors.size(); ++i) {
+                processors[i].cache_size = 32768;
+                processors[i].cache_processors = 2 * cores;
+            }
         }
         return processors;
     };
@@ -387,9 +389,23 @@ TEST_CASE("Core pinning: the split plan needs two equal CCDs with all twelve cor
         std::erase_if(processors, [](const auto& processor) { return processor.id % 12 >= 6; });
         CHECK(!is_split(processors));
     }
+    SECTION("limited to six cores of each larger CCD") {
+        auto processors = ccds({8, 8});
+        std::erase_if(processors, [](const auto& processor) { return processor.core % 8 >= 6; });
+        REQUIRE(processors.size() == 24);
+        CHECK(!is_split(processors));
+    }
+    SECTION("limited to one processor of each core") {
+        auto processors = Ryzen5900X();
+        std::erase_if(processors, [](const auto& processor) { return processor.id >= 12; });
+        CHECK(!is_split(processors));
+    }
     SECTION("without SMT") {
         auto processors = Ryzen5900X();
         std::erase_if(processors, [](const auto& processor) { return processor.id >= 12; });
+        for (LogicalProcessor& processor : processors) {
+            processor.cache_processors = 6;
+        }
         const auto plan = Common::PlanSplitCcdPinning(processors);
         CHECK(plan.back == std::vector<u32>{2});
         REQUIRE(plan.guest_cores.size() == 6);

@@ -620,6 +620,11 @@ std::vector<Common::LogicalProcessor> LinuxProcessors() {
         if (read(cpu, "cache/index3/level") == 3U) {
             processor.cache_domain = read(cpu, "cache/index3/id").value_or(0);
             processor.cache_size = read(cpu, "cache/index3/size").value_or(0); // "32768K"
+            const cpu_set_t shared =
+                ReadCpuList(("/sys/devices/system/cpu/cpu" + std::to_string(cpu) +
+                             "/cache/index3/shared_cpu_list")
+                                .c_str());
+            processor.cache_processors = static_cast<u32>(CPU_COUNT(&shared));
         }
         processors.push_back(processor);
     }

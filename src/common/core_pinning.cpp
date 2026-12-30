@@ -133,6 +133,7 @@ GpuThreadPinning PlanGpuThreadPinning(std::span<const LogicalProcessor> processo
 GpuThreadPinning PlanSplitCcdPinning(std::span<const LogicalProcessor> processors) {
     // Per CCD, its physical cores with their logical processors, both in ascending order.
     std::map<u32, std::map<u32, std::vector<u32>>> ccds;
+    std::map<u32, u32> available;
     for (const LogicalProcessor& processor : processors) {
         const LogicalProcessor& first = processors.front();
         if (processor.efficiency_class != first.efficiency_class || processor.cache_size == 0 ||
@@ -140,6 +141,12 @@ GpuThreadPinning PlanSplitCcdPinning(std::span<const LogicalProcessor> processor
             return {};
         }
         ccds[processor.cache_domain][processor.core].push_back(processor.id);
+        ++available[processor.cache_domain];
+    }
+    if (std::ranges::any_of(processors, [&](const LogicalProcessor& processor) {
+            return available[processor.cache_domain] != processor.cache_processors;
+        })) {
+        return {};
     }
     if (ccds.size() != 2 || std::ranges::any_of(ccds, [](const auto& ccd) {
             return ccd.second.size() != CoresPerSplitCcd;

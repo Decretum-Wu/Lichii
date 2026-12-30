@@ -24,6 +24,8 @@ struct LogicalProcessor {
     u32 cache_domain = 0;
     /// Size of that cache in KiB, 0 when unknown.
     u32 cache_size = 0;
+    /// How many of the host's online logical processors share that cache, 0 when unknown.
+    u32 cache_processors = 0;
 };
 
 /// Physical cores of the fastest class needed before the GPU threads are pinned.
@@ -75,8 +77,8 @@ struct GpuThreadPinning {
 /// The plan for a CPU of two CCDs with six cores each, as the Ryzen 9 5900X: the GPU threads and
 /// their workers on the first CCD, and on the second a physical core for each emulated core, so
 /// neither group's shared data crosses between the two L3 caches. Empty on every other layout,
-/// including two packages, caches of different or unknown sizes (a 7900X3D), and a process limited
-/// to fewer than all twelve cores.
+/// including two packages, caches of different or unknown sizes (a 7900X3D), and a process that may
+/// not run on every processor of both CCDs.
 [[nodiscard]] GpuThreadPinning PlanSplitCcdPinning(std::span<const LogicalProcessor> processors);
 
 /// The CPUs of a Linux sysfs CPU list such as "0-3,8,10-11", in order. Empty for an empty or
