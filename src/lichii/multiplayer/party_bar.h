@@ -82,6 +82,10 @@ public:
             if (owner && !Current()) {
                 Disconnect(tr("Profile changed. Connect again."));
             }
+            room_lost = owner && !pending && RoomLost() ? room_lost + 1 : 0;
+            if (room_lost == 20) {
+                Disconnect(tr("Lost connection to your friend."));
+            }
             RefreshProfile();
         });
         timer->start(250);
@@ -278,6 +282,7 @@ private:
     std::optional<FriendPlay::Launch> pending;
     std::unique_ptr<FriendPlay::Session> session;
     QString game;
+    int room_lost{};
     QLabel* privacy = new QLabel(this);
     QLabel* status = new QLabel(tr("Requires version 4.0.1"), this);
     QCheckBox* direct = new QCheckBox(tr("Direct (shares IP)"), this);
