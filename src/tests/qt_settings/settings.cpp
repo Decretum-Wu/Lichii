@@ -1129,7 +1129,8 @@ private slots:
 
         Core::System system;
         QWidget parent;
-        HostRoomWindow window(&parent, &library, nullptr, system);
+        Multiplayer::RoomJoin room_join;
+        HostRoomWindow window(&parent, &library, nullptr, system, room_join);
         auto* port = window.findChild<QLineEdit*>(QStringLiteral("port"));
         auto* host = window.findChild<QPushButton*>(QStringLiteral("host"));
         QVERIFY(port && host);
