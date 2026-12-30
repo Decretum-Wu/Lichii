@@ -477,6 +477,21 @@ std::vector<u32> EmitStageSpirv(const Device& device, const Shader::Profile& pro
                                 u64 shader_hash, size_t stage_index,
                                 std::span<const u32> reference = {}) {
     auto code = EmitPipelineShader(profile, runtime_info, program, binding, shader_hash, reference);
+
+    // Every graphics module (monolithic pipelines, on the GPU thread or on a worker, and the
+    // rebuilds of evicted pipelines from the kept words) is built from these words, so the pass
+    // runs once on every path. Functions a stage calls from several places (the global memory
+    // functions of native programs) are built as calls instead of being inlined at each call site
+    // (video_core/spirv_inline_control.h).
+    const size_t marked = VideoCommon::MarkSharedFunctionsDontInline(code);
+    if (marked != 0) {
+        static std::atomic<u32> logged{};
+        if (logged.fetch_add(1, std::memory_order_relaxed) < 32) {
+            LOG_INFO(Render_Vulkan,
+                     "Graphics shader {:016x}: {} shared functions built as calls, not inlined",
+                     shader_hash, marked);
+        }
+    }
     device.SaveShader(code);
 
     // Text log + .spv dump. Text log is gated by gpu_log_level != Off; .spv dump
@@ -497,24 +512,6 @@ std::vector<u32> EmitStageSpirv(const Device& device, const Shader::Profile& pro
             GPU::Logging::DumpSpirvShader(shader_hash,
                                          std::span<const u32>(code.data(), code.size()));
         }
-    }
-
-    // Every graphics module (monolithic pipelines, on the GPU thread or on a worker, and the
-    // rebuilds of evicted pipelines from the kept words) is built from these words, so the pass
-    // runs once on every path. Functions a stage calls from several places (the global memory
-    // functions of native programs) are built as calls instead of being inlined at each call site
-    // (video_core/spirv_inline_control.h).
-    const size_t marked = VideoCommon::MarkSharedFunctionsDontInline(code);
-    if (marked != 0) {
-        static std::atomic<u32> logged{};
-        if (logged.fetch_add(1, std::memory_order_relaxed) < 32) {
-            LOG_INFO(Render_Vulkan,
-                     "Graphics shader {:016x}: {} shared functions built as calls, not inlined",
-                     shader_hash, marked);
-        }
-        // Aftermath matches crash reports by the hash of the submitted module, so save that
-        // copy as well.
-        device.SaveShader(code);
     }
     return code;
 }
@@ -573,12 +570,12 @@ vk::ShaderModule MakeComputeModule(const Device& device, std::span<const u32> co
         const std::string shader_name = fmt::format("shader_{:016x}_compute", shader_hash);
         if (should_log) {
             const std::string shader_info = fmt::format("SPIR-V size: {} bytes, hash: {:016x}",
-                code.size() * sizeof(u32), shader_hash);
+                module_code.size() * sizeof(u32), shader_hash);
             GPU::Logging::GPULogger::GetInstance().LogShaderCompilation(shader_name, shader_info);
         }
         if (should_dump) {
             GPU::Logging::DumpSpirvShader(shader_hash,
-                                          std::span<const u32>(code.data(), code.size()));
+                                          std::span<const u32>(module_code.data(), module_code.size()));
         }
     }
     return spv_module;
@@ -2821,7 +2818,8 @@ std::optional<VideoCommon::ShaderWarm::WarmStamp> GraphicsWarmStamp(
 size_t PipelineCache::PrecacheGraphicsWarm(u64 title_id, size_t num_threads, size_t done_before,
                                            size_t total_before, std::stop_token stop_loading,
                                            const VideoCore::DiskResourceLoadCallback& callback,
-                                           bool& skipped) {
+                                           bool& skipped,
+                                           const VideoCommon::ShaderWarm::WarmStamp* current_stamp) {
     namespace ShaderWarm = VideoCommon::ShaderWarm;
     if (!device.IsExtGraphicsPipelineLibraryEnabled()) {
         return 0;
@@ -2842,8 +2840,13 @@ size_t PipelineCache::PrecacheGraphicsWarm(u64 title_id, size_t num_threads, siz
     const auto stamp = [&](u64 entries) {
         return GraphicsWarmStamp(warm_file, entries, device, dynamic_features, persisted, true);
     };
-    const auto current = stamp(0);
     const auto marker = ShaderWarm::ReadWarmMarker(warm_file);
+    // The pending check in PrecacheShaders has already hashed the file when it had a marker to
+    // compare; otherwise hash only after building, when the marker is written.
+    const auto current = current_stamp
+                             ? std::optional<ShaderWarm::WarmStamp>{*current_stamp}
+                             : (trust_marker && marker ? stamp(0)
+                                                       : std::optional<ShaderWarm::WarmStamp>{});
     if (trust_marker && current && marker && marker->Matches(*current)) {
         LOG_INFO(Render_Vulkan, "Shader precache: graphics programs already done for this driver");
         return 0;
@@ -3026,7 +3029,13 @@ size_t PipelineCache::PrecacheGraphicsWarm(u64 title_id, size_t num_threads, siz
     }
     const bool complete = !reader.failed && reader.end == reader.position;
     if (complete && !skipped && !stop_loading.stop_requested()) {
-        if (const auto stamp_done = stamp(reader.read)) {
+        const auto stamp_done = current ? std::optional([&] {
+            auto done = *current;
+            done.entries = reader.read;
+            return done;
+        }())
+                                        : stamp(reader.read);
+        if (stamp_done) {
             // Builds the driver refused are retried at the next start, once: a second run with
             // the same stamp that ends with refusals too writes the marker anyway, so entries the
             // driver always refuses do not rerun the whole warm-up at every start.
@@ -3227,26 +3236,26 @@ void PipelineCache::PrecacheShaders(u64 title_id, std::stop_token stop_loading,
             file_entries = 0;
         }
     }
-    const bool graphics_warm_pending = [&] {
-        if (!device.IsExtGraphicsPipelineLibraryEnabled()) {
-            return false;
-        }
+    bool graphics_warm_pending = false;
+    std::optional<ShaderWarm::WarmStamp> graphics_warm_stamp;
+    if (libraries_supported) {
         const auto graphics_file = ShaderWarm::GraphicsWarmPath(title_id);
-        if (!std::filesystem::exists(graphics_file, ec)) {
-            return false;
+        if (std::filesystem::exists(graphics_file, ec)) {
+            const bool trust_marker =
+                device.DriverCachesPipelines() ||
+                (use_vulkan_pipeline_cache && !vulkan_pipeline_cache_filename.empty() &&
+                 vulkan_pipeline_cache_restored);
+            const auto graphics_marker = ShaderWarm::ReadWarmMarker(graphics_file);
+            if (!trust_marker || !graphics_marker) {
+                graphics_warm_pending = true;
+            } else {
+                graphics_warm_stamp =
+                    GraphicsWarmStamp(graphics_file, 0, device, dynamic_features, persisted, true);
+                graphics_warm_pending =
+                    !(graphics_warm_stamp && graphics_warm_stamp->Matches(*graphics_marker));
+            }
         }
-        const bool persisted = device.DriverCachesPipelines() ||
-                               (use_vulkan_pipeline_cache && !vulkan_pipeline_cache_filename.empty());
-        const bool trust_marker =
-            device.DriverCachesPipelines() ||
-            (use_vulkan_pipeline_cache && !vulkan_pipeline_cache_filename.empty() &&
-             vulkan_pipeline_cache_restored);
-        const auto graphics_current =
-            GraphicsWarmStamp(graphics_file, 0, device, dynamic_features, persisted, true);
-        const auto graphics_marker = ShaderWarm::ReadWarmMarker(graphics_file);
-        return !(trust_marker && graphics_current && graphics_marker &&
-                 graphics_marker->Matches(*graphics_current));
-    }();
+    }
     if (jobs.empty() && !compute_pending && !graphics_warm_pending) {
         LOG_INFO(Render_Vulkan, "Shader precache: nothing to precache");
         return;
@@ -3368,7 +3377,8 @@ void PipelineCache::PrecacheShaders(u64 title_id, std::stop_token stop_loading,
     // (shader_warm_threads).
     if (graphics_warm_pending && !skipped && !stop_loading.stop_requested()) {
         PrecacheGraphicsWarm(title_id, PrecacheThreads(), done.load(), jobs.size(),
-                             stop_loading, callback, skipped);
+                             stop_loading, callback, skipped,
+                             graphics_warm_stamp ? &*graphics_warm_stamp : nullptr);
     }
 }
 
@@ -5973,7 +5983,7 @@ vk::PipelineCache PipelineCache::LoadVulkanPipelineCache(const std::filesystem::
 
         static constexpr size_t header_size = magic_number.size() + sizeof(cache_version);
         const size_t cache_size = static_cast<size_t>(end) - header_size;
-        if (!UsableVulkanPipelineCacheData(VK_SUCCESS, cache_size)) {
+        if (!RestorableVulkanPipelineCachePayload(cache_size)) {
             // ClearPipelineCache leaves a header-only placeholder when older caches exist. It is
             // not a driver cache, so the boot must not treat its pipelines as restored.
             LOG_INFO(Render_Vulkan,

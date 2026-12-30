@@ -53,6 +53,13 @@ template <typename Read, typename Allocator>
     return (result == VK_SUCCESS && size >= header) || (result == VK_INCOMPLETE && size > header);
 }
 
+/// Whether a saved cache file's payload should be loaded as a restored driver cache. The
+/// header-only placeholder ClearPipelineCache writes, and any payload shorter than the version one
+/// header, is not usable.
+[[nodiscard]] constexpr bool RestorableVulkanPipelineCachePayload(size_t payload_size) noexcept {
+    return UsableVulkanPipelineCacheData(VK_SUCCESS, payload_size);
+}
+
 /// Writes a driver pipeline cache file's contents to `out`: `magic`, `version`, then `data` in
 /// pieces of `chunk` bytes (at least 1), calling `progress` after each piece. A write the stream
 /// takes only part of throws std::ios_base::failure. That sets badbit alone (libstdc++, libc++ and

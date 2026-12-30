@@ -464,8 +464,10 @@ TEST_CASE("A cleared cache placeholder is not usable pipeline data",
             VideoCommon::PipelineCacheClear::Cleared);
     const auto bytes = ReadAll(v54);
     REQUIRE(bytes.size() == 12);
-    REQUIRE_FALSE(Vulkan::UsableVulkanPipelineCacheData(
-        VK_SUCCESS, bytes.size() - (Magic.size() + sizeof(u32))));
+    REQUIRE_FALSE(Vulkan::RestorableVulkanPipelineCachePayload(
+        bytes.size() - (Magic.size() + sizeof(u32))));
+    REQUIRE(Vulkan::RestorableVulkanPipelineCachePayload(
+        sizeof(VkPipelineCacheHeaderVersionOne)));
 }
 
 TEST_CASE("A cleared cache without an older one is removed", "[pipeline_cache_files][carry_over]") {

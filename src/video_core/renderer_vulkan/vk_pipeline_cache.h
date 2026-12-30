@@ -67,6 +67,10 @@ struct LogFile;
 struct ProgramRecord;
 } // namespace VideoCommon::ShaderCacheV2
 
+namespace VideoCommon::ShaderWarm {
+struct WarmStamp;
+} // namespace VideoCommon::ShaderWarm
+
 namespace Vulkan {
 
 using Maxwell = Tegra::Engines::Maxwell3D::Regs;
@@ -521,7 +525,8 @@ private:
     size_t PrecacheGraphicsWarm(u64 title_id, size_t num_threads, size_t done_before,
                                 size_t total_before, std::stop_token stop_loading,
                                 const VideoCore::DiskResourceLoadCallback& callback,
-                                bool& skipped);
+                                bool& skipped,
+                                const VideoCommon::ShaderWarm::WarmStamp* current_stamp = nullptr);
 
     const Device& device;
     Scheduler& scheduler;
