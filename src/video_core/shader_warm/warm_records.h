@@ -51,7 +51,7 @@ using GraphicsKey = std::array<u8, GraphicsKeySize>;
 /// effects. 3: .ptcl particle effects (Fire Emblem). 4: bare programs in the zstd frames of asset
 /// packs (Kirby Air Riders). 5: NDSR upscaler packs (Donkey Kong Bananza). 6: vertex and fragment
 /// programs (warm-graphics.bin).
-constexpr u32 WarmBuilderVersion = 6;
+constexpr u32 WarmBuilderVersion = 7;
 
 using ComputeKey = std::array<u8, 24>;
 
@@ -106,10 +106,10 @@ GraphicsKey GraphicsEntryKey(u32 stage, const GraphicsKey& template_key, u64 sta
 
 /// Draw state statistics from runtime pipeline caches recorded by the game.
 struct RuntimeStats {
-    /// Draw state per stage (index 0 vertex, 1 fragment), hash slots zeroed: among the records
-    /// with the most common render target (samples, depth, color formats), the most common
-    /// FixedPipelineState. Empty when the caches have no record of that stage.
-    std::array<std::optional<GraphicsKey>, 2> templates;
+    /// Draw state templates per stage (index 0 vertex, 1 fragment), hash slots zeroed, most
+    /// common first: the most frequent FixedPipelineState values among the records that can be
+    /// built as libraries. Empty when the caches have no record of that stage.
+    std::array<std::vector<GraphicsKey>, 2> templates;
     /// Vertex stage hash -> attribute types (key bytes 112-119) of each unique occurrence.
     std::unordered_map<u64, std::vector<u64>> vertex_attributes;
     size_t occurrences{};
@@ -127,8 +127,10 @@ std::vector<std::filesystem::path> FindOlderRuntimeCaches(const std::filesystem:
 
 /// Reads pipeline caches like make_graphics_warm.py's runtime_records(): Vulkan disk caches
 /// (yuzucach) of a readable version, and shader cache v2 logs, whose graphics records hold the
-/// same records. Damaged v2 records are skipped.
-RuntimeStats ReadRuntimeStats(const std::vector<std::filesystem::path>& caches);
+/// same records. Damaged v2 records are skipped. `max_templates` is the most draw-state
+/// templates kept per stage, 0 for every distinct state.
+RuntimeStats ReadRuntimeStats(const std::vector<std::filesystem::path>& caches,
+                              size_t max_templates = 1);
 
 /// Built-in FixedPipelineState guesses (warm_defaults.cpp), hash slots zero.
 GraphicsKey DefaultTemplate(bool vertex);

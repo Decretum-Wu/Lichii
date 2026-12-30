@@ -756,6 +756,18 @@ struct Values {
                                                      true,
                                                      true};
 
+    // Draw-state variants per graphics program the precache builds from the title's own pipeline
+    // cache. More variants cover more pipeline states, at more disk space and driver compile time.
+    SwitchableSetting<u32, true> shader_warm_states{linkage,
+                                                    4,
+                                                    1,
+                                                    32,
+                                                    "shader_warm_states",
+                                                    Category::RendererAdvanced,
+                                                    Specialization::Countable,
+                                                    true,
+                                                    true};
+
     // Precache shaders before the game starts: the compute programs in the game files and the
     // graphics programs of the game files (with graphics pipeline libraries) are built on the
     // loading screen, so the driver's cache holds them before the game first uses them.

@@ -889,6 +889,8 @@ void ConfigureDialog::SetupGraphics(int graphics) {
                           tr("Faster first-time shader builds; builds graphics shaders from the game files")),
                  QStringLiteral("shader_warm_threads|%1")
                      .arg(tr("Shader precache threads")),
+                 QStringLiteral("shader_warm_states|%1")
+                     .arg(tr("Shader state variants")),
                  QStringLiteral("build_all_cached_shaders|%1|%2")
                      .arg(tr("Build all cached shaders first"), tr("Longer start, fewer hitches")),
                  QStringLiteral("native_async_draws|%1")

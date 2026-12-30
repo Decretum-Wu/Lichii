@@ -1177,12 +1177,18 @@ TEST_CASE("ShaderPrecache: draw state guesses come from the v2 log, else the old
     for (const auto& file : {log, old_cache}) {
         const ShaderWarm::RuntimeStats stats = ShaderWarm::ReadRuntimeStats({file});
         REQUIRE(stats.occurrences == 4);
-        REQUIRE(stats.templates[0].has_value());
-        REQUIRE(*stats.templates[0] == expected_vertex);
-        REQUIRE(stats.templates[1].has_value());
-        REQUIRE(*stats.templates[1] == state_b);
+        REQUIRE(stats.templates[0].size() == 1);
+        REQUIRE(stats.templates[0][0] == expected_vertex);
+        REQUIRE(stats.templates[1].size() == 1);
+        REQUIRE(stats.templates[1][0] == state_b);
         REQUIRE(stats.vertex_attributes.size() == 3);
         REQUIRE(stats.vertex_attributes.at(0x11) == std::vector<u64>{0x5});
         REQUIRE(stats.vertex_attributes.at(0x13) == std::vector<u64>{0x7});
+        const ShaderWarm::RuntimeStats both = ShaderWarm::ReadRuntimeStats({file}, 2);
+        REQUIRE(both.templates[0].size() == 2);
+        REQUIRE(both.templates[0][0] == expected_vertex);
+        REQUIRE(both.templates[0][1] == ShaderWarm::GraphicsEntryKey(0, state_b, 0, 0x7));
+        REQUIRE(both.templates[1].size() == 1);
+        REQUIRE(both.templates[1][0] == state_b);
     }
 }

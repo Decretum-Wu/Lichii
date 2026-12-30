@@ -1815,6 +1815,7 @@ void PipelineCache::LoadDiskResources(u64 title_id, std::stop_token stop_loading
             std::filesystem::remove(ShaderWarm::WarmMarkerPath(graphics_file), ec);
             std::filesystem::remove(
                 ShaderWarm::WarmMarkerPath(ShaderWarm::WarmRetryPath(graphics_file)), ec);
+            std::filesystem::remove(ShaderWarm::WarmProgressPath(graphics_file), ec);
         }
     }
     if (boot_lock.Held() && !Common::FS::NewFile(boot_marker)) {
@@ -2836,18 +2837,23 @@ size_t PipelineCache::PrecacheGraphicsWarm(u64 title_id, size_t num_threads, siz
     // Libraries built in memory are discarded: a marker is trusted only when the builds survive
     // in the driver's cache, or in a Vulkan pipeline cache this boot actually loaded.
     const bool trust_marker = driver_cache || (vulkan_cache && vulkan_pipeline_cache_restored);
+    const bool progress_kept = driver_cache || (vulkan_cache && vulkan_pipeline_cache_restored);
+    const bool has_progress =
+        progress_kept && std::filesystem::exists(ShaderWarm::WarmProgressPath(warm_file), ec);
     const u32 missing_dynamic_states = MissingKeyDynamicStates(dynamic_features);
     const auto stamp = [&](u64 entries) {
         return GraphicsWarmStamp(warm_file, entries, device, dynamic_features, persisted, true);
     };
     const auto marker = ShaderWarm::ReadWarmMarker(warm_file);
     // The pending check in PrecacheShaders has already hashed the file when it had a marker to
-    // compare; otherwise hash only after building, when the marker is written.
+    // compare; otherwise hash only after building, or before reading a progress file.
     const auto current = current_stamp
                              ? std::optional<ShaderWarm::WarmStamp>{*current_stamp}
-                             : (trust_marker && marker ? stamp(0)
-                                                       : std::optional<ShaderWarm::WarmStamp>{});
+                             : (trust_marker && marker || has_progress
+                                    ? stamp(0)
+                                    : std::optional<ShaderWarm::WarmStamp>{});
     if (trust_marker && current && marker && marker->Matches(*current)) {
+        std::filesystem::remove(ShaderWarm::WarmProgressPath(warm_file), ec);
         LOG_INFO(Render_Vulkan, "Shader precache: graphics programs already done for this driver");
         return 0;
     }
@@ -2868,10 +2874,16 @@ size_t PipelineCache::PrecacheGraphicsWarm(u64 title_id, size_t num_threads, siz
         /// Entries made for a dynamic state this device lacks, tried without it (also counted as
         /// built or failed).
         std::atomic<size_t> adapted_builds{};
+        std::atomic<size_t> already_built{};
+        std::unordered_set<u64> built_before; ///< Entry indices built by an earlier precache
+        std::unordered_set<u64> completed;    ///< Entry indices finished this run
         size_t read{}; ///< Entries taken from the file (under the mutex)
         std::streamoff position{};
     };
     Reader reader;
+    if (current && progress_kept) {
+        reader.built_before = ShaderWarm::ReadWarmProgress(warm_file, *current);
+    }
     size_t known_total = 0; ///< Entry count recorded by the builder, 0 when unknown
     try {
         reader.file.open(warm_file, std::ios::binary | std::ios::ate);
@@ -2919,6 +2931,8 @@ size_t PipelineCache::PrecacheGraphicsWarm(u64 title_id, size_t num_threads, siz
                 while (!cancel.load(std::memory_order_relaxed)) {
                     FileEnvironment env;
                     GraphicsPipelineCacheKey key{};
+                    size_t entry_index = 0;
+                    bool already_built = false;
                     {
                         std::scoped_lock lock{reader.mutex};
                         if (reader.failed || reader.file.tellg() == reader.end) {
@@ -2948,7 +2962,9 @@ size_t PipelineCache::PrecacheGraphicsWarm(u64 title_id, size_t num_threads, siz
                                 throw std::ios_base::failure(
                                     "Graphics entry key and program stage disagree");
                             }
+                            entry_index = reader.read;
                             ++reader.read;
+                            already_built = reader.built_before.contains(entry_index);
                             reader.position = reader.file.tellg();
                         } catch (const std::exception& e) {
                             LOG_WARNING(Render_Vulkan, "Shader precache: graphics read failed: {}",
@@ -2957,6 +2973,10 @@ size_t PipelineCache::PrecacheGraphicsWarm(u64 title_id, size_t num_threads, siz
                             break;
                         }
                     }
+                    if (already_built) {
+                        reader.already_built.fetch_add(1);
+                        continue;
+                    }
                     // Built without the dynamic states this device lacks when only color blend
                     // state depends on them, as the runtime builds them here (the built-in draw
                     // state defaults name color write enable and the EDS2 logic op).
@@ -2964,6 +2984,10 @@ size_t PipelineCache::PrecacheGraphicsWarm(u64 title_id, size_t num_threads, siz
                         AdaptKeyDynamicStates(key.state, missing_dynamic_states) != 0;
                     // Its libraries would name a dynamic state this device does not have.
                     if ((KeyDynamicStates(key.state) & missing_dynamic_states) != 0) {
+                        {
+                            std::scoped_lock lock{reader.mutex};
+                            reader.completed.insert(entry_index);
+                        }
                         reader.unsupported_builds.fetch_add(1);
                         continue;
                     }
@@ -2989,6 +3013,9 @@ size_t PipelineCache::PrecacheGraphicsWarm(u64 title_id, size_t num_threads, siz
                     }
                     if (result == WarmResult::DriverFailed) {
                         reader.driver_failures.fetch_add(1);
+                    } else {
+                        std::scoped_lock lock{reader.mutex};
+                        reader.completed.insert(entry_index);
                     }
                 }
             });
@@ -3007,8 +3034,8 @@ size_t PipelineCache::PrecacheGraphicsWarm(u64 title_id, size_t num_threads, siz
                 break;
             }
             if (callback) {
-                const size_t done = reader.built + reader.failed_builds + reader.skipped_builds +
-                                    reader.unsupported_builds;
+                const size_t done = reader.already_built + reader.built + reader.failed_builds +
+                                    reader.skipped_builds + reader.unsupported_builds;
                 // The builder's recorded count, or else an estimate from the bytes read.
                 size_t total = known_total;
                 if (total == 0) {
@@ -3051,6 +3078,7 @@ size_t PipelineCache::PrecacheGraphicsWarm(u64 title_id, size_t num_threads, siz
                 } else {
                     ShaderWarm::WriteWarmMarker(retry_file, stamp_done);
                 }
+                std::filesystem::remove(ShaderWarm::WarmProgressPath(warm_file), ignored);
             };
             if (driver_cache) {
                 commit();
@@ -3060,16 +3088,33 @@ size_t PipelineCache::PrecacheGraphicsWarm(u64 title_id, size_t num_threads, siz
                 QueueVulkanPipelineCacheSave(commit);
             }
         }
+    } else if (skipped && !stop_loading.stop_requested() && progress_kept) {
+        std::unordered_set<u64> progress = reader.built_before;
+        progress.insert(reader.completed.begin(), reader.completed.end());
+        if (!progress.empty()) {
+            const auto stamp_progress = current ? *current : stamp(0);
+            if (stamp_progress) {
+                const auto commit = [warm_file, stamp_progress = *stamp_progress,
+                                     progress = std::move(progress)] {
+                    ShaderWarm::WriteWarmProgress(warm_file, stamp_progress, progress);
+                };
+                if (driver_cache) {
+                    commit();
+                } else if (vulkan_cache) {
+                    QueueVulkanPipelineCacheSave(commit);
+                }
+            }
+        }
     }
     LOG_INFO(Render_Vulkan,
-             "Shader precache: graphics programs {}, {} built, {} failed ({} by the driver), "
-             "{} skipped (vertex reads its position input), {} skipped (made for dynamic state "
-             "this device lacks), {} adapted (made for color write enable or the EDS2 logic op, "
-             "which this device lacks: tried without it), {:.1f} s",
+             "Shader precache: graphics programs {}, {} built, {} already built, {} failed ({} by "
+             "the driver), {} skipped (vertex reads its position input), {} skipped (made for "
+             "dynamic state this device lacks), {} adapted (made for color write enable or the "
+             "EDS2 logic op, which this device lacks: tried without it), {:.1f} s",
              stop_loading.stop_requested() ? "stopped" : (skipped ? "skipped" : "finished"),
-             reader.built.load(), reader.failed_builds.load(), reader.driver_failures.load(),
-             reader.skipped_builds.load(), reader.unsupported_builds.load(),
-             reader.adapted_builds.load(),
+             reader.built.load(), reader.already_built.load(), reader.failed_builds.load(),
+             reader.driver_failures.load(), reader.skipped_builds.load(),
+             reader.unsupported_builds.load(), reader.adapted_builds.load(),
              std::chrono::duration<double>(std::chrono::steady_clock::now() - begin).count());
     return reader.built;
 }

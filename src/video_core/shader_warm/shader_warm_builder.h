@@ -192,6 +192,8 @@ struct BuildOptions {
     /// the title's own (FindRuntimeCaches), else the built-in defaults. Set but empty: always
     /// the built-in defaults.
     std::optional<std::vector<std::filesystem::path>> runtime_caches;
+    /// Draw-state variants per stage, unset: the shader_warm_states setting.
+    std::optional<u32> state_variants;
     /// Conversion threads, 0: every CPU thread.
     size_t threads{};
 };

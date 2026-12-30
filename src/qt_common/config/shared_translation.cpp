@@ -544,6 +544,11 @@ std::unique_ptr<TranslationMap> InitializeTranslations(QObject* parent) {
            tr("CPU threads the shader precache uses on the loading screen for the graphics "
               "shaders found in the game files. 0 uses every CPU thread.\nTakes effect at the "
               "next game start."));
+    INSERT(Settings, shader_warm_states, tr("Shader state variants:"),
+           tr("How many draw-state variants per graphics shader the precache builds from your "
+              "own pipeline cache. Higher values cover more of the pipeline states the game "
+              "uses, at the cost of more loading time and disk space.\nTakes effect when the "
+              "shader precache is built again."));
     INSERT(Settings, skip_unbuilt_mesh_draws, tr("Skip Switch 2 mesh draws with unbuilt shaders"),
            tr("Only applies when \"Don't wait for shaders that are still compiling\" is on. Skips "
               "Switch 2 mesh draws while their pipelines build, even in Wait mode. This can "

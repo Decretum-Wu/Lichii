@@ -24,6 +24,7 @@
 #include "common/fs/host_path.h"
 #include "common/fs/path_util.h"
 #include "common/logging.h"
+#include "common/settings.h"
 #include "common/thread.h"
 #include "core/core.h"
 #include "core/file_sys/nup_container.h"
@@ -664,7 +665,9 @@ Result BuildWarmFilesWith(Core::System& system, const fs::path& game_path, u64 t
         // The title's play history the guesses come from: its v2 log, else an older disk cache
         caches = FindRuntimeCaches(TitleDir(title_id));
     }
-    RuntimeStats stats = ReadRuntimeStats(caches);
+    const u32 state_variants =
+        options.state_variants.value_or(Settings::values.shader_warm_states.GetValue());
+    RuntimeStats stats = ReadRuntimeStats(caches, state_variants);
     if (!options.runtime_caches && stats.occurrences == 0 && !caches.empty()) {
         // A cache without graphics records (a v2 log unreadable or with only compute so far, or
         // a disk cache barely used): an older disk cache may still hold the title's draw states
@@ -673,7 +676,7 @@ Result BuildWarmFilesWith(Core::System& system, const fs::path& game_path, u64 t
             if (candidate == caches) {
                 continue;
             }
-            RuntimeStats older_stats = ReadRuntimeStats(candidate);
+            RuntimeStats older_stats = ReadRuntimeStats(candidate, state_variants);
             if (older_stats.occurrences != 0) {
                 caches = std::move(candidate);
                 stats = std::move(older_stats);
@@ -682,14 +685,19 @@ Result BuildWarmFilesWith(Core::System& system, const fs::path& game_path, u64 t
         }
     }
     const bool use_stats = stats.occurrences != 0;
-    const GraphicsKey vertex_template = stats.templates[0] ? *stats.templates[0]
-                                                           : DefaultTemplate(true);
-    const GraphicsKey fragment_template = stats.templates[1] ? *stats.templates[1]
-                                                             : DefaultTemplate(false);
+    std::array<std::vector<GraphicsKey>, 2> templates;
+    for (size_t stage = 0; stage < 2; ++stage) {
+        if (!stats.templates[stage].empty()) {
+            templates[stage] = std::move(stats.templates[stage]);
+        } else {
+            templates[stage].push_back(DefaultTemplate(stage == 0));
+        }
+    }
     LOG_INFO(Render_Vulkan,
-             "Shader precache build for {:016x}: {} runtime stage records from {} cache(s){}",
-             title_id, stats.occurrences, caches.size(),
-             use_stats ? "" : ", built-in draw state defaults");
+             "Shader precache build for {:016x}: {} runtime stage records from {} cache(s), {} / {} "
+             "draw-state template(s){}",
+             title_id, stats.occurrences, caches.size(), templates[0].size(),
+             templates[1].size(), use_stats ? "" : " (built-in defaults)");
 
     GameFiles game;
     steps.Advance("game opening and loader identification");
@@ -777,15 +785,18 @@ Result BuildWarmFilesWith(Core::System& system, const fs::path& game_path, u64 t
     std::unordered_map<u128, size_t, U128Hasher> graphics_index; // code -> program
     std::vector<GraphicsProgram> graphics;
     std::unordered_set<u128, U128Hasher> compute_keys;
-    std::unordered_set<u128, U128Hasher> fragment_hashes;
-    std::unordered_set<u128, U128Hasher> vertex_hashes;
+    std::unordered_set<PairHash, PairHasher> fragment_keys;
+    std::vector<std::unordered_set<u128, U128Hasher>> vertex_hashes;
+    vertex_hashes.resize(templates[0].size());
     struct WrittenVertex {
         size_t program;
+        size_t template_index;
         u64 key_offset;
     };
     std::vector<WrittenVertex> written_vertices;
     struct HeldVertex {
         size_t program;
+        size_t template_index;
         std::vector<u8> env;
     };
     std::vector<HeldVertex> held_vertices;
@@ -822,31 +833,36 @@ Result BuildWarmFilesWith(Core::System& system, const fs::path& game_path, u64 t
         program.hash = r.hash;
         program.environment = Hash128(r.bytes);
         if (program.stage == 4) {
-            if (!fragment_hashes.insert(program.environment).second) {
-                return; // same key as an earlier entry
+            for (const GraphicsKey& fragment_template : templates[1]) {
+                const auto key = GraphicsEntryKey(4, fragment_template, r.hash, 0);
+                if (!fragment_keys.insert(PairHash{program.environment, Hash128(key)}).second) {
+                    continue; // same environment and key as an earlier entry
+                }
+                Write(graphics_out, u32{1});
+                graphics_out.write(reinterpret_cast<const char*>(r.bytes.data()),
+                                   static_cast<std::streamsize>(r.bytes.size()));
+                graphics_out.write(reinterpret_cast<const char*>(key.data()),
+                                   static_cast<std::streamsize>(key.size()));
+                ++result.fragment_programs;
             }
-            const auto key = GraphicsEntryKey(4, fragment_template, r.hash, 0);
+            return;
+        }
+        for (size_t template_index = 0; template_index < templates[0].size(); ++template_index) {
+            if (!vertex_hashes[template_index].insert(program.environment).second) {
+                // Same stage hash: same key only if the attribute guess matches, known at the end.
+                held_vertices.push_back({index, template_index,
+                                         std::vector<u8>(r.bytes.begin(), r.bytes.end())});
+                continue;
+            }
+            const auto key = GraphicsEntryKey(0, templates[0][template_index], r.hash, 0);
             Write(graphics_out, u32{1});
             graphics_out.write(reinterpret_cast<const char*>(r.bytes.data()),
                                static_cast<std::streamsize>(r.bytes.size()));
+            const auto key_offset = static_cast<u64>(graphics_out.tellp());
             graphics_out.write(reinterpret_cast<const char*>(key.data()),
                                static_cast<std::streamsize>(key.size()));
-            ++result.fragment_programs;
-            return;
+            written_vertices.push_back({index, template_index, key_offset});
         }
-        if (!vertex_hashes.insert(program.environment).second) {
-            // Same stage hash: same key only if the attribute guess matches, known at the end.
-            held_vertices.push_back({index, std::move(r.bytes)});
-            return;
-        }
-        const auto key = GraphicsEntryKey(0, vertex_template, r.hash, 0);
-        Write(graphics_out, u32{1});
-        graphics_out.write(reinterpret_cast<const char*>(r.bytes.data()),
-                           static_cast<std::streamsize>(r.bytes.size()));
-        const auto key_offset = static_cast<u64>(graphics_out.tellp());
-        graphics_out.write(reinterpret_cast<const char*>(key.data()),
-                           static_cast<std::streamsize>(key.size()));
-        written_vertices.push_back({index, key_offset});
     };
     const auto drain = [&](bool wait_all = false) {
         while (auto r = converter->Next(wait_all)) {
@@ -1070,21 +1086,23 @@ Result BuildWarmFilesWith(Core::System& system, const fs::path& game_path, u64 t
         return fail("Stopped");
     }
     report(StageWriting, 0, written_vertices.size() + held_vertices.size());
-    std::set<std::pair<u128, u64>> vertex_keys; // (environment, attribute types)
-    std::vector<std::pair<u64, u64>> patches;  // key offset, attribute types
+    // Per template: (environment, attribute types) already written.
+    std::vector<std::set<std::pair<u128, u64>>> vertex_keys(templates[0].size());
+    std::vector<std::pair<u64, u64>> patches; // key offset, attribute types
     for (const auto& written : written_vertices) {
         const auto& program = graphics[written.program];
         const u64 types = attribute_types(program);
-        vertex_keys.emplace(program.environment, types);
+        vertex_keys[written.template_index].emplace(program.environment, types);
         patches.emplace_back(written.key_offset + AttributeTypesOffset, types);
     }
     for (auto& held : held_vertices) {
         const auto& program = graphics[held.program];
         const u64 types = attribute_types(program);
-        if (!vertex_keys.emplace(program.environment, types).second) {
+        if (!vertex_keys[held.template_index].emplace(program.environment, types).second) {
             continue;
         }
-        const auto key = GraphicsEntryKey(0, vertex_template, program.hash, types);
+        const auto key = GraphicsEntryKey(0, templates[0][held.template_index], program.hash,
+                                          types);
         Write(graphics_out, u32{1});
         graphics_out.write(reinterpret_cast<const char*>(held.env.data()),
                            static_cast<std::streamsize>(held.env.size()));
@@ -1092,7 +1110,10 @@ Result BuildWarmFilesWith(Core::System& system, const fs::path& game_path, u64 t
                            static_cast<std::streamsize>(key.size()));
         held.env = {};
     }
-    result.vertex_programs = vertex_keys.size();
+    result.vertex_programs = 0;
+    for (const auto& keys : vertex_keys) {
+        result.vertex_programs += keys.size();
+    }
     compute_out.close();
     graphics_out.close();
     if (!compute_out || !graphics_out) {

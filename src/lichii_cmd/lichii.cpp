@@ -436,7 +436,7 @@ static bool BuildWarm(Core::System& system, int argc, char** argv) {
     namespace ShaderWarm = VideoCommon::ShaderWarm;
     if (argc < 5) {
         fmt::print(stderr, "usage: --build-warm <game> <title id> <output dir> "
-                           "[--defaults | cache ...]\n");
+                           "[--defaults | cache ...] [--states N]\n");
         return false;
     }
     system.SetContentProvider(std::make_unique<FileSys::ContentProviderUnion>());
@@ -449,6 +449,8 @@ static bool BuildWarm(Core::System& system, int argc, char** argv) {
     for (int i = 5; i < argc; ++i) {
         if (std::string_view{argv[i]} == "--defaults") {
             defaults = true;
+        } else if (std::string_view{argv[i]} == "--states" && i + 1 < argc) {
+            options.state_variants = static_cast<u32>(std::strtoul(argv[++i], nullptr, 10));
         } else if (std::string_view{argv[i]}.starts_with("--")) {
             fmt::print(stderr, "--build-warm: unknown option {}\n", argv[i]);
             return false;
