@@ -381,6 +381,23 @@ RuntimeStats ReadRuntimeStats(const std::vector<std::filesystem::path>& caches,
 
     RuntimeStats stats;
     stats.occurrences = occurrences.size();
+    // The render pass part of a key: samples (key bytes 48-51, bits 28-31), depth on and depth
+    // format (bytes 52-55, bit 5 and bits 6-10) and the 8 color formats (bytes 56-63). Every
+    // library is built for one render pass, so the template takes the most common one first.
+    const auto render_target = [&](size_t i) {
+        const u8* const key = occurrences[i].key;
+        u32 raw1;
+        u32 raw2;
+        std::memcpy(&raw1, key + 48, sizeof(raw1));
+        std::memcpy(&raw2, key + 52, sizeof(raw2));
+        const bool depth = ((raw2 >> 5) & 1) != 0;
+        std::array<u8, 11> target{};
+        target[0] = static_cast<u8>(raw1 >> 28);
+        target[1] = depth ? 1 : 0;
+        target[2] = depth ? static_cast<u8>((raw2 >> 6) & 0x1f) : 0;
+        std::memcpy(target.data() + 3, key + 56, 8);
+        return Hash128(target);
+    };
     // Whether a key's state can be built as libraries: not with transform feedback (key bytes
     // 48-51, bit 6), which the warm-up build refuses, so such a state makes no template.
     const auto library_state = [&](size_t i) {
@@ -404,28 +421,50 @@ RuntimeStats ReadRuntimeStats(const std::vector<std::filesystem::path>& caches,
             size_t count{};
             size_t first{};
         };
-        std::unordered_map<u128, Count, U128Hasher> counts;
+        struct StateCount {
+            size_t count{};
+            size_t first{};
+            u128 target{};
+        };
+        std::unordered_map<u128, Count, U128Hasher> targets;
+        std::unordered_map<u128, StateCount, U128Hasher> states;
         for (size_t i = 0; i < occurrences.size(); ++i) {
             if (occurrences[i].stage != stage || !library_state(i)) {
                 continue;
             }
-            auto& entry = counts.try_emplace(draw_state(i), Count{0, i}).first->second;
-            ++entry.count;
+            const u128 target = render_target(i);
+            auto& target_count = targets.try_emplace(target, Count{0, i}).first->second;
+            ++target_count.count;
+            auto& state = states.try_emplace(draw_state(i), StateCount{0, i, target}).first->second;
+            ++state.count;
         }
-        std::vector<Count> ranked;
-        ranked.reserve(counts.size());
-        for (const auto& [hash, count] : counts) {
-            ranked.push_back(count);
+        std::vector<StateCount> ranked;
+        ranked.reserve(states.size());
+        for (const auto& [hash, state] : states) {
+            ranked.push_back(state);
         }
-        std::ranges::sort(ranked, [](const Count& a, const Count& b) {
-            return a.count != b.count ? a.count > b.count : a.first < b.first;
+        // Most common render target first (the old single-template choice), then the most common
+        // state in it; ties keep the first occurrence, as the old selection did.
+        std::ranges::sort(ranked, [&](const StateCount& a, const StateCount& b) {
+            const Count& at = targets.at(a.target);
+            const Count& bt = targets.at(b.target);
+            if (at.count != bt.count) {
+                return at.count > bt.count;
+            }
+            if (at.first != bt.first) {
+                return at.first < bt.first;
+            }
+            if (a.count != b.count) {
+                return a.count > b.count;
+            }
+            return a.first < b.first;
         });
         if (max_templates != 0 && ranked.size() > max_templates) {
             ranked.resize(max_templates);
         }
-        for (const Count& count : ranked) {
+        for (const StateCount& state : ranked) {
             GraphicsKey key;
-            std::memcpy(key.data(), occurrences[count.first].key, key.size());
+            std::memcpy(key.data(), occurrences[state.first].key, key.size());
             std::fill(key.begin(), key.begin() + 48, u8{0});
             stats.templates[index].push_back(key);
         }

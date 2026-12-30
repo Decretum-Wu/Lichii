@@ -113,9 +113,10 @@ QPixmap StageIcon(StageState state, qreal ratio) {
 
 /// Builds the stage list, progress bar, result notice and the Stop/Close button.
 ShaderWarmDialog::ShaderWarmDialog(Core::System& system_, std::filesystem::path game_path_,
-                                   u64 title_id_, const QString& game_name, QWidget* parent)
+                                   u64 title_id_, const QString& game_name, QWidget* parent,
+                                   std::optional<u32> state_variants_)
     : Spotlight::Dialog(parent), system{system_}, game_path{std::move(game_path_)},
-      title_id{title_id_} {
+      title_id{title_id_}, state_variants{state_variants_} {
     setWindowTitle(tr("Preparing shaders"));
     SetSubtitle(tr("%1 \u00b7 fewer hitches the first time you play").arg(game_name));
     SetIcon(u"sparkle", Spotlight::Color::Warning());
@@ -258,7 +259,13 @@ void ShaderWarmDialog::Start() {
         // report it as a failed build instead.
         auto result = std::make_shared<ShaderWarm::Result>();
         try {
-            *result = ShaderWarm::BuildWarmFiles(system, game_path, title_id, on_progress, stop);
+            ShaderWarm::BuildOptions options;
+            if (state_variants) {
+                options.state_variants = *state_variants;
+            }
+            *result =
+                ShaderWarm::BuildWarmFilesWith(system, game_path, title_id, options, on_progress,
+                                               stop);
         } catch (const std::exception& e) {
             result->ok = false;
             result->error = e.what();

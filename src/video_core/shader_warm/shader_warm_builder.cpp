@@ -797,7 +797,7 @@ Result BuildWarmFilesWith(Core::System& system, const fs::path& game_path, u64 t
     struct HeldVertex {
         size_t program;
         size_t template_index;
-        std::vector<u8> env;
+        std::shared_ptr<const std::vector<u8>> env;
     };
     std::vector<HeldVertex> held_vertices;
     size_t archive_errors = 0;
@@ -847,11 +847,14 @@ Result BuildWarmFilesWith(Core::System& system, const fs::path& game_path, u64 t
             }
             return;
         }
+        std::shared_ptr<const std::vector<u8>> shared_env;
         for (size_t template_index = 0; template_index < templates[0].size(); ++template_index) {
             if (!vertex_hashes[template_index].insert(program.environment).second) {
                 // Same stage hash: same key only if the attribute guess matches, known at the end.
-                held_vertices.push_back({index, template_index,
-                                         std::vector<u8>(r.bytes.begin(), r.bytes.end())});
+                if (!shared_env) {
+                    shared_env = std::make_shared<const std::vector<u8>>(r.bytes);
+                }
+                held_vertices.push_back({index, template_index, shared_env});
                 continue;
             }
             const auto key = GraphicsEntryKey(0, templates[0][template_index], r.hash, 0);
@@ -1104,11 +1107,11 @@ Result BuildWarmFilesWith(Core::System& system, const fs::path& game_path, u64 t
         const auto key = GraphicsEntryKey(0, templates[0][held.template_index], program.hash,
                                           types);
         Write(graphics_out, u32{1});
-        graphics_out.write(reinterpret_cast<const char*>(held.env.data()),
-                           static_cast<std::streamsize>(held.env.size()));
+        graphics_out.write(reinterpret_cast<const char*>(held.env->data()),
+                           static_cast<std::streamsize>(held.env->size()));
         graphics_out.write(reinterpret_cast<const char*>(key.data()),
                            static_cast<std::streamsize>(key.size()));
-        held.env = {};
+        held.env.reset();
     }
     result.vertex_programs = 0;
     for (const auto& keys : vertex_keys) {

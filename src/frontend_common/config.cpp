@@ -112,6 +112,38 @@ public:
         EndGroup();
     }
 
+    std::optional<std::string> LoadValue(const Settings::BasicSetting& setting) {
+        const auto contents = FS::ReadStringFromFile(config_loc, FS::FileType::BinaryFile);
+        if (contents.empty()) {
+            return std::nullopt;
+        }
+        config = std::make_unique<CSimpleIniA>();
+        config->SetUnicode(true);
+        if (config->LoadData(contents) < 0) {
+            LOG_ERROR(Config, "Could not read the game config {}", config_loc);
+            return std::nullopt;
+        }
+        const std::string key = AdjustKey(setting.GetLabel());
+        BeginGroup(Settings::TranslateCategory(setting.GetCategory()));
+        bool use_global = true;
+        if (setting.Switchable()) {
+            use_global =
+                (std::ranges::find(desktop_global_only_settings, setting.GetLabel()) !=
+                 desktop_global_only_settings.end()) ||
+                ReadBooleanSetting(std::string(key).append("\\use_global"),
+                                   std::make_optional(true));
+        }
+        std::optional<std::string> result;
+        if (!use_global) {
+            const bool is_default = ReadBooleanSetting(std::string(key).append("\\default"),
+                                                       std::make_optional(true));
+            result = is_default ? setting.DefaultToString()
+                                : ReadStringSetting(key, setting.DefaultToString());
+        }
+        EndGroup();
+        return result;
+    }
+
     void Save(const Settings::BasicSetting& setting, const std::string& value) {
         void(FS::CreateParentDir(config_loc));
         SetUpIni();
@@ -154,6 +186,11 @@ private:
 void Config::SaveGameValue(const std::string& config_name, const Settings::BasicSetting& setting,
                            const std::string& value) {
     GameConfigValue{config_name}.Save(setting, value);
+}
+
+std::optional<std::string> Config::LoadGameValue(const std::string& config_name,
+                                                 const Settings::BasicSetting& setting) {
+    return GameConfigValue{config_name}.LoadValue(setting);
 }
 
 void Config::LoadGameNetworkBlock(u64 title_id, const std::string& filepath) {

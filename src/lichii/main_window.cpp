@@ -312,6 +312,7 @@ static void KeepOnScreen(QWidget* window) {
 
 #include <atomic>
 #include <chrono>
+#include <cerrno>
 #include <cstdlib>
 #include <mutex>
 #include <thread>
@@ -7777,6 +7778,22 @@ QString GameTitleName(const std::string& game_path) {
     }
     return QFileInfo(QString::fromStdString(game_path)).completeBaseName();
 }
+/// The game's own shader_warm_states value, else the active global value.
+u32 EffectiveShaderWarmStates(u64 title_id) {
+    if (title_id != 0) {
+        if (const auto value = Config::LoadGameValue(fmt::format("{:016X}", title_id),
+                                                     Settings::values.shader_warm_states)) {
+            char* end = nullptr;
+            errno = 0;
+            const unsigned long parsed = std::strtoul(value->c_str(), &end, 10);
+            if (errno == 0 && end != value->c_str() && *end == '\0' && parsed >= 1 &&
+                parsed <= 32) {
+                return static_cast<u32>(parsed);
+            }
+        }
+    }
+    return Settings::values.shader_warm_states.GetValue();
+}
 } // namespace
 
 /// Opens the shader precache dialog for the game and starts the build, or brings a running one to
@@ -7806,8 +7823,9 @@ void MainWindow::OnGameListPrepareShaderWarm(u64 program_id, const std::string& 
     if (std::error_code ec; std::filesystem::is_directory(path, ec)) {
         path /= "main";
     }
-    shader_warm_dialog =
-        new ShaderWarmDialog(*QtCommon::system, path, program_id, GameTitleName(game_path), this);
+    shader_warm_dialog = new ShaderWarmDialog(
+        *QtCommon::system, path, program_id, GameTitleName(game_path), this,
+        EffectiveShaderWarmStates(program_id));
     connect(shader_warm_dialog, &QDialog::finished, shader_warm_dialog, &QObject::deleteLater);
     shader_warm_dialog->ShowWithControllerFocus();
     shader_warm_dialog->Start();
@@ -7892,7 +7910,8 @@ void MainWindow::PrepareShaderPrecache(u64 title_id, const std::filesystem::path
     if (stale) {
         LOG_INFO(Frontend, "Shader precache for {:016x}: {}, building it", title_id, *stale);
         ShaderWarmDialog dialog(*QtCommon::system, game_path, title_id,
-                                GameTitleName(Common::FS::PathToUTF8String(game_path)), this);
+                                GameTitleName(Common::FS::PathToUTF8String(game_path)), this,
+                                EffectiveShaderWarmStates(title_id));
         connect(&dialog, &ShaderWarmDialog::BuildFinished, &dialog, [&dialog](bool ok) {
             if (ok) {
                 dialog.accept();

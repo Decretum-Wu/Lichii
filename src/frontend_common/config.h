@@ -53,6 +53,11 @@ public:
     static void SaveGameValue(const std::string& config_name, const Settings::BasicSetting& setting,
                               const std::string& value);
 
+    /// The game's own value for a switchable setting as its config file records it, or
+    /// std::nullopt when the game uses the global value (or has no config file).
+    static std::optional<std::string> LoadGameValue(const std::string& config_name,
+                                                     const Settings::BasicSetting& setting);
+
     static void LoadGameNetworkBlock(u64 title_id, const std::string& filepath);
 
     /// Switchable settings that desktop Game settings has no row for. A desktop game config

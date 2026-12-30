@@ -9,6 +9,7 @@
 #include <iterator>
 #include <fstream>
 #include <vector>
+#include <cerrno>
 #include <cstdlib>
 #include <chrono>
 #include <cstdio>
@@ -450,7 +451,14 @@ static bool BuildWarm(Core::System& system, int argc, char** argv) {
         if (std::string_view{argv[i]} == "--defaults") {
             defaults = true;
         } else if (std::string_view{argv[i]} == "--states" && i + 1 < argc) {
-            options.state_variants = static_cast<u32>(std::strtoul(argv[++i], nullptr, 10));
+            char* end = nullptr;
+            errno = 0;
+            const unsigned long states = std::strtoul(argv[++i], &end, 10);
+            if (errno != 0 || end == argv[i] || *end != '\0' || states < 1 || states > 32) {
+                fmt::print(stderr, "--build-warm: --states must be 1..32\n");
+                return false;
+            }
+            options.state_variants = static_cast<u32>(states);
         } else if (std::string_view{argv[i]}.starts_with("--")) {
             fmt::print(stderr, "--build-warm: unknown option {}\n", argv[i]);
             return false;

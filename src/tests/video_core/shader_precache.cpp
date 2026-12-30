@@ -1192,3 +1192,40 @@ TEST_CASE("ShaderPrecache: draw state guesses come from the v2 log, else the old
         REQUIRE(both.templates[1][0] == state_b);
     }
 }
+
+TEST_CASE("ShaderPrecache: draw state templates prefer the most common render target",
+          "[video_core]") {
+    namespace V2 = VideoCommon::ShaderCacheV2;
+    ShaderWarm::GraphicsKey state_a1{};
+    ShaderWarm::GraphicsKey state_a2{};
+    ShaderWarm::GraphicsKey state_b{};
+    state_a1[56] = state_a2[56] = 0xE0;
+    state_b[56] = 0xE1;
+    state_a1[200] = 1;
+    state_a2[200] = 2;
+    state_b[200] = 3;
+
+    // Target A has two states with four records each (eight total); target B has one state with
+    // five records. The old single-template rule picked target A first, so its states stay first.
+    std::vector<u8> records;
+    u64 record_key = 0x400;
+    for (int i = 0; i < 4; ++i) {
+        V2::EncodeRecord(records, V2::RecordKind::Graphics, record_key++,
+                         StageRecord(0, state_a1, 0x40 + i, 0x5));
+    }
+    for (int i = 0; i < 4; ++i) {
+        V2::EncodeRecord(records, V2::RecordKind::Graphics, record_key++,
+                         StageRecord(0, state_a2, 0x50 + i, 0x5));
+    }
+    for (int i = 0; i < 5; ++i) {
+        V2::EncodeRecord(records, V2::RecordKind::Graphics, record_key++,
+                         StageRecord(0, state_b, 0x60 + i, 0x5));
+    }
+    TempDir dir;
+    const auto log = dir.path / V2::FileName;
+    REQUIRE(V2::AppendToLog(log, records) == V2::WriteResult::Written);
+    const ShaderWarm::RuntimeStats stats = ShaderWarm::ReadRuntimeStats({log}, 2);
+    REQUIRE(stats.templates[0].size() == 2);
+    REQUIRE(stats.templates[0][0] == ShaderWarm::GraphicsEntryKey(0, state_a1, 0, 0x5));
+    REQUIRE(stats.templates[0][1] == ShaderWarm::GraphicsEntryKey(0, state_a2, 0, 0x5));
+}

@@ -478,7 +478,8 @@ private:
 
     /// Returns true when the file was written and replaced the previous one. `whole`, if given,
     /// says whether what was written holds all of the cache: false after a build overtook the
-    /// read (VK_INCOMPLETE) and the smaller cache the driver returned was written instead.
+    /// read (VK_INCOMPLETE). A partial read is written only when no cache file exists yet; an
+    /// existing file is kept as it was so the markers and progress that vouch for it stay true.
     bool SerializeVulkanPipelineCache(const std::filesystem::path& filename,
                                       const vk::PipelineCache& pipeline_cache, u32 cache_version,
                                       bool* whole = nullptr);

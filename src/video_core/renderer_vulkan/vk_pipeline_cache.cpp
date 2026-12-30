@@ -2849,7 +2849,7 @@ size_t PipelineCache::PrecacheGraphicsWarm(u64 title_id, size_t num_threads, siz
     // compare; otherwise hash only after building, or before reading a progress file.
     const auto current = current_stamp
                              ? std::optional<ShaderWarm::WarmStamp>{*current_stamp}
-                             : (trust_marker && marker || has_progress
+                             : ((trust_marker && marker) || has_progress
                                     ? stamp(0)
                                     : std::optional<ShaderWarm::WarmStamp>{});
     if (trust_marker && current && marker && marker->Matches(*current)) {
@@ -3088,7 +3088,7 @@ size_t PipelineCache::PrecacheGraphicsWarm(u64 title_id, size_t num_threads, siz
                 QueueVulkanPipelineCacheSave(commit);
             }
         }
-    } else if (skipped && !stop_loading.stop_requested() && progress_kept) {
+    } else if (skipped && !stop_loading.stop_requested() && persisted) {
         std::unordered_set<u64> progress = reader.built_before;
         progress.insert(reader.completed.begin(), reader.completed.end());
         if (!progress.empty()) {
@@ -5924,6 +5924,31 @@ bool PipelineCache::SerializeVulkanPipelineCache(const std::filesystem::path& fi
         return false;
     }
     if (result == VK_INCOMPLETE) {
+        std::error_code exists_error;
+        if (std::filesystem::exists(filename, exists_error)) {
+            // Replacing a whole cache with a partial one would drop pipelines the warm markers
+            // and progress files still vouch for. Keep the previous file until a whole save.
+            LOG_INFO(Render_Vulkan,
+                     "Vulkan driver pipeline cache not replaced: only part ({} bytes) was read "
+                     "because pipelines were built into it; {} is kept as it was",
+                     cache_size, Common::FS::PathToUTF8String(filename));
+            return false;
+        }
+        // No previous whole cache: a partial file can be written, but it cannot vouch for the
+        // warm markers/progress of a cache file that was deleted or never saved whole.
+        if (!pipeline_cache_filename.empty()) {
+            const auto title_dir = pipeline_cache_filename.parent_path();
+            std::error_code ignored;
+            for (const auto& name : {"warm-compute.bin", "warm-graphics.bin"}) {
+                const auto warm = title_dir / name;
+                std::filesystem::remove(VideoCommon::ShaderWarm::WarmMarkerPath(warm), ignored);
+                std::filesystem::remove(
+                    VideoCommon::ShaderWarm::WarmMarkerPath(
+                        VideoCommon::ShaderWarm::WarmRetryPath(warm)),
+                    ignored);
+                std::filesystem::remove(VideoCommon::ShaderWarm::WarmProgressPath(warm), ignored);
+            }
+        }
         LOG_INFO(Render_Vulkan,
                  "Saving part of the Vulkan driver pipeline cache ({} bytes): pipelines were "
                  "built into it while it was read",

@@ -4,6 +4,7 @@
 #pragma once
 
 #include <filesystem>
+#include <optional>
 #include <string>
 #include <thread>
 
@@ -49,7 +50,8 @@ class ShaderWarmDialog : public Spotlight::Dialog {
 
 public:
     explicit ShaderWarmDialog(Core::System& system, std::filesystem::path game_path, u64 title_id,
-                              const QString& game_name, QWidget* parent = nullptr);
+                              const QString& game_name, QWidget* parent = nullptr,
+                              std::optional<u32> state_variants = std::nullopt);
     ~ShaderWarmDialog() override;
 
     void Start();
@@ -76,6 +78,7 @@ private:
     Core::System& system;
     std::filesystem::path game_path;
     u64 title_id;
+    std::optional<u32> state_variants;
 
     struct Stage {
         QLabel* tile;
