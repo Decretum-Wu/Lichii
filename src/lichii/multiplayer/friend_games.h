@@ -61,7 +61,8 @@ inline LocalPlay GameMode(const FriendPlay::Game& game) {
         return {8,
                 QCoreApplication::translate("FakeOnline",
                                             "Wireless Play → 1P → Create Room or join host"),
-                (id == 0x0100152000022000ULL && game.version == "4.0.1") ||
+                (id == 0x0100152000022000ULL &&
+                 (game.version == "4.0.1" || game.version == "1.4.0")) ||
                     (id == 0x0400C3F00006E000ULL && game.version == "1.9.0")};
     case 0x010019401051C000ULL:
         return {
@@ -95,10 +96,10 @@ inline LocalPlay GameMode(const FriendPlay::Game& game) {
         return {8, QCoreApplication::translate("FakeOnline", "Free-For-All (local wireless)"),
                 false};
     case 0x01006A800016E000ULL:
-        return {8,
+        return {4,
                 QCoreApplication::translate("FakeOnline",
-                                            "Local Wireless → Create a Room or join host"),
-                false};
+                                            "ZR → Local Wireless → Create a Room or join host"),
+                game.version == "1.0.0"};
     case 0x01006F8002326000ULL:
     case 0x04006F8002326000ULL:
         return {8, QCoreApplication::translate("FakeOnline", "Airport → Via local play"), false};

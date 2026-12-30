@@ -98,6 +98,7 @@ struct Row {
     bool switch2{};
     bool loose{};
     bool can_forward{};
+    bool has_metadata_title{};
 
     bool operator==(const Row&) const = default;
 };
@@ -166,14 +167,14 @@ inline QDataStream& operator<<(QDataStream& out, const Row& row) {
     return out << row.path << row.name << row.file_type << row.patches << row.version
                << row.missing_key_reason
                << row.icon << row.configuration << row.program_id << row.size << row.switch2 << row.loose
-               << row.can_forward;
+               << row.can_forward << row.has_metadata_title;
 }
 
 inline QDataStream& operator>>(QDataStream& in, Row& row) {
     return in >> row.path >> row.name >> row.file_type >> row.patches >> row.version >>
            row.missing_key_reason >>
            row.icon >> row.configuration >> row.program_id >> row.size >> row.switch2 >> row.loose >>
-           row.can_forward;
+           row.can_forward >> row.has_metadata_title;
 }
 
 inline QDataStream& operator<<(QDataStream& out, const Slice& slice) {
@@ -268,7 +269,7 @@ struct Cache {
 
 private:
     static constexpr quint32 MAGIC = 0x4c58474c;
-    static constexpr quint32 VERSION = 6;
+    static constexpr quint32 VERSION = 7;
     static constexpr qint64 MAX_SIZE = 128 * 1024 * 1024;
 };
 

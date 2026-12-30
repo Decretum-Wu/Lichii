@@ -296,8 +296,7 @@ void Controller::UpdateLibrary() {
         auto name = item->data(GameListItemPath::OriginalTitleRole).toString().simplified();
         if (!id || version.isEmpty() || path.isEmpty())
             continue;
-        if (name.isEmpty() || name == QFileInfo(path).completeBaseName() ||
-            QFileInfo(path).isDir()) {
+        if (name.isEmpty()) {
             name = tr("Game %1").arg(id & 0xFFFFFFFF, 8, 16, QLatin1Char('0'));
         }
         games.push_back(

@@ -285,7 +285,9 @@ QList<QStandardItem*> MakeGameListEntry(const Scan::Row& row,
         FormatGameName(row.path.toStdString()), icon,
         custom_title.empty() ? row.name : QString::fromStdString(custom_title), row.file_type,
         row.program_id, play_time, row.version);
-    path_item->setData(row.name, GameListItemPath::OriginalTitleRole);
+    if (row.has_metadata_title) {
+        path_item->setData(row.name, GameListItemPath::OriginalTitleRole);
+    }
     if (missing_keys) {
         path_item->setData(
             translate("%1\nDump current keys from your own console and install them with "
@@ -738,6 +740,7 @@ QList<Scan::Row> GameListWorker::ScanInstalledTitles(GameListItemType type) {
         }
         auto row = MakeRow(QString::fromStdString(file->GetFullPath()), name, file->GetSize(),
                            icon, *loader, id, system, patch, patch_cache);
+        row.has_metadata_title = !name.empty();
         row.configuration = TitleConfiguration(id);
         rows.append(std::move(row));
     }
@@ -945,7 +948,8 @@ std::optional<QList<Scan::Row>> GameListWorker::ScanFile(const QString& path) {
                 icon = icon_file->ReadAllBytes();
             }
         }
-        if (name.empty() || name == " ") {
+        const bool has_metadata_title = !name.empty() && name != " ";
+        if (!has_metadata_title) {
             if (loose) {
                 const auto loose_name = LooseExeFSName(physical_name);
                 if (!loose_name.isEmpty()) {
@@ -967,6 +971,8 @@ std::optional<QList<Scan::Row>> GameListWorker::ScanFile(const QString& path) {
         row.configuration = TitleConfiguration(id);
         row.loose = loose;
         row.can_forward = can_forward;
+        row.has_metadata_title = has_metadata_title && !loose &&
+                                 app_loader.GetFileType() != FileType::DeconstructedRomDirectory;
         rows.append(std::move(row));
     };
 

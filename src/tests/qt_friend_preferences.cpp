@@ -13,8 +13,12 @@ private slots:
     void GameModeUsesConsoleLimitsAndAllowsUnknownGames() {
         const auto kart = FriendLink::GameMode({"0100152000022000", "4.0.1"});
         QVERIFY(kart.tested);
+        QVERIFY(FriendLink::GameMode({"0100152000022000", "1.4.0"}).tested);
         QVERIFY(FriendLink::GameMode({"0400C3F00006E000", "1.9.0"}).tested);
         QVERIFY(!FriendLink::GameMode({"0400C3F00006E000", "1.0"}).tested);
+        const auto smash = FriendLink::GameMode({"01006A800016E000", "1.0.0"});
+        QVERIFY(smash.tested);
+        QCOMPARE(smash.consoles, 4);
         QCOMPARE(kart.consoles, 8);
         QVERIFY(kart.instructions.contains(QStringLiteral("Wireless Play")));
         QCOMPARE(FriendLink::GameMode({"010015100B514000", "1.0"}).consoles, 0);
