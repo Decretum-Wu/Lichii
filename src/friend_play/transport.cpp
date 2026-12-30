@@ -203,15 +203,18 @@ struct Allocation : Datagram {
         co_return std::nullopt;
     }
 
+    // The fields have names because GCC 13 crashes on brace lists inside co_await.
     awaitable<bool> Maintain(std::optional<Endpoint> wanted) {
         if (Clock::now() >= refresh_at) {
             std::optional<Stun::Message> reply;
             if (relay) {
                 Bytes time;
                 PutBE(time, 600, 4);
-                reply = co_await Command(Stun::Refresh, {{Stun::Lifetime, time}});
+                Stun::Fields fields{{Stun::Lifetime, std::move(time)}};
+                reply = co_await Command(Stun::Refresh, std::move(fields));
             } else {
-                reply = co_await Command(Stun::Allocate, {{Stun::Transport, {17, 0, 0, 0}}});
+                Stun::Fields fields{{Stun::Transport, {17, 0, 0, 0}}};
+                reply = co_await Command(Stun::Allocate, std::move(fields));
                 if (reply) {
                     relay = Stun::DecodeAddress(reply->fields[Stun::RelayedAddress]);
                 }
@@ -228,8 +231,8 @@ struct Allocation : Datagram {
         if (wanted != peer || Clock::now() >= permit_at) {
             peer.reset();
             if (wanted) {
-                if (!co_await Command(Stun::Permit,
-                                      {{Stun::PeerAddress, Stun::EncodeAddress(*wanted)}})) {
+                Stun::Fields fields{{Stun::PeerAddress, Stun::EncodeAddress(*wanted)}};
+                if (!co_await Command(Stun::Permit, std::move(fields))) {
                     co_return false;
                 }
                 peer = std::move(wanted);
@@ -335,8 +338,7 @@ struct Transport::Impl {
     Clock::time_point next_start = Never;
     u64 relay_sequence{};
     u32 message{};
-    bool heard{};        // A frame from the friend was readable
-    bool acknowledged{}; // The friend confirmed the same about ours
+    Handshake handshake;
     bool launched{};
     bool attached{};
     bool received_game{};
@@ -681,11 +683,13 @@ struct Transport::Impl {
             }
             const auto route = Best(now);
             // The room traffic can't start until both players read each other's frames.
-            if (!acknowledged && now >= next_hello) {
+            if (now >= next_hello) {
                 next_hello = now + 250ms;
-                Send(Bytes{'H', static_cast<u8>(heard)});
+                if (const auto question = handshake.Ask()) {
+                    Send(*question);
+                }
             }
-            if (acknowledged && heard) {
+            if (handshake.Complete()) {
                 // Give the better routes time to come up before the game starts on a slower one.
                 const auto waited = now - linked_at;
                 if (grant.host &&
@@ -716,10 +720,11 @@ struct Transport::Impl {
             std::scoped_lock lock{mutex};
             unreadable = stats.unreadable;
         }
-        if (!heard && unreadable >= 5 && now - linked_at > 3s) {
+        if (!handshake.Heard() && unreadable >= 5 && now - linked_at > 3s) {
             Fail(EndReason::VersionMismatch);
         } else if (now - linked_at > 25s) {
-            Fail(!heard && unreadable ? EndReason::VersionMismatch : EndReason::FriendUnreachable);
+            Fail(!handshake.Heard() && unreadable ? EndReason::VersionMismatch
+                                                  : EndReason::FriendUnreachable);
         }
     }
 
@@ -770,10 +775,12 @@ struct Transport::Impl {
             }
             return;
         }
-        if (!heard) {
-            heard = true;
+        if (!handshake.Heard()) {
             std::scoped_lock lock{mutex};
             readable = true;
+        }
+        if (const auto answer = handshake.Receive(body)) {
+            Send(*answer);
         }
         const auto now = Clock::now();
         const u8 type = body.front();
@@ -788,13 +795,6 @@ struct Transport::Impl {
                 SendUdp(route, channel->Seal(answer));
             } else if (check.sent.erase(GetBE(View{body}.subspan(1)))) {
                 check.confirmed = now;
-            }
-        } else if (type == 'H' && body.size() == 2) {
-            // Answer a friend who hasn't heard us yet, even after our own hellos stopped.
-            if (body[1]) {
-                acknowledged = true;
-            } else if (acknowledged) {
-                Send(Bytes{'H', 1});
             }
         } else if (type == 'R' && body.size() == 1 && !grant.host) {
             Start();

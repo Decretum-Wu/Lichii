@@ -17,7 +17,7 @@ namespace {
 
 // Change this whenever the frames between players change. Clients with different values can't read
 // each other, which Transport reports as a version mismatch.
-constexpr std::array<u8, 4> Protocol{'L', 'F', 'P', '1'};
+constexpr std::array<u8, 4> Protocol{'L', 'F', 'P', '2'};
 constexpr int TagSize = 16;
 constexpr u32 Cookie = 0x2112A442;
 
@@ -146,6 +146,18 @@ Channel::Opened Channel::Open(View frame) {
     slot = number;
     highest = std::max(highest, number);
     return {Status::Ok, std::move(data)};
+}
+
+std::optional<Bytes> Handshake::Ask() const {
+    return acknowledged ? std::nullopt : std::optional{Bytes{'H'}};
+}
+
+std::optional<Bytes> Handshake::Receive(View body) {
+    heard = true;
+    if (body.size() == 1 && body[0] == 'h') {
+        acknowledged = true;
+    }
+    return body.size() == 1 && body[0] == 'H' ? std::optional{Bytes{'h'}} : std::nullopt;
 }
 
 bool IsPublic(const Endpoint& endpoint) {
