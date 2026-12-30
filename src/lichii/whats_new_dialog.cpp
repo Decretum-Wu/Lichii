@@ -321,6 +321,8 @@ WhatsNewDialog::WhatsNewDialog(quint32 build, QDate build_date, bool include_pen
     next = NavigationButton(tr("Next release"), QStringLiteral("caret-right"), true);
     next->setObjectName(QStringLiteral("WhatsNewNext"));
     next->setText(tr("Next"));
+    // The caret points away from the text, on its far side.
+    next->setLayoutDirection(isRightToLeft() ? Qt::LeftToRight : Qt::RightToLeft);
     connect(next, &QToolButton::clicked, this, [this] { ShowRelease(current_index - 1); });
     history->addWidget(next, look.phone ? 1 : 0, look.phone ? 0 : 2,
                        (isRightToLeft() ? Qt::AlignLeft : Qt::AlignRight) | Qt::AlignAbsolute);
