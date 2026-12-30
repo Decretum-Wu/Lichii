@@ -64,6 +64,8 @@ std::optional<Endpoint> ToEndpoint(const Json& link, const char* name) {
 }
 
 constexpr char Protocol[] = "LFP2";
+constexpr auto ReadTimeout = 6s;
+constexpr auto WriteTimeout = 3s;
 
 void Require(bool condition) {
     if (!condition) {
@@ -113,24 +115,49 @@ struct Api {
         http.set_address_family(AF_INET); // The server compares this address with the STUN result
         http.set_keep_alive(true);
         http.set_connection_timeout(3);
-        http.set_read_timeout(6);
-        http.set_write_timeout(3);
+        http.set_read_timeout(ReadTimeout);
+        http.set_write_timeout(WriteTimeout);
 
         http.set_payload_max_length(256 * 1024);
     }
 
-    std::pair<int, Json> Post(const char* path, const Json& body) {
+    std::pair<int, Json> Post(const char* path, const Json& body, httplib::Error* error = nullptr) {
         httplib::Headers headers;
         if (!bearer.empty()) {
             headers.emplace("Authorization", "Bearer " + bearer);
         }
         const auto response = http.Post(path, headers, body.dump(), "application/json");
         if (!response) {
+            if (error) {
+                *error = response.error();
+            }
             return {0, {}};
         }
         return {response->status, Json::parse(response->body, nullptr, false)};
     }
 };
+
+const char* FailureCategory(httplib::Error error, Clock::duration elapsed) {
+    using Error = httplib::Error;
+    switch (error) {
+    case Error::Success:
+        return "http_error";
+    case Error::Timeout:
+    case Error::ConnectionTimeout:
+        return "timeout";
+    case Error::Read:
+        return elapsed >= ReadTimeout ? "timeout" : "read_failed";
+    case Error::Write:
+        return elapsed >= WriteTimeout ? "timeout" : "write_failed";
+    case Error::SSLConnection:
+    case Error::SSLLoadingCerts:
+    case Error::SSLServerVerification:
+    case Error::SSLServerHostnameVerification:
+        return "tls_failed";
+    default:
+        return "network_error";
+    }
+}
 
 class Pair {
     const Service service;
@@ -280,6 +307,16 @@ public:
 
 } // namespace
 
+bool CheckLobbyService() {
+    try {
+        Api api{Service{}};
+        const auto [status, reply] = api.Post("/lobby/list", Json::object());
+        return status == 401 && reply.contains("error") && reply.at("error") == "sign_in_required";
+    } catch (const std::exception&) {
+        return false;
+    }
+}
+
 struct Session::Impl {
     const Events events;
     const Service service;
@@ -354,7 +391,13 @@ struct Session::Impl {
         events.ended(reason);
     }
 
-    std::pair<int, Json> Post(const char* path, const Json& body) {
+    void Diagnose(const char* phase, const char* category, int status = 0) const {
+        if (events.diagnostic) {
+            events.diagnostic(phase, category, status);
+        }
+    }
+
+    std::pair<int, Json> Post(const char* path, const Json& body, const char* phase = nullptr) {
         {
             std::scoped_lock lock{mutex};
             if (stop) {
@@ -362,10 +405,17 @@ struct Session::Impl {
             }
             asking = true;
         }
-        auto response = api.Post(path, body);
+        const auto started = Clock::now();
+        auto error = httplib::Error::Success;
+        auto response = api.Post(path, body, &error);
+        bool cancelled;
         {
             std::scoped_lock lock{mutex};
             asking = false;
+            cancelled = stop;
+        }
+        if (phase && !cancelled && response.first != 200) {
+            Diagnose(phase, FailureCategory(error, Clock::now() - started), response.first);
         }
         if (response.first == 401) {
             const auto reason =
@@ -407,6 +457,7 @@ struct Session::Impl {
             wake.notify_all();
         });
         if (!listener.bind_to_port("127.0.0.1", CallbackPort)) {
+            Diagnose("sign_in", "callback_unavailable");
             throw Finished{EndReason::SignInFailed};
         }
         std::jthread server{[&] { listener.listen_after_bind(); }};
@@ -416,20 +467,32 @@ struct Session::Impl {
                         "&scope=identify%20applications.commands&integration_type=1&client_id="} +
             ApplicationId + "&redirect_uri=" + RedirectEncoded + "&state=" + state +
             "&code_challenge_method=S256&code_challenge=" + UrlSafe(digest));
+        bool cancelled;
         {
             std::unique_lock lock{mutex};
             wake.wait_for(lock, 3min, [&] { return code || stop; });
+            cancelled = stop;
         }
         listener.stop();
         server.join();
+        if (cancelled) {
+            throw Finished{EndReason::Disconnected};
+        }
         if (!code || code->empty()) {
+            Diagnose("sign_in", code ? "denied" : "timeout");
             throw Finished{EndReason::SignInFailed};
         }
         const auto [status, reply] =
-            Post("/connect", {{"code", *code}, {"redirect", Redirect}, {"verifier", verifier}});
-        if (status != 200 || !reply.contains("session")) {
+            Post("/connect", {{"code", *code}, {"redirect", Redirect}, {"verifier", verifier}},
+                 "sign_in");
+        if (status != 200) {
             throw Finished{status && status < 500 ? EndReason::SignInFailed
                                                   : EndReason::ServiceUnavailable};
+        }
+        if (!reply.contains("session") || !reply.at("session").is_string() ||
+            reply.at("session") == "") {
+            Diagnose("sign_in", "invalid_response", status);
+            throw Finished{EndReason::ServiceUnavailable};
         }
         api.bearer = reply.at("session").get<std::string>();
         last_reply = Clock::now();
@@ -505,7 +568,8 @@ struct Session::Impl {
     }
 
     std::optional<Json> Command(const std::string& op, const Json& body) {
-        auto [status, reply] = Post(("/lobby/" + op).c_str(), body);
+        auto [status, reply] =
+            Post(("/lobby/" + op).c_str(), body, op == "list" ? "lobby_list" : nullptr);
         if (status == 200) {
             return reply;
         }
@@ -520,10 +584,15 @@ struct Session::Impl {
     void List() {
         if (auto reply = Command("list", Json::object())) {
             std::vector<Lobby> rows;
-            const auto& list = reply->at("lobbies");
-            Require(list.is_array() && list.size() <= 64);
-            for (const auto& row : list) {
-                rows.push_back(ReadLobby(row));
+            try {
+                const auto& list = reply->at("lobbies");
+                Require(list.is_array() && list.size() <= 64);
+                for (const auto& row : list) {
+                    rows.push_back(ReadLobby(row));
+                }
+            } catch (...) {
+                Diagnose("lobby_list", "invalid_response", 200);
+                throw;
             }
             events.listed(rows);
         }

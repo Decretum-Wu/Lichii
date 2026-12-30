@@ -488,6 +488,19 @@ TEST_CASE("Room UDP sockets receive queued datagrams with recv", "[core][sockets
     REQUIRE(empty_error == Network::Errno::AGAIN);
 }
 
+TEST_CASE("Room UDP sockets consume an empty datagram without touching the buffer",
+          "[core][sockets]") {
+    Network::ProxySocket socket;
+    BindSocket(socket, Network::Protocol::UDP);
+    REQUIRE(socket.SetNonBlock(true) == Network::Errno::SUCCESS);
+    socket.HandleProxyPacket(MakePacket(Network::Protocol::UDP));
+
+    std::array<u8, 1> received{42};
+    REQUIRE(socket.Recv(0, received) == std::pair<s32, Network::Errno>{0, Network::Errno::SUCCESS});
+    CHECK(received[0] == 42);
+    CHECK(socket.Recv(0, received).second == Network::Errno::AGAIN);
+}
+
 TEST_CASE("Room sockets peek without consuming", "[core][sockets]") {
     Network::ProxySocket socket;
     BindSocket(socket, Network::Protocol::UDP);

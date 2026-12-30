@@ -99,7 +99,10 @@ struct Events {
     std::function<void(EndReason)> left;
     std::function<void()> reported;
     std::function<void(EndReason)> ended; // Always the last event, sent exactly once
+    std::function<void(const char* phase, const char* category, int http_status)> diagnostic{};
 };
+
+bool CheckLobbyService();
 
 class Transport;
 

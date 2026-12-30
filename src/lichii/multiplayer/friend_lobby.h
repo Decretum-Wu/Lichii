@@ -37,7 +37,7 @@ public:
     bool IsBrowsing() const;
     void SetRefreshing(bool refreshing);
     void Browse();
-    void List(const std::vector<FriendPlay::Lobby>& lobbies);
+    void List(const std::vector<FriendPlay::Lobby>& lobbies, const QString& error = {});
     void Create();
     void Join(const FriendPlay::Lobby& lobby);
     void UpdateRoom(const FriendPlay::Membership& room);
@@ -73,6 +73,7 @@ private:
     const LibraryGame* Match(const FriendPlay::Game& game) const;
     std::vector<LibraryGame> games;
     std::vector<FriendPlay::Lobby> listings;
+    QString list_error;
     std::optional<FriendPlay::Lobby> target;
     FriendPlay::Membership membership;
     QStackedWidget* stack;

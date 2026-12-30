@@ -324,6 +324,7 @@ void LobbyDialog::SignIn(bool waiting, const QString& text) {
     Page(login, tr("Fake Online P2P"), tr("Game lobbies"), u"users");
     rooms->clear();
     listings.clear();
+    list_error.clear();
     target.reset();
     membership = {};
     history->clear();
@@ -372,9 +373,8 @@ bool LobbyDialog::IsBrowsing() const {
 void LobbyDialog::SetRefreshing(bool refreshing) {
     refresh->setEnabled(!refreshing);
     create->setEnabled(!refreshing);
-    if (listings.empty()) {
-        empty->setText(refreshing ? tr("Looking for lobbies…")
-                                  : tr("No lobbies yet. Create one for a game in your library."));
+    if (refreshing && listings.empty()) {
+        empty->setText(tr("Looking for lobbies…"));
     }
     UpdateSelection();
 }
@@ -391,7 +391,8 @@ void LobbyDialog::Browse() {
     emit RefreshRequested();
 }
 
-void LobbyDialog::List(const std::vector<FriendPlay::Lobby>& lobbies) {
+void LobbyDialog::List(const std::vector<FriendPlay::Lobby>& lobbies, const QString& error) {
+    list_error = error;
     const auto previous =
         rooms->currentItem() ? rooms->currentItem()->data(0, Qt::UserRole).toString() : QString{};
     const int scroll = rooms->verticalScrollBar()->value();
@@ -447,8 +448,13 @@ void LobbyDialog::Filter() {
     }
     rooms->setVisible(first != nullptr);
     empty->setVisible(!first);
-    empty->setText(listings.empty() ? tr("No lobbies yet. Create one for a game in your library.")
-                                    : tr("No matching lobbies. Try another search."));
+    if (!list_error.isEmpty()) {
+        empty->setText(list_error);
+    } else {
+        empty->setText(listings.empty()
+                           ? tr("No lobbies yet. Create one for a game in your library.")
+                           : tr("No matching lobbies. Try another search."));
+    }
     UpdateSelection();
 }
 

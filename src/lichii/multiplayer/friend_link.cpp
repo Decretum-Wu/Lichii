@@ -2,7 +2,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include <algorithm>
+#include <QDateTime>
 #include <QDesktopServices>
+#include <QFile>
 #include <QFileInfo>
 #include <QRegularExpression>
 #include <QStandardPaths>
@@ -10,6 +12,7 @@
 #include <QUrl>
 #include <QtConcurrentRun>
 #include <fmt/format.h>
+#include "common/fs/path_util.h"
 #include "common/logging.h"
 #include "core/core.h"
 #include "core/hle/service/acc/nextendo_id_token.h"
@@ -24,6 +27,18 @@
 
 namespace FriendLink {
 namespace {
+
+void LogFailure(const char* phase, const char* category, int status) {
+    QFile log{Common::FS::GetEdenPath(Common::FS::EdenPath::LogDir) / "fake-online.log"};
+    const auto mode = log.size() >= 64 * 1024 ? QIODevice::Truncate : QIODevice::Append;
+    if (!log.open(QIODevice::WriteOnly | mode)) {
+        LOG_WARNING(Frontend, "Could not write fake-online.log");
+        return;
+    }
+    const auto time = QDateTime::currentDateTimeUtc().toString(Qt::ISODate).toStdString();
+    log.write(QByteArray::fromStdString(
+        fmt::format("{} {}: {} (HTTP status: {})\n", time, phase, category, status)));
+}
 
 Common::UUID Profile() {
     return Service::Account::Nextendo::CurrentProfile(*QtCommon::system);
@@ -392,6 +407,7 @@ FriendPlay::Events Controller::Events() {
                             target.authority() != u"discord.com" ||
                             target.path() != u"/oauth2/authorize" ||
                             !QDesktopServices::openUrl(target)) {
+                            LogFailure("sign-in", "browser_unavailable", 0);
                             leave_reason = tr("Couldn’t open Discord. Check your default browser.");
                             SignOut();
                         }
@@ -471,9 +487,13 @@ FriendPlay::Events Controller::Events() {
                             return;
                         if (operation == "list") {
                             listing_pending = false;
+                            dialog->List({}, error == "slow_down"
+                                                 ? tr("Too many requests. Refresh in a moment.")
+                                                 : tr("Couldn’t load lobbies. Try Refresh."));
                             dialog->SetRefreshing(false);
                             if (std::exchange(create_requested, false))
                                 dialog->Create();
+                            return;
                         }
                         if (operation == "join" || operation == "create") {
                             if (state == State::Leaving) {
@@ -519,6 +539,7 @@ FriendPlay::Events Controller::Events() {
                     },
                     Qt::QueuedConnection);
             },
+        .diagnostic = LogFailure,
     };
 }
 

@@ -7,6 +7,15 @@
 
 namespace Network {
 
+TEST_CASE("Packet: missing array elements are value initialized", "[network]") {
+    Packet packet;
+    packet.Write(static_cast<u8>(7));
+    std::array<u8, 3> received{1, 2, 3};
+    packet.Read(received);
+    CHECK_FALSE(packet);
+    CHECK((received == std::array<u8, 3>{7, 0, 0}));
+}
+
 TEST_CASE("Packet: vector read round-trips a written vector", "[network]") {
     Packet packet;
     const std::vector<u8> sent{1, 2, 3, 4, 5};
