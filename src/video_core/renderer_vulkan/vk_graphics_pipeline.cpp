@@ -682,8 +682,6 @@ GraphicsPipeline::GraphicsPipeline(
     const Device& device_, DescriptorPool& descriptor_pool,
     GuestDescriptorQueue& guest_descriptor_queue_, DescriptorBufferRing& descriptor_buffer_ring_,
     const PipelineBuildQueue& build_queue,
-    Common::ThreadWorker* fragment_workers,
-    GraphicsPipelineLibraryCache* library_cache_,
     PipelineStatistics* pipeline_statistics, RenderPassCache& render_pass_cache,
     const GraphicsPipelineCacheKey& key_, std::array<std::vector<u32>, NUM_STAGES> stages,
     const std::array<const Shader::Info*, NUM_STAGES>& infos,
@@ -693,7 +691,7 @@ GraphicsPipeline::GraphicsPipeline(
       pipeline_cache(pipeline_cache_), binaries{binaries_}, scheduler{scheduler_},
       guest_descriptor_queue{guest_descriptor_queue_},
       descriptor_buffer_ring{descriptor_buffer_ring_}, spirv{std::move(stages)},
-      library_cache{library_params.library_cache ? library_params.library_cache : library_cache_},
+      library_cache{library_params.library_cache},
       libraries_only{library_cache && library_params.libraries_only},
       worker_only_build{build_queue.jobs && static_cast<bool>(emit_stages)},
       mesh_emulation{std::move(mesh_emulation_)} {
@@ -2247,6 +2245,11 @@ bool GraphicsPipeline::ConfigureRender(BackHalf& half,
                 fragment_entry = img_first;
             }
             const Shader::Info& info{stage_infos[stage]};
+            if (library_cache && stage == NUM_STAGES - 1) {
+                // Libraries: the fragment stage's rescaling bits start at fixed indices, as in
+                // ConfigureImpl and ConfigureDelta.
+                rescaling.Seek(GPL_FRAGMENT_TEXTURE_SCALING_BASE, GPL_FRAGMENT_IMAGE_SCALING_BASE);
+            }
             PushImageDescriptors(texture_cache, guest_descriptor_queue, info, rescaling,
                                  samplers_it, views_it,
                                  stage_separates[stage] ? &render_separate_refs : nullptr);

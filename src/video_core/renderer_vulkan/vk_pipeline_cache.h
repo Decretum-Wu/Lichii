@@ -536,7 +536,6 @@ private:
     bool use_vulkan_pipeline_cache{};
     /// Whether this boot's Vulkan pipeline cache started from the saved file, not empty
     bool vulkan_pipeline_cache_restored{};
-    std::unique_ptr<Common::ThreadWorker> fragment_library_workers;
     /// Cached per-stage shader libraries shared across fast-linked graphics pipelines.
     /// Declared before `shader_jobs` and the pipeline maps so it outlives every pipeline.
     GraphicsPipelineLibraryCache graphics_libraries;

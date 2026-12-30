@@ -1141,13 +1141,6 @@ PipelineCache::PipelineCache(Tegra::MaxwellDeviceMemoryManager& device_memory_,
         device.HasBrokenParallelShaderCompiling()
             ? 1
             : std::min(cpu_threads, std::max<size_t>(std::thread::hardware_concurrency() / 2, 2));
-    if (device.IsExtGraphicsPipelineLibraryEnabled() &&
-        !device.HasBrokenParallelShaderCompiling() &&
-        !device.IsKhrPipelineExecutablePropertiesEnabled()) {
-        fragment_library_workers.reset(new Common::ThreadWorker{
-            driver_threads, "VkFragmentBuilder", {}, Common::ThreadPlacement::Background});
-        LOG_INFO(Render_Vulkan, "Fast-linked graphics pipeline libraries enabled");
-    }
     shader_jobs.emplace(VideoCommon::ShaderJobConfig{
         .cpu_threads = cpu_threads,
         .driver_threads = device.IsAmdLegacyGcn() ? std::min<size_t>(driver_threads, 2)
@@ -2799,12 +2792,13 @@ u32 GraphicsWarmModeBits(const DynamicFeatures& features) {
 /// The graphics marker's variant: the compute variant (SPIR-V emission + settings) and the
 /// dynamic states this device lacks, so a new device or state runs the graphics warm-up again.
 u64 GraphicsWarmVariant(const Device& device, const DynamicFeatures& features,
-                        u64 emission_stamp, bool persisted) {
-    const std::array<u64, 4> inputs{
+                        u64 emission_stamp, bool persisted, bool libraries) {
+    const std::array<u64, 5> inputs{
         WarmVariant(persisted, device, emission_stamp),
         GraphicsWarmModeBits(features),
         Settings::values.sample_shading.GetValue(),
         persisted ? 1ULL : 0ULL,
+        libraries ? 1ULL : 0ULL,
     };
     return Common::CityHash64(reinterpret_cast<const char*>(inputs.data()), sizeof(inputs));
 }
@@ -2812,11 +2806,11 @@ u64 GraphicsWarmVariant(const Device& device, const DynamicFeatures& features,
 /// The graphics marker stamp of `warm_file` as it is now, for this device.
 std::optional<VideoCommon::ShaderWarm::WarmStamp> GraphicsWarmStamp(
     const std::filesystem::path& warm_file, u64 entries, const Device& device,
-    const DynamicFeatures& features, bool persisted) {
+    const DynamicFeatures& features, bool persisted, bool libraries) {
     namespace ShaderWarm = VideoCommon::ShaderWarm;
     return ShaderWarm::CurrentWarmStamp(
         warm_file, entries, device.GetDriverVersion(), device.GetDeviceID(), CACHE_VERSION,
-        GraphicsWarmVariant(device, features, ShaderWarm::EmissionStamp(), persisted));
+        GraphicsWarmVariant(device, features, ShaderWarm::EmissionStamp(), persisted, libraries));
 }
 } // Anonymous namespace
 
@@ -2834,15 +2828,19 @@ size_t PipelineCache::PrecacheGraphicsWarm(u64 title_id, size_t num_threads, siz
     if (!std::filesystem::exists(warm_file, ec)) {
         return 0;
     }
-    const bool persisted = device.DriverCachesPipelines() ||
-                           (use_vulkan_pipeline_cache && !vulkan_pipeline_cache_filename.empty());
+    const bool driver_cache = device.DriverCachesPipelines();
+    const bool vulkan_cache = use_vulkan_pipeline_cache && !vulkan_pipeline_cache_filename.empty();
+    const bool persisted = driver_cache || vulkan_cache;
+    // Libraries built in memory are discarded: a marker is trusted only when the builds survive
+    // in the driver's cache, or in a Vulkan pipeline cache this boot actually loaded.
+    const bool trust_marker = driver_cache || (vulkan_cache && vulkan_pipeline_cache_restored);
     const u32 missing_dynamic_states = MissingKeyDynamicStates(dynamic_features);
     const auto stamp = [&](u64 entries) {
-        return GraphicsWarmStamp(warm_file, entries, device, dynamic_features, persisted);
+        return GraphicsWarmStamp(warm_file, entries, device, dynamic_features, persisted, true);
     };
     const auto current = stamp(0);
     const auto marker = ShaderWarm::ReadWarmMarker(warm_file);
-    if (current && marker && marker->Matches(*current)) {
+    if (trust_marker && current && marker && marker->Matches(*current)) {
         LOG_INFO(Render_Vulkan, "Shader precache: graphics programs already done for this driver");
         return 0;
     }
@@ -3031,11 +3029,22 @@ size_t PipelineCache::PrecacheGraphicsWarm(u64 title_id, size_t num_threads, siz
             const auto retry_file = ShaderWarm::WarmRetryPath(warm_file);
             const auto retried = ShaderWarm::ReadWarmMarker(retry_file);
             const bool retried_before = retried && retried->Matches(*stamp_done);
-            if (reader.driver_failures == 0 || retried_before) {
-                ShaderWarm::WriteWarmMarker(warm_file, *stamp_done);
-                std::filesystem::remove(ShaderWarm::WarmMarkerPath(retry_file), ec);
-            } else {
-                ShaderWarm::WriteWarmMarker(retry_file, *stamp_done);
+            const bool write_real = reader.driver_failures == 0 || retried_before;
+            const auto commit = [warm_file, retry_file, stamp_done = *stamp_done, write_real] {
+                std::error_code ignored;
+                if (write_real) {
+                    ShaderWarm::WriteWarmMarker(warm_file, stamp_done);
+                    std::filesystem::remove(ShaderWarm::WarmMarkerPath(retry_file), ignored);
+                } else {
+                    ShaderWarm::WriteWarmMarker(retry_file, stamp_done);
+                }
+            };
+            if (driver_cache) {
+                commit();
+            } else if (vulkan_cache) {
+                // The libraries live only in Lichii's Vulkan pipeline cache: mark them done once
+                // that cache is saved whole. The next boot also requires the cache file to load.
+                QueueVulkanPipelineCacheSave(commit);
             }
         }
     }
@@ -3067,6 +3076,7 @@ void PipelineCache::PrecacheShaders(u64 title_id, std::stop_token stop_loading,
     const bool vulkan_cache = use_vulkan_pipeline_cache && !vulkan_pipeline_cache_filename.empty();
     const bool persisted = driver_cache || vulkan_cache;
     const bool progress_kept = driver_cache || (vulkan_cache && vulkan_pipeline_cache_restored);
+    const bool libraries_supported = device.IsExtGraphicsPipelineLibrarySupported();
     const bool low_only = device.GetDriverID() == VK_DRIVER_ID_NVIDIA_PROPRIETARY &&
                           !pipeline_binaries &&
                           (title_id == Settings::KirbyAirRidersProgramId ||
@@ -3089,6 +3099,23 @@ void PipelineCache::PrecacheShaders(u64 title_id, std::stop_token stop_loading,
     size_t file_entries = 0;
     bool compute_pending = false;
     std::error_code ec;
+    if (!libraries_supported) {
+        // Devices without graphics pipeline libraries do not run the graphics pass. Mark an
+        // existing graphics precache done for this device so the frontend does not keep asking
+        // for it on every launch.
+        const auto graphics_file = ShaderWarm::GraphicsWarmPath(title_id);
+        if (std::filesystem::exists(graphics_file, ec) &&
+            !ShaderWarm::ReadWarmMarker(graphics_file)) {
+            if (const auto graphics_stamp =
+                    GraphicsWarmStamp(graphics_file, ShaderWarm::ReadWarmCount(graphics_file),
+                                      device, dynamic_features, persisted, false)) {
+                ShaderWarm::WriteWarmMarker(graphics_file, *graphics_stamp);
+                LOG_INFO(Render_Vulkan,
+                         "Shader precache: graphics programs are not supported on this device; "
+                         "marking the graphics precache done");
+            }
+        }
+    }
     const auto current = stamp(0);
     const auto marker = ShaderWarm::ReadWarmMarker(warm_file);
     // Built by a precache of the same file and driver that was skipped or stopped
@@ -3202,10 +3229,14 @@ void PipelineCache::PrecacheShaders(u64 title_id, std::stop_token stop_loading,
         }
         const bool persisted = device.DriverCachesPipelines() ||
                                (use_vulkan_pipeline_cache && !vulkan_pipeline_cache_filename.empty());
+        const bool trust_marker =
+            device.DriverCachesPipelines() ||
+            (use_vulkan_pipeline_cache && !vulkan_pipeline_cache_filename.empty() &&
+             vulkan_pipeline_cache_restored);
         const auto graphics_current =
-            GraphicsWarmStamp(graphics_file, 0, device, dynamic_features, persisted);
+            GraphicsWarmStamp(graphics_file, 0, device, dynamic_features, persisted, true);
         const auto graphics_marker = ShaderWarm::ReadWarmMarker(graphics_file);
-        return !(graphics_current && graphics_marker &&
+        return !(trust_marker && graphics_current && graphics_marker &&
                  graphics_marker->Matches(*graphics_current));
     }();
     if (jobs.empty() && !compute_pending && !graphics_warm_pending) {
@@ -3328,12 +3359,8 @@ void PipelineCache::PrecacheShaders(u64 title_id, std::stop_token stop_loading,
     // The graphics programs of the game files come last, on threads of their own
     // (shader_warm_threads).
     if (graphics_warm_pending && !skipped && !stop_loading.stop_requested()) {
-        const size_t graphics_built =
-            PrecacheGraphicsWarm(title_id, PrecacheThreads(), done.load(), jobs.size(),
-                                 stop_loading, callback, skipped);
-        if (!stop_loading.stop_requested() && graphics_built != 0) {
-            QueueVulkanPipelineCacheSave();
-        }
+        PrecacheGraphicsWarm(title_id, PrecacheThreads(), done.load(), jobs.size(),
+                             stop_loading, callback, skipped);
     }
 }
 
@@ -4128,9 +4155,7 @@ std::unique_ptr<GraphicsPipeline> PipelineCache::RebuildGraphicsPipeline(KeptGra
     auto pipeline = std::make_unique<GraphicsPipeline>(
         scheduler, buffer_cache, texture_cache, vulkan_pipeline_cache, pipeline_binaries.get(),
         &shader_notify, device, descriptor_pool, guest_descriptor_queue, descriptor_buffer_ring,
-        BuildQueue(true, bytes), fragment_library_workers.get(),
-        fragment_library_workers ? &graphics_libraries : nullptr, nullptr, render_pass_cache,
-        graphics_key,
+        BuildQueue(true, bytes), nullptr, render_pass_cache, graphics_key,
         std::array<std::vector<u32>, Maxwell::MaxShaderStage>{}, infos, std::move(emit),
         std::move(kept.mesh_emulation), library_params);
     pipeline->SetMappedPointers(std::move(kept.mapped_pointers));
@@ -4903,10 +4928,17 @@ std::unique_ptr<GraphicsPipeline> PipelineCache::CreateGraphicsPipeline(
             }
         }
         if (reused[index]) {
-            // Verifying: what the cache would have given against the fresh build
-            const std::vector<u32>& code{defer_emission ? reference_spirv[stage_index]
-                                                        : stage_spirv[stage_index]};
-            if (code != reused[index]->spirv || binding != reused[index]->bindings_out ||
+            // Verifying: what the cache would have given against the fresh build. The deferred
+            // reference is the raw emission used for worker verification; cached SPIR-V has the
+            // shared-function pass applied by EmitStageSpirv, so compare the same form.
+            std::vector<u32> postprocessed;
+            const std::vector<u32>* code{&stage_spirv[stage_index]};
+            if (defer_emission) {
+                postprocessed = reference_spirv[stage_index];
+                VideoCommon::MarkSharedFunctionsDontInline(postprocessed);
+                code = &postprocessed;
+            }
+            if (*code != reused[index]->spirv || binding != reused[index]->bindings_out ||
                 !StageCache::SameSummary(program, reused[index]->program)) {
                 stage_cache.CountVerifyMismatch(key.unique_hashes[index]);
             }
@@ -4989,10 +5021,9 @@ std::unique_ptr<GraphicsPipeline> PipelineCache::CreateGraphicsPipeline(
     auto pipeline = std::make_unique<GraphicsPipeline>(
         scheduler, buffer_cache, texture_cache, vulkan_pipeline_cache, pipeline_binaries.get(),
         libraries_only ? nullptr : &shader_notify, device, descriptor_pool,
-        guest_descriptor_queue, descriptor_buffer_ring, build_queue,
-        fragment_library_workers.get(), nullptr, statistics, render_pass_cache, key,
-        std::move(stage_spirv), infos, std::move(emit_stages), std::move(mesh_emulation),
-        library_params);
+        guest_descriptor_queue, descriptor_buffer_ring, build_queue, statistics,
+        render_pass_cache, key, std::move(stage_spirv), infos, std::move(emit_stages),
+        std::move(mesh_emulation), library_params);
     pipeline->SetMappedPointers(std::move(mapped_pointers));
     return pipeline;
 
