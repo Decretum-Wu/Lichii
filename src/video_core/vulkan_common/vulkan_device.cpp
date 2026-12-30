@@ -2311,6 +2311,7 @@ void Device::RemoveUnsuitableExtensions() {
             properties.graphics_pipeline_library
                     .graphicsPipelineLibraryIndependentInterpolationDecoration != VK_FALSE,
             GetDriverID()) ||
+        properties.properties.limits.maxBoundDescriptorSets < 5 ||
         !Settings::values.use_graphics_pipeline_library.GetValue()) {
         RemoveExtensionFeature(extensions.graphics_pipeline_library,
                                features.graphics_pipeline_library,

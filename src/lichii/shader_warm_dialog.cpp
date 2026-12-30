@@ -24,6 +24,7 @@
 #include "lichii/spotlight/notice.h"
 #include "lichii/spotlight/theme.h"
 #include "lichii/spotlight/widgets.h"
+#include "common/settings.h"
 #include "video_core/shader_warm/shader_warm_builder.h"
 
 namespace ShaderWarm = VideoCommon::ShaderWarm;
@@ -63,7 +64,7 @@ constexpr std::array<StageName, 5> StageNames{{
     {"Extracting shaders", QT_TRANSLATE_NOOP("ShaderWarmDialog", "Extracting shaders")},
     {"Converting", QT_TRANSLATE_NOOP("ShaderWarmDialog", "Converting shaders")},
     {"Reading asset packs (MiB)", QT_TRANSLATE_NOOP("ShaderWarmDialog", "Reading asset packs")},
-    {"Writing", QT_TRANSLATE_NOOP("ShaderWarmDialog", "Writing the precache file")},
+    {"Writing", QT_TRANSLATE_NOOP("ShaderWarmDialog", "Writing the precache files")},
 }};
 
 // The position of a stage the builder reports, or -1 for one the dialog does not list.
@@ -318,14 +319,19 @@ void ShaderWarmDialog::OnFinished(const ShaderWarm::Result& result, bool stopped
         SetStage(static_cast<int>(stages.size()), {});
         result_notice->SetTone(Spotlight::Notice::Tone::Success);
         text = tr("Shader precache is ready.") + QLatin1Char('\n');
-        if (result.compute_programs == 0) {
+        const size_t graphics_programs = result.vertex_programs + result.fragment_programs;
+        if (result.compute_programs == 0 && graphics_programs == 0) {
             text += result.archives == 0 && result.packs == 0
                         ? tr("This game keeps its shaders in a format Lichii can't read, so none "
                              "are prepared from the game files.")
-                        : tr("The game files have no compute shaders to prepare.");
+                        : tr("The game files have no shaders to prepare.");
+            text += QLatin1Char(' ') +
+                    tr("The shaders your earlier play sessions saved are still precached.");
         } else {
-            text +=
-                tr("Compute programs: %L1").arg(static_cast<qulonglong>(result.compute_programs));
+            text += tr("Compute programs: %L1\nVertex programs: %L2\nFragment programs: %L3")
+                        .arg(static_cast<qulonglong>(result.compute_programs))
+                        .arg(static_cast<qulonglong>(result.vertex_programs))
+                        .arg(static_cast<qulonglong>(result.fragment_programs));
         }
         if (result.skipped > 0) {
             text += QLatin1Char('\n') +
@@ -339,6 +345,11 @@ void ShaderWarmDialog::OnFinished(const ShaderWarm::Result& result, bool stopped
                           "saved. Skip stops it; the next start goes on from there.")
                      : tr("It is built on the loading screen when Precache shaders before game "
                           "start is on."));
+        if (graphics_programs != 0 && !Settings::values.use_graphics_pipeline_library.GetValue()) {
+            text += QLatin1Char(' ') +
+                    tr("The graphics part also needs Shader libraries, in Configure, Graphics, "
+                       "Advanced.");
+        }
     } else if (stopped) {
         result_notice->SetTone(Spotlight::Notice::Tone::Neutral);
         text = tr("Shader precache stopped.");

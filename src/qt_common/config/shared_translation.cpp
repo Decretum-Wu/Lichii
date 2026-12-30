@@ -506,10 +506,12 @@ std::unique_ptr<TranslationMap> InitializeTranslations(QObject* parent) {
               "files internally."));
     INSERT(Settings, precache_shaders, tr("Precache shaders before game start:"),
            tr("Builds shaders on the loading screen, on every CPU thread, so they don't stutter "
-              "the first time the game uses them: the compute shaders found in the game files. "
-              "The first launch reads the game files and takes a few minutes; later launches "
-              "only build what is new, until the GPU driver changes. The loading screen has a "
-              "Skip button.\nAsk asks at launch while the game has never been precached.\n"
+              "the first time the game uses them: the compute shaders found in the game files "
+              "(and their graphics shaders with Shader libraries on), and the shaders saved by "
+              "earlier play sessions that the normal shader loading leaves for later. The first "
+              "launch reads the game files and takes a few minutes; later launches only build "
+              "what is new, until the GPU driver changes. The loading screen has a Skip "
+              "button.\nAsk asks at launch while the game has never been precached.\n"
               "Precompile All Shaders in a game's context menu does this for that game whatever "
               "this says, and builds every shader its earlier sessions saved too."));
     INSERT(Settings, build_all_cached_shaders, tr("Build all cached shaders before game start"),
@@ -532,6 +534,16 @@ std::unique_ptr<TranslationMap> InitializeTranslations(QObject* parent) {
            tr("Used by the Bounded mode: the most time per frame that Switch 2 draws and compute "
               "passes may wait in total for pipelines that are still building. Once spent, the "
               "remaining unbuilt work of that frame that can be skipped is skipped."));
+    INSERT(Settings, use_graphics_pipeline_library,
+           tr("Shader libraries (faster first-time shader builds)"),
+           tr("Builds each shader stage once and links them into pipelines, so new shaders "
+              "cause shorter stutters.\nAlso lets Precache shaders before game start build the "
+              "graphics shaders found in the game files.\nTakes effect after restarting the "
+              "game."));
+    INSERT(Settings, shader_warm_threads, tr("Shader precache threads:"),
+           tr("CPU threads the shader precache uses on the loading screen for the graphics "
+              "shaders found in the game files. 0 uses every CPU thread.\nTakes effect at the "
+              "next game start."));
     INSERT(Settings, skip_unbuilt_mesh_draws, tr("Skip Switch 2 mesh draws with unbuilt shaders"),
            tr("Only applies when \"Don't wait for shaders that are still compiling\" is on. Skips "
               "Switch 2 mesh draws while their pipelines build, even in Wait mode. This can "

@@ -7850,8 +7850,19 @@ void MainWindow::PrepareShaderPrecache(u64 title_id, const std::filesystem::path
         !Settings::values.use_disk_shader_cache.GetValue()) {
         return;
     }
-    const auto stale = ShaderWarm::WarmFilesStale(warm_file);
-    const bool pending = ShaderWarm::WarmPending(title_id);
+    const auto graphics_warm_file = ShaderWarm::GraphicsWarmPath(title_id);
+    const bool use_libraries = Settings::values.use_graphics_pipeline_library.GetValue();
+    auto stale = ShaderWarm::WarmFilesStale(warm_file);
+    bool pending = ShaderWarm::WarmPending(title_id);
+    if (use_libraries) {
+        if (!std::filesystem::exists(graphics_warm_file) ||
+            !std::filesystem::exists(ShaderWarm::WarmMarkerPath(graphics_warm_file))) {
+            pending = true;
+        }
+        if (const auto graphics_stale = ShaderWarm::WarmFilesStale(graphics_warm_file)) {
+            stale = graphics_stale;
+        }
+    }
     if (!pending && !stale) {
         // Precached before: the renderer runs it again only when the driver or the file changed.
         ShaderWarm::RequestWarmBeforeStart(true);
@@ -7861,10 +7872,10 @@ void MainWindow::PrepareShaderPrecache(u64 title_id, const std::filesystem::path
         QMessageBox box(QMessageBox::Question, tr("Precache Shaders"),
                         tr("The shaders of this game are not precached yet. Precache them now?\n\n"
                            "The game starts when they are done. The first time, the game files "
-                           "are read and their compute shaders are built on every CPU thread, "
-                           "which takes a few minutes. Later launches only build what is new, "
-                           "until the GPU driver changes. The loading screen has a Skip "
-                           "button.\n\n"
+                           "are read and their compute shaders (and, with Shader libraries, their "
+                           "graphics shaders) are built on every CPU thread, which takes a few "
+                           "minutes. Later launches only build what is new, until the GPU driver "
+                           "changes. The loading screen has a Skip button.\n\n"
                            "You can change this in Settings › Graphics › Advanced › Shaders."),
                         QMessageBox::NoButton, this);
         QPushButton* const precache = box.addButton(tr("Precache now"), QMessageBox::AcceptRole);

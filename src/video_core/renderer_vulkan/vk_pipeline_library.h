@@ -14,6 +14,7 @@
 #include <string>
 #include <type_traits>
 #include <unordered_map>
+#include <vector>
 
 #include "common/common_types.h"
 #include "video_core/vulkan_common/vulkan_wrapper.h"
@@ -23,21 +24,37 @@ namespace Vulkan {
 // Graphics pipeline libraries (VK_EXT_graphics_pipeline_library).
 //
 // A pipeline is linked from four parts: vertex input, pre-rasterization shaders, fragment shader
-// and fragment output. The two shader parts are what the driver spends compile time on; they are
-// built once per (SPIR-V, layout, render pass, baked state) and shared across every pipeline that
-// uses them, while the cheap vertex input and fragment output libraries are linked in a fraction
-// of a millisecond.
+// and fragment output. The two shader parts are what the driver spends seconds on; they are built
+// once per shader (and the little state the driver bakes into them) and shared by every pipeline
+// that uses that shader, whatever its partner stage. The vertex input and fragment output parts
+// are cheap and built per pipeline. A new pipeline whose shaders were seen before costs a link
+// (a fraction of a millisecond with fast linking).
 //
-// Adapted from Lichii PR #1177 (PantACRO4life) onto Lichii's shared PipelineLayoutCache and
-// fast-linked library builder.
+// For a shader library to be independent of its partner, each stage has its own descriptor set
+// (set index = stage index, VK_PIPELINE_LAYOUT_CREATE_INDEPENDENT_SETS_BIT_EXT) with its bindings
+// numbered from 0, and the fragment stage's texture and image rescaling bits start at a fixed
+// index instead of after the previous stages' ones.
+//
+// Libraries are keyed by the SPIR-V the stage was emitted to (a 128-bit hash), the stage's
+// descriptor set layout, the push constant range, the state the part bakes in, the dynamic state
+// list, the render pass and the creation flags. Keying by the emitted SPIR-V is always correct;
+// it is less reuse than possible when the emission depends on the partner stage or on state (see
+// MakeRuntimeInfo), which can be narrowed later in the emission.
+
+/// The fragment stage's first texture and image rescaling bit with libraries (the push constant
+/// has 128 texture and 64 image bits; the pre-rasterization stages use the ones below).
+constexpr u32 GPL_FRAGMENT_TEXTURE_SCALING_BASE = 64;
+constexpr u32 GPL_FRAGMENT_IMAGE_SCALING_BASE = 32;
 
 enum class GplPart : u32 {
     PreRasterization = 0,
     Fragment = 1,
 };
 
-/// A cached shader library (its VkPipelineLayout lives in the shared PipelineLayoutCache).
+/// A cached shader library and the layout objects it was created with.
 struct GplLibrary {
+    std::vector<vk::DescriptorSetLayout> set_layouts;
+    vk::PipelineLayout layout;
     vk::Pipeline pipeline;
 };
 
@@ -55,6 +72,11 @@ public:
     void Add(const u128& value) {
         Add(value[0]);
         Add(value[1]);
+    }
+
+    void AddBytes(const std::string& bytes) {
+        Add(static_cast<u64>(bytes.size()));
+        data.append(bytes);
     }
 
     [[nodiscard]] const std::string& Data() const noexcept {
@@ -75,14 +97,20 @@ public:
     std::shared_ptr<const GplLibrary> GetOrCreate(GplPart part, const std::string& key,
                                                   const Builder& build, u64 name);
 
+    /// While set on a thread, libraries it builds are not kept in the cache (the graphics
+    /// warm-up: only the driver's disk cache keeps them, 60,000 kept libraries would not fit).
+    static void SetNoRetainOnThisThread(bool no_retain) noexcept;
+
     void RecordLink(std::chrono::nanoseconds time);
+    void RecordLink(bool optimized, std::chrono::nanoseconds time);
+    void RecordHeldDraw(std::chrono::nanoseconds time);
     void RecordFallback();
 
     /// Logs the counters of the last 10 s, when there were any.
     void Report();
 
     /// Releases built libraries no pipeline holds any more (their pipelines were evicted), so
-    /// their driver memory goes with them. A key that failed stays so it is not retried.
+    /// their driver memory goes with them. A key that failed stays, so it is not retried.
     /// Returns how many were released.
     size_t PruneUnused();
 
@@ -103,9 +131,10 @@ private:
     std::array<std::atomic<u32>, 2> waited{};
     std::array<std::atomic<u64>, 2> build_ns{};
     std::array<std::atomic<u64>, 2> build_max_ns{};
-    std::atomic<u32> link_count{};
-    std::atomic<u64> link_ns{};
-    std::atomic<u64> link_max_ns{};
+    std::array<std::atomic<u32>, 2> link_count{};
+    std::array<std::atomic<u64>, 2> link_ns{};
+    std::array<std::atomic<u64>, 2> link_max_ns{};
+    std::atomic<u64> held_ns{};
     std::atomic<u32> fallbacks{};
     std::atomic<u32> logged_builds{};
     std::atomic<size_t> total_libraries{};

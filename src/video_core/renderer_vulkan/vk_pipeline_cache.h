@@ -15,6 +15,8 @@
 #include <unordered_map>
 #include <unordered_set>
 #include <memory>
+#include <stop_token>
+#include <functional>
 #include <mutex>
 #include <optional>
 #include <string>
@@ -286,6 +288,24 @@ public:
     void LoadDiskResources(u64 title_id, std::stop_token stop_loading,
                            const VideoCore::DiskResourceLoadCallback& callback);
 
+    /// What a graphics warm-up entry came to: built, not buildable (a guess the translation
+    /// rejects, which another warm-up would reject too), refused by the driver, or left out
+    /// because the driver could crash on it (a vertex program that reads its position input).
+    enum class WarmResult { Built, Unbuildable, DriverFailed, Skipped };
+
+    /// Graphics pipeline libraries: builds the pre-rasterization and fragment
+    /// shader libraries of the pipeline `key` would make, on the calling thread, with no draw and
+    /// no pipeline kept (for a warm-up). `pools` must be the calling thread's own. Unbuildable
+    /// when the device has no libraries or the pipeline takes the monolithic route, DriverFailed
+    /// when a library build failed.
+    /// The key may hold a single stage (no partner): a vertex-only key builds just that vertex
+    /// program's pre-rasterization library (vertex SPIR-V does not depend on the fragment
+    /// stage); a fragment-only key builds just the fragment library, emitted as if the partner
+    /// writes every varying (the common variant). The key's state (attribute types, render
+    /// target formats, depth and raster state) is what the libraries are keyed and built with.
+    WarmResult WarmGraphicsLibraries(ShaderPools& pools, const GraphicsPipelineCacheKey& key,
+                                     std::span<Shader::Environment* const> envs);
+
 private:
     /// In-flight asynchronous runtime graphics pipeline translation submitted from the GPU thread
     /// when the current draw may be skipped or timed-wait while unbuilt.
@@ -388,12 +408,14 @@ private:
     /// Builds the pipeline as a job of shader_jobs with build_in_parallel, else leaves it for the
     /// caller's Build() (see BuildQueue). With `parallel` the stages translate at once on
     /// shader_jobs, each in IR pools of its own; their environments must be safe to read from those
-    /// threads.
+    /// threads. With `libraries_only`, `warm_skipped` (when set) tells a pipeline left out on
+    /// purpose (a vertex program that reads its position input) from one that cannot be built.
     std::unique_ptr<GraphicsPipeline> CreateGraphicsPipeline(
         ShaderPools& pools, const GraphicsPipelineCacheKey& key,
         std::span<Shader::Environment* const> envs, PipelineStatistics* statistics,
         bool build_in_parallel, std::shared_ptr<ShaderPools> emit_pools = nullptr,
-        ParallelTranslation* parallel = nullptr, bool* retryable_failure = nullptr);
+        ParallelTranslation* parallel = nullptr, bool* retryable_failure = nullptr,
+        bool libraries_only = false, bool* warm_skipped = nullptr);
 
     /// Released IR pools for a build, or new ones
     [[nodiscard]] std::shared_ptr<ShaderPools> TakeSparePools();
@@ -481,10 +503,25 @@ private:
     /// programs of the title's precache file (made from the game files, missing reads guessed) are
     /// built, then thrown away. They only fill the driver's shader cache, so a later build of the
     /// same pipeline finds the driver's work done. The cached graphics pipelines the boot skipped
-    /// are the background prebuild's. Reports progress through `callback` and returns when it is
-    /// done, skipped from the loading screen or the load is stopped.
+    /// are the background prebuild's. The graphics programs of warm-graphics.bin are built after
+    /// them (PrecacheGraphicsWarm), on the shader_warm_threads threads. Reports progress through
+    /// `callback` and returns when it is done, skipped from the loading screen or the load is
+    /// stopped.
     void PrecacheShaders(u64 title_id, std::stop_token stop_loading,
                          const VideoCore::DiskResourceLoadCallback& callback);
+
+    /// The graphics part of the shader precache, after PrecacheShaders' builds: the vertex and
+    /// fragment programs of the title's warm-graphics.bin (made from the game files, missing
+    /// reads guessed; needs graphics pipeline libraries) are built as single-stage libraries on
+    /// `num_threads` threads, then released, unless a matching marker says they were built. The
+    /// driver's cache keeps them, so a later pipeline with those stages costs a link. The file is
+    /// streamed (it can be 1.5 GB). Reports progress through `callback` after `done_before` of
+    /// `total_before` builds; returns how many it built, and sets `skipped` when it was skipped
+    /// from the loading screen.
+    size_t PrecacheGraphicsWarm(u64 title_id, size_t num_threads, size_t done_before,
+                                size_t total_before, std::stop_token stop_loading,
+                                const VideoCore::DiskResourceLoadCallback& callback,
+                                bool& skipped);
 
     const Device& device;
     Scheduler& scheduler;

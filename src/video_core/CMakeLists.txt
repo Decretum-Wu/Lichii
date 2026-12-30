@@ -405,8 +405,11 @@ add_library(video_core STATIC
     shader_warm/shader_archives.h
     shader_warm/shader_warm_builder.cpp
     shader_warm/shader_warm_builder.h
+    shader_warm/warm_defaults.cpp
     shader_warm/warm_records.cpp
     shader_warm/warm_records.h
+    spirv_inline_control.cpp
+    spirv_inline_control.h
     smaa_area_tex.h
     smaa_search_tex.h
     surface.cpp
@@ -602,7 +605,8 @@ list(FILTER emission_sources EXCLUDE REGEX "^shader_recompiler/vtx/")
 list(APPEND emission_sources ${lowering_sources}
      video_core/legends_za_upscale.h video_core/renderer_vulkan/legends_za_padding.h
      video_core/renderer_vulkan/pipeline_shader_emission.h video_core/shader_environment.cpp
-     video_core/shader_environment.h)
+     video_core/shader_environment.h video_core/spirv_inline_control.cpp
+     video_core/spirv_inline_control.h)
 list(REMOVE_DUPLICATES emission_sources)
 list(SORT emission_sources)
 list(TRANSFORM emission_sources PREPEND "${lowering_source_dir}/" OUTPUT_VARIABLE emission_inputs)

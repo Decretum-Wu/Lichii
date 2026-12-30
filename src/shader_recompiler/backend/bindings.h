@@ -16,6 +16,9 @@ struct Bindings {
     u32 image_scaling_index{};
     /// Bindings in descriptor set 1 (Profile::separate_texture_arrays).
     u32 separate_texture{};
+    /// Descriptor set the stage's resources are declared in (SPIR-V). 0 everywhere except with
+    /// graphics pipeline libraries, where each stage has its own set.
+    u32 descriptor_set{};
 
     bool operator==(const Bindings&) const = default;
 };

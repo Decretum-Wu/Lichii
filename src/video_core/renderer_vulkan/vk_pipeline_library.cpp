@@ -9,6 +9,7 @@
 namespace Vulkan {
 
 namespace {
+/// Raises `target` to `value` when it is larger, safe against concurrent callers.
 void StoreMax(std::atomic<u64>& target, u64 value) {
     u64 previous = target.load(std::memory_order_relaxed);
     while (previous < value &&
@@ -21,7 +22,13 @@ double Ms(u64 ns) {
 }
 
 constexpr std::array<const char*, 2> PART_NAMES{"pre-rasterization", "fragment"};
+
+thread_local bool no_retain_on_thread = false;
 } // Anonymous namespace
+
+void GraphicsPipelineLibraryCache::SetNoRetainOnThisThread(bool no_retain) noexcept {
+    no_retain_on_thread = no_retain;
+}
 
 std::shared_ptr<const GplLibrary> GraphicsPipelineLibraryCache::GetOrCreate(
     GplPart part, const std::string& key, const Builder& build, u64 name) {
@@ -82,14 +89,34 @@ std::shared_ptr<const GplLibrary> GraphicsPipelineLibraryCache::GetOrCreate(
         entry->done = true;
     }
     entry->condition.notify_all();
+    if (no_retain_on_thread) {
+        // Threads already waiting on the entry hold it; later lookups build again, which the
+        // driver's disk cache answers in about a millisecond.
+        std::scoped_lock lock{mutex};
+        if (const auto it = entries.find(key); it != entries.end() && it->second == entry) {
+            entries.erase(it);
+            if (library) {
+                total_libraries.fetch_sub(1, std::memory_order_relaxed);
+            }
+        }
+    }
     return library;
 }
 
 void GraphicsPipelineLibraryCache::RecordLink(std::chrono::nanoseconds time) {
+    RecordLink(false, time);
+}
+
+void GraphicsPipelineLibraryCache::RecordLink(bool optimized, std::chrono::nanoseconds time) {
+    const size_t index = optimized ? 1 : 0;
     const u64 ns = static_cast<u64>(time.count());
-    link_count.fetch_add(1, std::memory_order_relaxed);
-    link_ns.fetch_add(ns, std::memory_order_relaxed);
-    StoreMax(link_max_ns, ns);
+    link_count[index].fetch_add(1, std::memory_order_relaxed);
+    link_ns[index].fetch_add(ns, std::memory_order_relaxed);
+    StoreMax(link_max_ns[index], ns);
+}
+
+void GraphicsPipelineLibraryCache::RecordHeldDraw(std::chrono::nanoseconds time) {
+    held_ns.fetch_add(static_cast<u64>(time.count()), std::memory_order_relaxed);
 }
 
 void GraphicsPipelineLibraryCache::RecordFallback() {
@@ -103,26 +130,22 @@ void GraphicsPipelineLibraryCache::Report() {
     }
     window = now;
     const auto take = [](auto& counter) { return counter.exchange(0, std::memory_order_relaxed); };
-    const u32 pre_built = take(built[0]);
-    const u32 frag_built = take(built[1]);
-    const u32 pre_hits = take(hits[0]);
-    const u32 frag_hits = take(hits[1]);
-    const u32 fast_links = take(link_count);
-    const u32 pre_failed = take(failed[0]);
-    const u32 frag_failed = take(failed[1]);
+    const u32 pre_built = take(built[0]), frag_built = take(built[1]);
+    const u32 pre_hits = take(hits[0]), frag_hits = take(hits[1]);
+    const u32 fast_links = take(link_count[0]), optimized_links = take(link_count[1]);
+    const u32 pre_failed = take(failed[0]), frag_failed = take(failed[1]);
     const u32 fallback_count = take(fallbacks);
+    const u64 held = take(held_ns);
     if (pre_built == 0 && frag_built == 0 && pre_hits == 0 && frag_hits == 0 && fast_links == 0 &&
-        pre_failed == 0 && frag_failed == 0 && fallback_count == 0) {
+        optimized_links == 0 && held == 0 && pre_failed == 0 && frag_failed == 0 &&
+        fallback_count == 0) {
         return;
     }
-    const u32 pre_waited = take(waited[0]);
-    const u32 frag_waited = take(waited[1]);
-    const u64 pre_ns = take(build_ns[0]);
-    const u64 frag_ns = take(build_ns[1]);
-    const u64 pre_max = take(build_max_ns[0]);
-    const u64 frag_max = take(build_max_ns[1]);
-    const u64 fast_ns = take(link_ns);
-    const u64 fast_max = take(link_max_ns);
+    const u32 pre_waited = take(waited[0]), frag_waited = take(waited[1]);
+    const u64 pre_ns = take(build_ns[0]), frag_ns = take(build_ns[1]);
+    const u64 pre_max = take(build_max_ns[0]), frag_max = take(build_max_ns[1]);
+    const u64 fast_ns = take(link_ns[0]), optimized_ns = take(link_ns[1]);
+    const u64 fast_max = take(link_max_ns[0]), optimized_max = take(link_max_ns[1]);
     const auto mean = [](u64 total, u32 count) {
         return count == 0 ? 0.0 : Ms(total) / static_cast<double>(count);
     };
@@ -130,10 +153,12 @@ void GraphicsPipelineLibraryCache::Report() {
              "GPL in the last 10 s: libraries built pre-raster {} ({:.0f} ms, max {:.1f} ms), "
              "fragment {} ({:.0f} ms, max {:.1f} ms); cache hits pre-raster {} (waited {}), "
              "fragment {} (waited {}); failed {}/{}; fast links {} (mean {:.3f} ms, max {:.3f} "
-             "ms); monolithic fallbacks {}; {} libraries cached",
+             "ms), optimized links {} (mean {:.1f} ms, max {:.1f} ms); monolithic fallbacks {}; "
+             "draws held {:.1f} ms; {} libraries cached",
              pre_built, Ms(pre_ns), Ms(pre_max), frag_built, Ms(frag_ns), Ms(frag_max), pre_hits,
              pre_waited, frag_hits, frag_waited, pre_failed, frag_failed, fast_links,
-             mean(fast_ns, fast_links), Ms(fast_max), fallback_count,
+             mean(fast_ns, fast_links), Ms(fast_max), optimized_links,
+             mean(optimized_ns, optimized_links), Ms(optimized_max), fallback_count, Ms(held),
              total_libraries.load(std::memory_order_relaxed));
 }
 

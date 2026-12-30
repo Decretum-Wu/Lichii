@@ -13,6 +13,7 @@
 #include <functional>
 #include <memory>
 #include <optional>
+#include <string>
 #include <span>
 #include <type_traits>
 #include <utility>
@@ -126,6 +127,13 @@ struct MeshEmulationSetup {
     std::array<u32, 4> position_lines{~0U, ~0U, ~0U, ~0U}; ///< line of PositionX..W
 };
 
+/// Graphics pipeline libraries: non-null `library_cache` builds the pipeline
+/// from shared per-stage libraries; `libraries_only` builds only the libraries (warm-up).
+struct GraphicsPipelineLibraryParams {
+    GraphicsPipelineLibraryCache* library_cache{};
+    bool libraries_only{};
+};
+
 /// What an evicted graphics pipeline needs to be built again without translating its shaders
 struct KeptGraphicsStages {
     static constexpr size_t NUM_STAGES = Tegra::Engines::Maxwell3D::Regs::MaxShaderStage;
@@ -134,6 +142,9 @@ struct KeptGraphicsStages {
     std::array<std::unique_ptr<Shader::Info>, NUM_STAGES> infos;
     std::optional<MeshEmulationSetup> mesh_emulation;
     VideoCommon::EvictedPointerSlots::Slots mapped_pointers;
+    /// The SPIR-V was emitted for shader libraries (one descriptor set per stage), so the
+    /// pipeline is built again with them
+    bool libraries{};
 
     /// Memory it holds, roughly
     [[nodiscard]] u64 Bytes() const noexcept;
@@ -143,6 +154,13 @@ class GraphicsPipeline {
     static constexpr size_t NUM_STAGES = Tegra::Engines::Maxwell3D::Regs::MaxShaderStage;
 
 public:
+    /// Graphics pipeline libraries: non-null `library_cache` builds the pipeline
+    /// from per-stage libraries; the stages were emitted with one descriptor set per stage.
+    /// `libraries_only` builds the shader libraries and nothing else (warm-up, no draw).
+    // Declared outside the class: GCC rejects a default argument `= {}` of a nested struct
+    // with member initializers inside its enclosing class.
+    using LibraryParams = GraphicsPipelineLibraryParams;
+
     explicit GraphicsPipeline(
         Scheduler& scheduler, BufferCache& buffer_cache, TextureCache& texture_cache,
         vk::PipelineCache& pipeline_cache, PipelineBinaries* binaries,
@@ -156,7 +174,8 @@ public:
         const GraphicsPipelineCacheKey& key, std::array<std::vector<u32>, NUM_STAGES> stages,
         const std::array<const Shader::Info*, NUM_STAGES>& infos,
         std::function<std::array<std::vector<u32>, NUM_STAGES>()> emit_stages = {},
-        std::optional<MeshEmulationSetup> mesh_emulation = std::nullopt);
+        std::optional<MeshEmulationSetup> mesh_emulation = std::nullopt,
+        LibraryParams library_params = {});
 
     static std::chrono::nanoseconds TakeHoldTime() noexcept;
     /// Draws resolved from the texture memo and in full since the last call.
@@ -607,7 +626,28 @@ private:
 
     void RecordBinding(const PreparedBinding& binding, const DescriptorUpdateEntry* descriptor_data);
 
-    void MakePipeline(VkRenderPass render_pass, Common::ThreadWorker* fragment_workers);
+    struct PipelineStates;
+
+    /// The fixed-function state of the pipeline (shared by the monolithic and library builds).
+    void FillStates(PipelineStates& states) const;
+
+    vk::Pipeline MakePipeline(VkRenderPass render_pass);
+
+    /// Library build: gets or builds the two shader libraries, then (unless libraries_only)
+    /// links them with this pipeline's vertex input and fragment output parts. False when a
+    /// library failed; the caller then builds the pipeline the monolithic way.
+    bool MakeLibraryPipeline(VkRenderPass render_pass);
+
+    GplLibrary MakeShaderLibrary(GplPart part, const PipelineStates& states,
+                                 VkRenderPass render_pass) const;
+
+    std::string ShaderLibraryKey(GplPart part, const PipelineStates& states,
+                                 VkRenderPass render_pass) const;
+
+    vk::Pipeline LinkLibraries(VkRenderPass render_pass, bool optimized);
+
+    /// The library route failed: per-stage sets kept, with a layout a monolithic pipeline takes.
+    void FallBackToMonolithic(VkRenderPass render_pass);
 
     void Validate();
 
@@ -821,14 +861,29 @@ private:
     };
     std::unique_ptr<RenderImageCache> render_image_cache;
 
+    /// Graphics pipeline libraries: one descriptor set per stage (set index =
+    /// stage index), the shader libraries, and this pipeline's own vertex input and fragment
+    /// output libraries.
+    GraphicsPipelineLibraryCache* const library_cache;
+    const bool libraries_only;
+    std::array<u128, NUM_STAGES> spirv_hashes{};
+    std::array<vk::DescriptorSetLayout, NUM_STAGES> stage_set_layouts;
+    std::array<std::string, NUM_STAGES> stage_set_signatures;
+    std::array<DescriptorAllocator, NUM_STAGES> stage_allocators;
+    std::array<vk::DescriptorUpdateTemplate, NUM_STAGES> stage_templates;
+    std::array<size_t, NUM_STAGES> stage_descriptor_offsets{}; ///< Bytes into the update data
+    bool has_stage_sets{};
+    std::array<std::shared_ptr<const GplLibrary>, 2> shader_libraries;
+    vk::Pipeline vertex_input_library;
+    vk::Pipeline fragment_output_library;
+    vk::DescriptorSetLayout fallback_empty_set_layout;
+    bool linked{};
+
     VkDescriptorSetLayout descriptor_set_layout{}; ///< Owned by the PipelineLayoutCache
     DescriptorAllocator descriptor_allocator;
-    VkPipelineLayout pipeline_layout{}; ///< Owned by the PipelineLayoutCache
+    VkPipelineLayout pipeline_layout{}; ///< Owned by the PipelineLayoutCache or owned_pipeline_layout
+    vk::PipelineLayout owned_pipeline_layout; ///< Library/fallback layout not from PipelineLayoutCache
     vk::DescriptorUpdateTemplate descriptor_update_template;
-    GraphicsPipelineLibraryCache* const library_cache;
-    std::array<u128, NUM_STAGES> spirv_hashes{};
-    std::array<vk::Pipeline, 2> interface_libraries;
-    std::array<std::shared_ptr<const GplLibrary>, 2> shader_libraries;
     vk::Pipeline pipeline;
 
     DescriptorBufferLayout descriptor_buffer_layout;

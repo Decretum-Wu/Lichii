@@ -12,6 +12,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <set>
 #include <thread>
 #include <unordered_map>
 #include <unordered_set>
@@ -30,6 +31,7 @@
 #include "core/file_sys/vfs/vfs.h"
 #include "core/file_sys/vfs/vfs_real.h"
 #include "core/loader/loader.h"
+#include "video_core/pipeline_cache_files.h"
 #include "video_core/shader_warm/emission_stamp.h"
 #include "video_core/shader_warm/shader_archives.h"
 #include "video_core/shader_warm/shader_warm_builder.h"
@@ -169,21 +171,42 @@ struct PairHasher {
         return static_cast<size_t>(h.a[0] ^ (h.b[0] * 0x9E3779B97F4A7C15ULL));
     }
 };
+struct U128Hasher {
+    size_t operator()(const u128& h) const noexcept {
+        return static_cast<size_t>(h[0]);
+    }
+};
 
 u128 Hash128(std::span<const u8> bytes) {
     return Common::CityHash128(reinterpret_cast<const char*>(bytes.data()), bytes.size());
 }
 
+/// One unique vertex or fragment program (make_graphics_warm.py: first manifest program per
+/// code and constants hash, with the origins of that program's code + control identity).
+struct GraphicsProgram {
+    u32 stage{};
+    u128 control{};
+    std::vector<u32> archives;
+    bool built{};
+    u64 hash{};
+    u128 environment{};
+};
+
 struct Job {
     size_t seq{};
+    bool graphics{};
+    u32 stage{};
+    size_t graphics_index{};
     std::vector<u8> program;
+    std::vector<u8> constants;
     ComputeControl control{};
 };
 
 struct JobResult {
     bool ok{};
-    std::vector<u8> bytes; ///< The full compute entry
+    std::vector<u8> bytes; ///< Compute: full entry. Graphics: env record.
     ComputeKey compute_key{};
+    u64 hash{};
 };
 
 class Converter {
@@ -268,17 +291,23 @@ private:
         }
     }
 
-    /// Lowers one program and makes its compute entry. The result is not ok when lowering or
-    /// conversion failed.
+    /// Lowers one program and makes its compute entry or graphics env record. The result is not ok
+    /// when lowering or conversion failed.
     static JobResult Convert(const Job& job) {
         JobResult result;
         try {
             LoweredCode lowered;
-            if (const auto error = LowerProgram(job.program, lowered)) {
+            if (const auto error = LowerProgram(job.program, job.graphics, lowered)) {
                 LOG_DEBUG(Render_Vulkan, "Shader precache: program not converted: {}", *error);
                 return result;
             }
-            result.bytes = ComputeEntry(lowered, job.control, result.compute_key);
+            if (job.graphics) {
+                result.hash = StageHash(lowered.code);
+                result.bytes = GraphicsEnv(job.stage, lowered, job.program, job.constants);
+            } else {
+                result.bytes =
+                    ComputeEntry(lowered, job.control, job.constants, result.compute_key);
+            }
             result.ok = true;
         } catch (const std::exception& e) {
             LOG_DEBUG(Render_Vulkan, "Shader precache: conversion failed: {}", e.what());
@@ -328,10 +357,20 @@ fs::path ComputeWarmPath(u64 title_id) {
     return TitleDir(title_id) / "warm-compute.bin";
 }
 
+fs::path GraphicsWarmPath(u64 title_id) {
+    return TitleDir(title_id) / "warm-graphics.bin";
+}
+
 fs::path WarmMarkerPath(const fs::path& warm_file) {
     fs::path marker = warm_file;
     marker.replace_extension(".done");
     return marker;
+}
+
+fs::path WarmRetryPath(const fs::path& warm_file) {
+    fs::path retry = warm_file;
+    retry.replace_filename(warm_file.stem().string() + "-retry" + warm_file.extension().string());
+    return retry;
 }
 
 fs::path WarmCountPath(const fs::path& warm_file) {
@@ -512,13 +551,8 @@ bool TakeSkipWarm() {
 
 bool DeleteWarmFiles(u64 title_id, std::string* error) {
     LOG_INFO(Render_Vulkan, "Shader precache: deleting the precache files of {:016x}", title_id);
-    const auto warm = ComputeWarmPath(title_id);
-    fs::path tmp = warm;
-    tmp += ".tmp";
     bool ok = true;
-    for (const auto& path :
-         {warm, WarmMarkerPath(warm), WarmCountPath(warm), WarmProgressPath(warm),
-          WarmRequestPath(warm), tmp, TitleDir(title_id) / "precache-graphics.bin"}) {
+    const auto remove = [&](const fs::path& path) {
         std::error_code ec;
         fs::remove(path, ec);
         if (ec) {
@@ -527,7 +561,18 @@ bool DeleteWarmFiles(u64 title_id, std::string* error) {
                 *error = ec.message();
             }
         }
+    };
+    for (const auto& warm : {ComputeWarmPath(title_id), GraphicsWarmPath(title_id)}) {
+        fs::path tmp = warm;
+        tmp += ".tmp";
+        for (const auto& path : {warm, WarmMarkerPath(warm), WarmCountPath(warm),
+                                 WarmProgressPath(warm), WarmRequestPath(warm), tmp,
+                                 WarmMarkerPath(WarmRetryPath(warm))}) {
+            remove(path);
+        }
     }
+    std::error_code ignored;
+    fs::remove(TitleDir(title_id) / "precache-graphics.bin", ignored);
     return ok;
 }
 
@@ -591,19 +636,60 @@ Result BuildWarmFilesWith(Core::System& system, const fs::path& game_path, u64 t
     std::error_code ec;
     fs::create_directories(output_dir, ec);
     const fs::path compute_path = output_dir / "warm-compute.bin";
+    const fs::path graphics_path = output_dir / "warm-graphics.bin";
     fs::path compute_tmp = compute_path;
     compute_tmp += ".tmp";
+    fs::path graphics_tmp = graphics_path;
+    graphics_tmp += ".tmp";
     std::ofstream compute_out;
+    std::ofstream graphics_out;
     const auto fail = [&](std::string error) {
         compute_out.close();
+        graphics_out.close();
         std::error_code ignored;
         fs::remove(compute_tmp, ignored);
+        fs::remove(graphics_tmp, ignored);
         result.ok = false;
         result.error = std::move(error);
         LOG_WARNING(Render_Vulkan, "Shader precache build for {:016x} failed: {}", title_id,
                     result.error);
         return result;
     };
+
+    // Draw state guesses.
+    std::vector<fs::path> caches;
+    if (options.runtime_caches) {
+        caches = *options.runtime_caches;
+    } else {
+        // The title's play history the guesses come from: its v2 log, else an older disk cache
+        caches = FindRuntimeCaches(TitleDir(title_id));
+    }
+    RuntimeStats stats = ReadRuntimeStats(caches);
+    if (!options.runtime_caches && stats.occurrences == 0 && !caches.empty()) {
+        // A cache without graphics records (a v2 log unreadable or with only compute so far, or
+        // a disk cache barely used): an older disk cache may still hold the title's draw states
+        for (auto& older : FindOlderRuntimeCaches(TitleDir(title_id))) {
+            std::vector<fs::path> candidate{std::move(older)};
+            if (candidate == caches) {
+                continue;
+            }
+            RuntimeStats older_stats = ReadRuntimeStats(candidate);
+            if (older_stats.occurrences != 0) {
+                caches = std::move(candidate);
+                stats = std::move(older_stats);
+                break;
+            }
+        }
+    }
+    const bool use_stats = stats.occurrences != 0;
+    const GraphicsKey vertex_template = stats.templates[0] ? *stats.templates[0]
+                                                           : DefaultTemplate(true);
+    const GraphicsKey fragment_template = stats.templates[1] ? *stats.templates[1]
+                                                             : DefaultTemplate(false);
+    LOG_INFO(Render_Vulkan,
+             "Shader precache build for {:016x}: {} runtime stage records from {} cache(s){}",
+             title_id, stats.occurrences, caches.size(),
+             use_stats ? "" : ", built-in draw state defaults");
 
     GameFiles game;
     steps.Advance("game opening and loader identification");
@@ -670,8 +756,8 @@ Result BuildWarmFilesWith(Core::System& system, const fs::path& game_path, u64 t
         }
     }
     steps.Advance({});
-    // Without archives the file is written empty: the precache then has only the pipeline cache
-    // of earlier sessions to build.
+    // Without archives the files are written empty: the precache then has only the pipeline
+    // cache of earlier sessions to build.
     result.archives = archives.size();
     result.packs = packs.size();
     LOG_INFO(Render_Vulkan,
@@ -679,13 +765,30 @@ Result BuildWarmFilesWith(Core::System& system, const fs::path& game_path, u64 t
              archives.size(), packs.size(), dictionaries.Count());
 
     compute_out.open(compute_tmp, std::ios::binary | std::ios::trunc);
-    if (!compute_out) {
+    graphics_out.open(graphics_tmp, std::ios::binary | std::ios::trunc);
+    if (!compute_out || !graphics_out) {
         return fail("Cannot write to " + Common::FS::PathToUTF8String(output_dir));
     }
     WriteHeader(compute_out);
+    WriteHeader(graphics_out);
 
+    // Bookkeeping in program order (the order the manifest lists programs).
     std::unordered_set<PairHash, PairHasher> compute_identities;
-    std::unordered_set<std::string> compute_keys;
+    std::unordered_map<u128, size_t, U128Hasher> graphics_index; // code -> program
+    std::vector<GraphicsProgram> graphics;
+    std::unordered_set<u128, U128Hasher> compute_keys;
+    std::unordered_set<u128, U128Hasher> fragment_hashes;
+    std::unordered_set<u128, U128Hasher> vertex_hashes;
+    struct WrittenVertex {
+        size_t program;
+        u64 key_offset;
+    };
+    std::vector<WrittenVertex> written_vertices;
+    struct HeldVertex {
+        size_t program;
+        std::vector<u8> env;
+    };
+    std::vector<HeldVertex> held_vertices;
     size_t archive_errors = 0;
     size_t member_errors = 0;
     size_t seq = 0;
@@ -696,45 +799,117 @@ Result BuildWarmFilesWith(Core::System& system, const fs::path& game_path, u64 t
     auto converter = std::make_unique<Converter>(threads, stop);
 
     // Consumes finished conversions in submission order (first program wins on equal keys).
+    std::vector<std::pair<bool, size_t>> job_kinds; // graphics?, graphics program index
     size_t consumed = 0;
     const auto consume = [&](JobResult&& r) {
-        ++consumed;
+        const auto [is_graphics, index] = job_kinds[consumed++];
         if (!r.ok) {
             ++result.skipped;
             return;
         }
-        const std::string key(reinterpret_cast<const char*>(r.compute_key.data()),
-                              r.compute_key.size());
-        if (compute_keys.insert(key).second) {
-            compute_out.write(reinterpret_cast<const char*>(r.bytes.data()),
-                              static_cast<std::streamsize>(r.bytes.size()));
-            ++result.compute_programs;
+        if (!is_graphics) {
+            const u128 key = Hash128(r.bytes);
+            if (compute_keys.insert(key).second) {
+                compute_out.write(reinterpret_cast<const char*>(r.bytes.data()),
+                                  static_cast<std::streamsize>(r.bytes.size()));
+                ++result.compute_programs;
+            }
+            return;
         }
+        GraphicsProgram& program = graphics[index];
+        program.built = true;
+        program.hash = r.hash;
+        program.environment = Hash128(r.bytes);
+        if (program.stage == 4) {
+            if (!fragment_hashes.insert(program.environment).second) {
+                return; // same key as an earlier entry
+            }
+            const auto key = GraphicsEntryKey(4, fragment_template, r.hash, 0);
+            Write(graphics_out, u32{1});
+            graphics_out.write(reinterpret_cast<const char*>(r.bytes.data()),
+                               static_cast<std::streamsize>(r.bytes.size()));
+            graphics_out.write(reinterpret_cast<const char*>(key.data()),
+                               static_cast<std::streamsize>(key.size()));
+            ++result.fragment_programs;
+            return;
+        }
+        if (!vertex_hashes.insert(program.environment).second) {
+            // Same stage hash: same key only if the attribute guess matches, known at the end.
+            held_vertices.push_back({index, std::move(r.bytes)});
+            return;
+        }
+        const auto key = GraphicsEntryKey(0, vertex_template, r.hash, 0);
+        Write(graphics_out, u32{1});
+        graphics_out.write(reinterpret_cast<const char*>(r.bytes.data()),
+                           static_cast<std::streamsize>(r.bytes.size()));
+        const auto key_offset = static_cast<u64>(graphics_out.tellp());
+        graphics_out.write(reinterpret_cast<const char*>(key.data()),
+                           static_cast<std::streamsize>(key.size()));
+        written_vertices.push_back({index, key_offset});
     };
-    const auto drain = [&] {
-        while (auto r = converter->Next(false)) {
+    const auto drain = [&](bool wait_all = false) {
+        while (auto r = converter->Next(wait_all)) {
             consume(std::move(*r));
         }
     };
 
+    // Origin identity of a program: the path inside the RomFS (the same file in both packages is
+    // one). Archives come first, then asset packs.
+    std::vector<std::string> origin_names;
+    origin_names.reserve(archives.size() + packs.size());
+    for (const auto& archive : archives) {
+        origin_names.push_back(archive.path);
+    }
+    for (const auto& pack : packs) {
+        origin_names.push_back(pack.path);
+    }
+    std::unordered_map<std::string, u32> origin_ids;
+    for (size_t i = 0; i < origin_names.size(); ++i) {
+        origin_ids.try_emplace(origin_names[i], static_cast<u32>(origin_ids.size()));
+    }
+
     // Every program the readers find, from archives and asset packs alike
-    const auto on_record = [&](const ShaderRecord& record) {
-        if (record.stage != ProgramStage::Compute) {
+    const auto on_record = [&](u32 origin, const ShaderRecord& record) {
+        const bool is_graphics =
+            record.stage == ProgramStage::Vertex || record.stage == ProgramStage::Fragment;
+        if (record.stage != ProgramStage::Compute && !is_graphics) {
             return;
         }
-        if (!compute_identities.insert(PairHash{Hash128(record.code), Hash128(record.control)})
-                 .second) {
-            return;
-        }
-        const auto values = ReadComputeControl(record.control);
-        if (!values || !values->workgroup[0] || !values->workgroup[1] || !values->workgroup[2]) {
-            ++result.skipped;
-            return;
-        }
+        const std::array program_parts{Hash128(record.code), Hash128(record.constants)};
+        const u128 code = Common::CityHash128(
+            reinterpret_cast<const char*>(program_parts.data()), sizeof(program_parts));
+        const u128 control = Hash128(record.control);
         Job job;
-        job.control = *values;
+        if (is_graphics) {
+            const auto [it, inserted] = graphics_index.try_emplace(code, graphics.size());
+            if (!inserted) {
+                GraphicsProgram& program = graphics[it->second];
+                if (program.control == control) {
+                    program.archives.push_back(origin);
+                }
+                return;
+            }
+            graphics.push_back({record.stage == ProgramStage::Vertex ? 0U : 4U, control, {origin}});
+            job.graphics = true;
+            job.stage = graphics.back().stage;
+            job.graphics_index = it->second;
+        } else {
+            if (!compute_identities.insert(PairHash{code, control}).second) {
+                return;
+            }
+            const auto values = ReadComputeControl(record.control);
+            if (!values || !values->workgroup[0] || !values->workgroup[1] ||
+                !values->workgroup[2]) {
+                ++result.skipped;
+                return;
+            }
+            job.control = *values;
+            job.stage = 5;
+        }
         job.seq = seq++;
         job.program.assign(record.code.begin(), record.code.end());
+        job.constants.assign(record.constants.begin(), record.constants.end());
+        job_kinds.emplace_back(job.graphics, job.graphics_index);
         converter->Push(std::move(job));
         while (converter->Pending() > MaxPendingJobs && !stop.stop_requested()) {
             if (auto r = converter->Next(true)) {
@@ -757,12 +932,14 @@ Result BuildWarmFilesWith(Core::System& system, const fs::path& game_path, u64 t
             LOG_DEBUG(Render_Vulkan, "Shader precache: {}: {}", archive.path, error);
         };
         try {
-            WalkArchive(data, name, &dictionaries, on_record, on_member_error);
+            WalkArchive(data, name, &dictionaries,
+                        [&](const ShaderRecord& record) { on_record(static_cast<u32>(archive_index), record); },
+                        on_member_error);
         } catch (const ArchiveError& e) {
             ++archive_errors;
             LOG_WARNING(Render_Vulkan, "Shader precache: {}: {}", archive.path, e.what());
         }
-        drain();
+        drain(false);
     }
     report(StageExtracting, archives.size(), archives.size());
 
@@ -783,7 +960,10 @@ Result BuildWarmFilesWith(Core::System& system, const fs::path& game_path, u64 t
             return bytes;
         };
         const size_t compute_before = seq;
-        const auto scanned = ScanFrames(size, read, &dictionaries, on_record, stop);
+        const u32 pack_origin = static_cast<u32>(archives.size() + (&pack - packs.data()));
+        const auto scanned = ScanFrames(
+            size, read, &dictionaries,
+            [&](const ShaderRecord& record) { on_record(pack_origin, record); }, stop);
         frames.frames += scanned.frames;
         frames.failed += scanned.failed;
         frames.oversized += scanned.oversized;
@@ -817,29 +997,154 @@ Result BuildWarmFilesWith(Core::System& system, const fs::path& game_path, u64 t
     }
     report(StageConverting, total_jobs, total_jobs);
     converter.reset();
-
-    report(StageWriting, 0, 1);
-    compute_out.close();
-    if (!compute_out) {
-        return fail("Writing the precache file failed");
+    for (auto& archive : archives) {
+        archive.file = nullptr;
     }
     // A new file: the count of the old one no longer applies, and its marker only when the
     // contents changed (the marker also carries the driver and variant, checked at boot).
     DropStaleWarmMarker(compute_path, compute_tmp);
+    effects.clear();
+    dictionary_pack = nullptr;
+    game.romfs.clear();
+    game.loader.reset();
+    game.nup.reset();
+
+    // Vertex attribute types (make_graphics_warm.py attr_types): per slot, the most common
+    // nonzero value among the runtime pipelines of the OTHER vertex shaders of the same
+    // archive(s); slots without data are 1 (float). Without runtime data: built-in default.
+    const auto archive_id = [&](u32 index) { return origin_ids.at(origin_names[index]); };
+    // Archive identity: the path inside the RomFS (the same file in both packages is one).
+    std::unordered_map<u32, std::set<u64>> by_archive;
+    for (const auto& program : graphics) {
+        if (program.stage == 0 && program.built &&
+            stats.vertex_attributes.contains(program.hash)) {
+            for (const u32 a : program.archives) {
+                by_archive[archive_id(a)].insert(program.hash);
+            }
+        }
+    }
+    const auto attribute_types = [&](const GraphicsProgram& program) -> u64 {
+        if (!use_stats) {
+            return DefaultAttributeTypes;
+        }
+        std::set<u64> others;
+        for (const u32 a : program.archives) {
+            if (const auto it = by_archive.find(archive_id(a)); it != by_archive.end()) {
+                others.insert(it->second.begin(), it->second.end());
+            }
+        }
+        others.erase(program.hash);
+        std::array<std::array<size_t, 4>, 32> counts{};
+        std::array<std::array<size_t, 4>, 32> first{};
+        size_t order = 0;
+        for (const u64 hash : others) {
+            for (const u64 value : stats.vertex_attributes.at(hash)) {
+                for (size_t i = 0; i < 32; ++i) {
+                    const auto x = static_cast<size_t>((value >> (2 * i)) & 3);
+                    if (x != 0) {
+                        if (counts[i][x]++ == 0) {
+                            first[i][x] = order++;
+                        }
+                    }
+                }
+            }
+        }
+        u64 types = 0;
+        for (size_t i = 0; i < 32; ++i) {
+            u64 best = 1;
+            size_t best_count = 0;
+            size_t best_first = 0;
+            for (size_t x = 1; x < 4; ++x) {
+                if (counts[i][x] > best_count ||
+                    (counts[i][x] == best_count && counts[i][x] != 0 && first[i][x] < best_first)) {
+                    best = x;
+                    best_count = counts[i][x];
+                    best_first = first[i][x];
+                }
+            }
+            types |= best << (2 * i);
+        }
+        return types;
+    };
+
+    if (stop.stop_requested()) {
+        return fail("Stopped");
+    }
+    report(StageWriting, 0, written_vertices.size() + held_vertices.size());
+    std::set<std::pair<u128, u64>> vertex_keys; // (environment, attribute types)
+    std::vector<std::pair<u64, u64>> patches;  // key offset, attribute types
+    for (const auto& written : written_vertices) {
+        const auto& program = graphics[written.program];
+        const u64 types = attribute_types(program);
+        vertex_keys.emplace(program.environment, types);
+        patches.emplace_back(written.key_offset + AttributeTypesOffset, types);
+    }
+    for (auto& held : held_vertices) {
+        const auto& program = graphics[held.program];
+        const u64 types = attribute_types(program);
+        if (!vertex_keys.emplace(program.environment, types).second) {
+            continue;
+        }
+        const auto key = GraphicsEntryKey(0, vertex_template, program.hash, types);
+        Write(graphics_out, u32{1});
+        graphics_out.write(reinterpret_cast<const char*>(held.env.data()),
+                           static_cast<std::streamsize>(held.env.size()));
+        graphics_out.write(reinterpret_cast<const char*>(key.data()),
+                           static_cast<std::streamsize>(key.size()));
+        held.env = {};
+    }
+    result.vertex_programs = vertex_keys.size();
+    compute_out.close();
+    graphics_out.close();
+    if (!compute_out || !graphics_out) {
+        return fail("Writing the precache files failed");
+    }
+    {
+        std::fstream patch(graphics_tmp, std::ios::binary | std::ios::in | std::ios::out);
+        if (!patch) {
+            return fail("Cannot reopen " + Common::FS::PathToUTF8String(graphics_tmp));
+        }
+        size_t done = 0;
+        for (const auto& [offset, types] : patches) {
+            patch.seekp(static_cast<std::streamoff>(offset));
+            patch.write(reinterpret_cast<const char*>(&types), sizeof(types));
+            if (++done % 4096 == 0) {
+                report(StageWriting, done, patches.size());
+            }
+        }
+        if (!patch) {
+            return fail("Writing the precache files failed");
+        }
+    }
+    // Stopped while writing: the old files stay as they are.
+    if (stop.stop_requested()) {
+        return fail("Stopped");
+    }
+    // New files: the markers and counts of the old ones no longer apply. Each is removed right
+    // before its file is replaced, so a failed replacement leaves the other file's marker intact.
     std::error_code ignored;
     fs::remove(WarmCountPath(compute_path), ignored);
     fs::rename(compute_tmp, compute_path, ec);
     if (ec) {
         return fail("Cannot replace " + Common::FS::PathToUTF8String(compute_path));
     }
+    fs::remove(WarmMarkerPath(graphics_path), ignored);
+    fs::remove(WarmCountPath(graphics_path), ignored);
+    fs::rename(graphics_tmp, graphics_path, ec);
+    if (ec) {
+        return fail("Cannot replace " + Common::FS::PathToUTF8String(graphics_path));
+    }
     WriteWarmCount(compute_path, result.compute_programs);
-    report(StageWriting, 1, 1);
+    WriteWarmCount(graphics_path, result.vertex_programs + result.fragment_programs);
+    report(StageWriting, patches.size(), patches.size());
     result.ok = true;
     LOG_INFO(Render_Vulkan,
-             "Shader precache build for {:016x}: {} compute entries, {} programs skipped, {} "
-             "archive and {} member errors, {} pack frames ({} failed, {} too large), {:.1f} s",
-             title_id, result.compute_programs, result.skipped, archive_errors, member_errors,
-             frames.frames, frames.failed, frames.oversized,
+             "Shader precache build for {:016x}: {} compute, {} vertex, {} fragment entries, {} "
+             "programs skipped, {} archive and {} member errors, {} pack frames ({} failed, {} too "
+             "large), {:.1f} s",
+             title_id, result.compute_programs, result.vertex_programs, result.fragment_programs,
+             result.skipped, archive_errors, member_errors, frames.frames, frames.failed,
+             frames.oversized,
              std::chrono::duration<double>(std::chrono::steady_clock::now() - begin).count());
     return result;
 }
