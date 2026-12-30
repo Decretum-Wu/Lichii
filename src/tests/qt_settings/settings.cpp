@@ -51,6 +51,7 @@
 #include "lichii/bootmanager.h"
 #include "lichii/bug_report_dialog.h"
 #include "lichii/bug_report_privacy_dialog.h"
+#include "lichii/graphics_start_message.h"
 #include "lichii/hotkeys.h"
 #include "lichii/multiplayer/host_room.h"
 #include "lichii/multiplayer/state.h"
@@ -1489,6 +1490,25 @@ private slots:
         {
             QtConfig reloaded;
             QCOMPARE(UISettings::values.show_fullscreen_hint.GetValue(), false);
+        }
+    }
+
+    void GraphicsStartGuidance() {
+        const auto check = [](std::string_view error, const QString& advice) {
+            const QString text = GraphicsStartMessage(error);
+            QVERIFY(text.contains(advice));
+            QVERIFY(text.contains(QString::fromUtf8(error)));
+            QVERIFY(text.contains(QStringLiteral("Log Folder")));
+            QVERIFY(!text.contains(QStringLiteral("outdated")));
+        };
+        check("VK_ERROR_OUT_OF_DEVICE_MEMORY", QStringLiteral("graphics memory"));
+        check("VK_ERROR_OUT_OF_HOST_MEMORY", QStringLiteral("system memory"));
+        check("VK_ERROR_FEATURE_NOT_PRESENT", QStringLiteral("Vulkan feature"));
+        check("VK_ERROR_EXTENSION_NOT_PRESENT", QStringLiteral("Vulkan extension"));
+        check("VK_ERROR_INCOMPATIBLE_DRIVER", QStringLiteral("compatible Vulkan driver"));
+        for (const auto error : {"VK_ERROR_INITIALIZATION_FAILED", "VK_ERROR_OUT_OF_DATE_KHR", ""}) {
+            check(error, QStringLiteral("Log Folder"));
+            QVERIFY(!GraphicsStartMessage(error).contains(QStringLiteral("driver")));
         }
     }
 

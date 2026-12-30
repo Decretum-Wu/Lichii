@@ -222,6 +222,7 @@ add_executable(lichii
     hotkeys.cpp
     close_confirmation.h
     file_open_queue.h
+    graphics_start_message.h
     hotkeys.h
     install_dialog.cpp
     install_dialog.h
