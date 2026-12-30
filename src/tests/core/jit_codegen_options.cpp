@@ -1023,7 +1023,7 @@ TEST_CASE(FaultTestName, "[jit_codegen_options]") {
             0xBD400008U, // ldr s8, [x0]
             0xFD400409U, // ldr d9, [x0, #8]
             0x1E2828CAU, // fadd s10, s6, s8
-            0xBD00080AU, // str s10, [x0, #16]
+            0xBD00100AU, // str s10, [x0, #16]
             0xB4000041U, // cbz x1, +8
             0xFD000C09U, // str d9, [x0, #24]
             Svc0,
@@ -1212,13 +1212,14 @@ TEST_CASE("A64 fp_codegen matches baseline across DN=0 NaN upper lanes, FCMP, Ch
     vecs[2] = {0x7FF8'0000'0000'0001ULL, 0x1111'2222'3333'4444ULL}; // QNaN D2 + dirty upper
     vecs[3] = {0x7FF0'0000'0000'0002ULL, 0x5555'6666'7777'8888ULL}; // SNaN D3 + dirty upper
     vecs[4] = {0x3F80'0000'4000'0000ULL, 0x4040'0000'4080'0000ULL}; // {2.0, 1.0, 4.0, 3.0}
+    vecs[10] = {0x1111'1111'2222'2222ULL, 0x3333'3333'4444'4444ULL};
     const std::vector<u32> p_fp{
         0x1E212805U, // FADD S5, S0, S1 (QNaN + SNaN, DN=0: must silence SNaN & zero upper 96b)
         0x1E632846U, // FADD D6, D2, D3 (QNaN + SNaN, DN=0: must silence SNaN & zero upper 64b)
         0x1E240887U, // FMUL S7, S4, S4 (dirty upper on input S4 -> must zero upper 96b)
         0x1E2728E8U, // FADD S8, S7, S7 (clean upper S7 -> elided vinsertps)
         0x6E24D489U, // FADDP V9.4S, V4.4S, V4.4S
-        0x6E0C0C8AU, // INS V10.S[1], V4.S[3] (XMM lane-to-lane without GPR roundtrip)
+        0x6E0C648AU, // INS V10.S[1], V4.S[3] (XMM lane-to-lane without GPR roundtrip)
         0x4E1C048BU, // DUP V11.4S, V4.S[3] (non-destructive vpshufd, V4 stays live)
         0x1E242080U, // FCMP S4, S4 (EQ)
         Svc0,
@@ -1230,6 +1231,7 @@ TEST_CASE("A64 fp_codegen matches baseline across DN=0 NaN upper lanes, FCMP, Ch
         CHECK((s_opt.vecs[5][0] >> 32) == 0);
         CHECK(s_opt.vecs[5][1] == 0);
         CHECK(s_opt.vecs[6][1] == 0);
+        CHECK(s_opt.vecs[10] == Vector{0x4040'0000'2222'2222ULL, 0x3333'3333'4444'4444ULL});
     }
 
     // 2. FCMP all 4 outcomes (<, >, ==, NaN) + trailing flag-neutral store before B.cond
