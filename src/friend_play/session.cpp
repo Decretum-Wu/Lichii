@@ -2,10 +2,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <condition_variable>
+#include <deque>
+#include <map>
 #include <mutex>
 #include <optional>
+#include <set>
 #include <thread>
 #include <nlohmann/json.hpp>
 #include <openssl/evp.h>
@@ -59,41 +63,48 @@ std::optional<Endpoint> ToEndpoint(const Json& link, const char* name) {
     return endpoint;
 }
 
-} // namespace
+constexpr char Protocol[] = "LFP2";
 
-struct Session::Impl {
-    const Game game;
-    const bool relay_only;
-    const Events events;
-    const Service service;
+void Require(bool condition) {
+    if (!condition) {
+        throw Finished{EndReason::ServiceUnavailable};
+    }
+}
 
-    std::mutex mutex;
-    std::condition_variable wake;
-    bool stop{};
-    bool play{};
-    bool ready{};
-    bool interruptible = true;
-    bool asking{}; // A request is running
-    std::optional<Launch> launch;
-    std::optional<EndReason> failure;
+Lobby ReadLobby(const Json& row) {
+    Lobby lobby{row.at("lobby_id"),   row.at("name"),      row.at("description"),
+                row.at("host"),       row.at("game_name"), {row.at("title_id"), row.at("version")},
+                row.at("capacity"),   row.at("count"),     row.at("has_password"),
+                row.at("relay_only"), row.at("protocol")};
+    Require(lobby.lobby_id.size() == 22 && lobby.capacity >= 2 && lobby.capacity <= MaxPlayers &&
+            lobby.count >= 1 && lobby.count <= lobby.capacity);
+    return lobby;
+}
 
+Member ReadMember(const Json& row) {
+    const auto route = row.at("route").get<std::string>();
+    Member member{row.at("member_id"),
+                  row.at("nickname"),
+                  row.at("host"),
+                  route == "direct"      ? Route::Direct
+                  : route == "turn"      ? Route::Turn
+                  : route == "websocket" ? Route::WebSocket
+                                         : Route::None,
+                  {}};
+    Require(member.member_id.size() == 22);
+    if (!row.at("ping_ms").is_null()) {
+        member.ping_ms = row.at("ping_ms").get<int>();
+        Require(*member.ping_ms >= 0 && *member.ping_ms <= 60000);
+    }
+    return member;
+}
+
+struct Api {
     httplib::Client http;
     std::string bearer;
-    std::string party;
-    std::string pending;
-    bool preparing{};
-    Clock::time_point last_reply = Clock::now();
-    std::optional<Transport> transport;
-    std::string admission;
-    bool party_relay_only{};
 
-    std::jthread interrupter;
-    std::jthread thread;
-
-    Impl(Game game_, bool allow_direct, Events events_, Service service_)
-        : game{std::move(game_)}, relay_only{!allow_direct}, events{std::move(events_)},
-          service{std::move(service_)},
-          http{"https://" + service.host + ":" + std::to_string(service.port)} {
+    explicit Api(const Service& service)
+        : http{"https://" + service.host + ":" + std::to_string(service.port)} {
         if (service.ca_file.empty()) {
             Common::Net::ConfigureCaStore(http);
         } else {
@@ -104,9 +115,199 @@ struct Session::Impl {
         http.set_connection_timeout(3);
         http.set_read_timeout(6);
         http.set_write_timeout(3);
-        thread = std::jthread{[this] { Run(); }};
+
+        http.set_payload_max_length(256 * 1024);
     }
 
+    std::pair<int, Json> Post(const char* path, const Json& body) {
+        httplib::Headers headers;
+        if (!bearer.empty()) {
+            headers.emplace("Authorization", "Bearer " + bearer);
+        }
+        const auto response = http.Post(path, headers, body.dump(), "application/json");
+        if (!response) {
+            return {0, {}};
+        }
+        return {response->status, Json::parse(response->body, nullptr, false)};
+    }
+};
+
+class Pair {
+    const Service service;
+    const Json view;
+    const std::string room_password;
+    const u16 room_port;
+    const std::string party;
+    const bool party_relay_only;
+    Transport::Hooks hooks;
+    std::string admission;
+    std::mutex mutex;
+    std::condition_variable_any wake;
+    std::optional<Transport> transport;
+    std::jthread thread;
+
+    void Run(std::stop_token token, std::string bearer) {
+        Api api{service};
+        api.bearer = std::move(bearer);
+        api.http.set_read_timeout(3);
+        auto last_reply = Clock::now();
+        while (!token.stop_requested()) {
+            const auto next = Clock::now() + 1s;
+            if (!transport) {
+                const auto [status, grant] = api.Post("/transport/grant", view);
+                if (status == 200) {
+                    Require(grant.at("transport") == "ice-v1" &&
+                            grant.at("ws_path") == "/transport/ws" && grant.at("relay_port") == 0);
+                    admission = grant.at("admission").get<std::string>();
+                    std::scoped_lock lock{mutex};
+                    if (token.stop_requested()) {
+                        return;
+                    }
+                    transport.emplace(
+                        Grant{party, admission, api.bearer, room_port, party_relay_only}, service,
+                        static_cast<ssl_ctx_st*>(api.http.tls_context()), hooks);
+                    if (room_port) {
+                        transport->Attached();
+                    }
+                }
+            }
+            if (transport && UpdateLink(api)) {
+                last_reply = Clock::now();
+                if (transport->WantsTurn() && !token.stop_requested()) {
+                    RequestTurn(api);
+                }
+                if (service.test_hook) {
+                    service.test_hook(*transport);
+                }
+            }
+            if (Clock::now() - last_reply > 12s) {
+                throw Finished{EndReason::FriendUnreachable};
+            }
+            std::unique_lock lock{mutex};
+            wake.wait_until(lock, token, next, [] { return false; });
+        }
+    }
+
+    bool UpdateLink(Api& api) {
+        const auto offers = transport->GetOffers();
+        Json request{{"party_id", party}, {"admission", admission}};
+        const Json proof = request;
+        if (offers.direct && !party_relay_only) {
+            request["candidate"] = ToJson(*offers.direct);
+        }
+        if (offers.turn) {
+            request["turn_candidate"] = ToJson(*offers.turn);
+        }
+        auto [status, reply] = api.Post("/transport/link", request);
+        if (status == 403 && request.size() > proof.size() && reply.is_object()) {
+            const auto error = reply.value("error", "");
+            const bool limited = error == "change_limited";
+            transport->Refused(limited || error == "source_mismatch",
+                               limited || error == "turn_required");
+        }
+
+        if (status == 403 && request.size() > proof.size()) {
+            std::tie(status, reply) = api.Post("/transport/link", proof);
+        }
+        if (status != 200 || !reply.at("linked").get<bool>()) {
+            return false;
+        }
+        Require(reply.at("transport") == "ice-v1" && reply.at("relay_only") == party_relay_only &&
+                reply.at("room_admission") == room_password &&
+                (!party_relay_only || !reply.contains("candidate")));
+        transport->SetLink({room_password, reply.at("send_key"), reply.at("receive_key"),
+                            ToEndpoint(reply, "candidate"), ToEndpoint(reply, "turn_candidate")});
+        return true;
+    }
+
+    void RequestTurn(Api& api) {
+        const auto [status, reply] =
+            api.Post("/transport/turn", {{"party_id", party}, {"admission", admission}});
+        if (status != 200 || !reply.is_object()) {
+            return transport->SetTurn(std::nullopt);
+        }
+        TurnAccess access{reply.at("username"), reply.at("credential"), {}, reply.at("ttl")};
+        for (const auto& url : reply.at("urls")) {
+            if (url == "turn:turn.cloudflare.com:3478?transport=udp") {
+                access.ports.push_back(3478);
+            } else if (url == "turn:turn.cloudflare.com:443?transport=udp") {
+                access.ports.push_back(443);
+            }
+        }
+        const bool valid = !access.username.empty() && access.username.size() <= 512 &&
+                           !access.credential.empty() && access.credential.size() <= 512 &&
+                           access.seconds > 0 && access.seconds <= 86400;
+        transport->SetTurn(valid ? std::optional{std::move(access)} : std::nullopt);
+    }
+
+public:
+    std::atomic<bool> done{};
+    Pair(Service service_, Json view_, std::string password, u16 port, Transport::Hooks callbacks,
+         std::string bearer)
+        : service{std::move(service_)}, view(std::move(view_)), room_password{std::move(password)},
+          room_port{port}, party{view.at("party_id").get<std::string>()},
+          party_relay_only{view.at("relay_only").get<bool>()}, hooks{std::move(callbacks)} {
+        thread = std::jthread{[this, auth = std::move(bearer)](std::stop_token token) mutable {
+            try {
+                Run(token, std::move(auth));
+            } catch (const Finished& failure) {
+                hooks.failed(failure.reason);
+            } catch (const std::exception&) {
+                hooks.failed(EndReason::ServiceUnavailable);
+            }
+            done = true;
+        }};
+    }
+
+    ~Pair() {
+        Stop();
+        thread.join();
+    }
+
+    void Stop() {
+        thread.request_stop();
+        std::scoped_lock lock{mutex};
+        if (transport) {
+            transport->Stop();
+        }
+    }
+
+    Stats Snapshot() {
+        std::scoped_lock lock{mutex};
+        return transport ? transport->GetStats() : Stats{};
+    }
+};
+
+} // namespace
+
+struct Session::Impl {
+    const Events events;
+    const Service service;
+    std::mutex mutex;
+    std::condition_variable wake;
+    bool stop{};
+    bool interruptible = true;
+    bool asking{};
+    std::deque<std::function<void()>> actions;
+    std::map<u16, Member> peers;
+    std::set<u16> used_ports;
+
+    Api api;
+    std::optional<Membership> current;
+    std::string room_password;
+    u16 room_port{};
+    bool ready{};
+    bool relay_only{};
+    Clock::time_point last_reply = Clock::now();
+    std::map<std::string, std::unique_ptr<Pair>> pairs;
+    std::vector<std::unique_ptr<Pair>> retiring;
+    std::jthread interrupter;
+    std::jthread thread;
+
+    Impl(Events events_, Service service_)
+        : events{std::move(events_)}, service{std::move(service_)}, api{service} {
+        thread = std::jthread{[this] { Run(); }};
+    }
     ~Impl() {
         Stop();
         thread.join();
@@ -117,7 +318,7 @@ struct Session::Impl {
         stop = true;
         // Stopping the client waits for a connection attempt or the server's TLS goodbye.
         if (interruptible && asking && !interrupter.joinable()) {
-            interrupter = std::jthread{[this] { http.stop(); }};
+            interrupter = std::jthread{[this] { api.http.stop(); }};
         }
         wake.notify_all();
     }
@@ -132,12 +333,9 @@ struct Session::Impl {
             reason = finished.reason;
         } catch (const std::exception&) {
         }
-        if (transport) {
-            if (reason != EndReason::Disconnected && transport->SawUnreadable()) {
-                reason = EndReason::VersionMismatch;
-            }
-            transport.reset();
-        }
+
+        Clear();
+        retiring.clear();
         {
             std::scoped_lock lock{mutex};
             interruptible = false;
@@ -148,63 +346,35 @@ struct Session::Impl {
         if (interrupter.joinable()) {
             interrupter.join();
         }
-        http.set_connection_timeout(2);
-        http.set_read_timeout(2);
-        if (preparing) {
-            Post("/disarm", Json::object());
-        }
-        if (!party.empty()) {
-            Post("/leave", {{"party_id", party}});
-        }
-        if (!bearer.empty()) {
-            Post("/disconnect", Json::object());
+        if (!api.bearer.empty()) {
+            api.http.set_connection_timeout(2);
+            api.http.set_read_timeout(2);
+            api.Post("/disconnect", Json::object());
         }
         events.ended(reason);
     }
 
-    // Status 0 means the server didn't answer.
     std::pair<int, Json> Post(const char* path, const Json& body) {
-        httplib::Headers headers;
-        if (!bearer.empty()) {
-            headers.emplace("Authorization", "Bearer " + bearer);
-        }
         {
             std::scoped_lock lock{mutex};
-            if (interruptible && stop) {
+            if (stop) {
                 throw Finished{EndReason::Disconnected};
             }
             asking = true;
         }
-        const auto response = http.Post(path, headers, body.dump(), "application/json");
+        auto response = api.Post(path, body);
         {
             std::scoped_lock lock{mutex};
             asking = false;
         }
-        if (!response) {
-            return {0, {}};
+        if (response.first == 401) {
+            const auto reason =
+                api.bearer.empty() ? EndReason::SignInFailed : EndReason::SessionExpired;
+            api.bearer.clear();
+            throw Finished{reason};
         }
-        return {response->status, Json::parse(response->body, nullptr, false)};
+        return response;
     }
-
-    // A short outage is survivable: the server keeps the seat for 15 seconds.
-    std::optional<Json> Ask(const char* path, const Json& body) {
-        auto [status, reply] = Post(path, body);
-        if (status == 200 && reply.is_object()) {
-            last_reply = Clock::now();
-            return std::move(reply);
-        }
-        if (status == 401) {
-            bearer.clear();
-        }
-        if (status == 401 || status == 403) {
-            throw Finished{transport ? EndReason::FriendLeft : EndReason::ServiceUnavailable};
-        }
-        if (Clock::now() - last_reply > 12s) {
-            throw Finished{EndReason::ServiceUnavailable};
-        }
-        return std::nullopt;
-    }
-
     void SignIn() {
         const auto state = UrlSafe(RandomBytes(32));
         const auto verifier = UrlSafe(RandomBytes(32));
@@ -261,219 +431,342 @@ struct Session::Impl {
             throw Finished{status && status < 500 ? EndReason::SignInFailed
                                                   : EndReason::ServiceUnavailable};
         }
-        bearer = reply.at("session").get<std::string>();
+        api.bearer = reply.at("session").get<std::string>();
         last_reply = Clock::now();
+    }
+
+    void Queue(std::function<void()> action) {
+        std::scoped_lock lock{mutex};
+        if (!stop) {
+            actions.push_back(std::move(action));
+            wake.notify_one();
+        }
     }
 
     void Loop() {
         auto next = Clock::now();
         while (true) {
-            std::optional<Launch> start;
+            std::function<void()> action;
             {
                 std::unique_lock lock{mutex};
-                wake.wait_until(lock, next,
-                                [&] { return stop || failure || launch || play || ready; });
+                wake.wait_until(lock, next, [&] { return stop || !actions.empty(); });
                 if (stop) {
-                    throw Finished{EndReason::Disconnected};
+                    return;
                 }
-                if (failure) {
-                    throw Finished{*failure};
-                }
-                start = std::exchange(launch, std::nullopt);
-                if (std::exchange(play, false) && party.empty()) {
-                    preparing = true;
-                    next = Clock::now();
-                }
-                if (std::exchange(ready, false) && transport) {
-                    transport->Attached();
+                if (!actions.empty()) {
+                    action = std::move(actions.front());
+                    actions.pop_front();
                 }
             }
-            if (start) {
-                events.launch(*start);
+            if (action) {
+                action();
             }
-            if (Clock::now() < next) {
-                continue;
-            }
-            next = Clock::now() + 1s;
-            if (party.empty()) {
-                FindParty();
-            }
-            if (!party.empty()) {
-                KeepParty();
+            if (Clock::now() >= next) {
+                next = Clock::now() + 1s;
+                std::erase_if(retiring, [](const auto& pair) { return pair->done.load(); });
+                Pulse();
             }
         }
     }
 
-    Json Request() const {
-        return {{"title_id", game.title_id},
-                {"version", game.version},
-                {"route", relay_only ? "relay_only" : "direct_first"}};
+    void Retire(std::unique_ptr<Pair>& pair) {
+        if (pair) {
+            pair->Stop();
+            retiring.push_back(std::move(pair));
+        }
     }
 
-    void FindParty() {
-        const auto reply = preparing ? Ask("/prepare", Request()) : Ask("/pending", Json::object());
+    void Clear() {
+        for (auto& [id, pair] : pairs) {
+            Retire(pair);
+        }
+        pairs.clear();
+        current.reset();
+        room_password.clear();
+        room_port = 0;
+        ready = false;
+        std::scoped_lock lock{mutex};
+        peers.clear();
+        used_ports.clear();
+    }
+
+    void Leave(EndReason reason) {
+        if (!current) {
+            return;
+        }
+        auto id = current->lobby.lobby_id;
+        Clear();
+        if (reason != EndReason::Kicked && reason != EndReason::Banned &&
+            reason != EndReason::FriendLeft) {
+            const auto [status, reply] = Post("/lobby/leave", {{"lobby_id", id}});
+            Require(status == 200);
+        }
+        events.left(reason);
+    }
+
+    std::optional<Json> Command(const std::string& op, const Json& body) {
+        auto [status, reply] = Post(("/lobby/" + op).c_str(), body);
+        if (status == 200) {
+            return reply;
+        }
+        if (status == 0 && (op == "create" || op == "join")) {
+            throw Finished{EndReason::ServiceUnavailable};
+        }
+        events.refused(op, reply.is_object() ? reply.value("error", "service_unavailable")
+                                             : "service_unavailable");
+        return {};
+    }
+
+    void List() {
+        if (auto reply = Command("list", Json::object())) {
+            std::vector<Lobby> rows;
+            const auto& list = reply->at("lobbies");
+            Require(list.is_array() && list.size() <= 64);
+            for (const auto& row : list) {
+                rows.push_back(ReadLobby(row));
+            }
+            events.listed(rows);
+        }
+    }
+
+    void Enter(const Player& player, const std::optional<Room>& room, const std::string& id) {
+        if (current) {
+            return;
+        }
+        Json body{{"nickname", player.nickname},        {"title_id", player.game.title_id},
+                  {"version", player.game.version},     {"password", player.password},
+                  {"relay_only", !player.allow_direct}, {"protocol", Protocol}};
+        if (room) {
+            body.update({{"name", room->name},
+                         {"description", room->description},
+                         {"game_name", room->game_name},
+                         {"capacity", room->capacity}});
+        } else {
+            body["lobby_id"] = id;
+        }
+        const auto reply = Command(room ? "create" : "join", body);
         if (!reply) {
             return;
         }
-        if (reply->contains("failed")) {
-            throw Finished{EndReason::ServiceUnavailable};
+        relay_only = !player.allow_direct;
+        room_password = reply->at("room_admission").get<std::string>();
+        Require(room_password.size() == 32);
+        if (room) {
+            room_port = Transport::RoomPort();
         }
-        if (reply->contains("party_id")) {
-            party = reply->at("party_id").get<std::string>();
-            preparing = false;
-        } else if (reply->contains("reference")) {
-            const Json reference{{"reference", reply->at("reference")}};
-            const auto offer = Ask("/peek", reference);
-            if (!offer) {
-                throw Finished{EndReason::ServiceUnavailable};
-            }
-            if (Game{offer->at("title_id"), offer->at("version")} != game) {
-                Ask("/decline", reference);
-                throw Finished{EndReason::VersionMismatch};
-            }
-            auto accept = Request();
-            accept.update(reference);
-            const auto view = Ask("/accept", accept);
-            if (!view) {
-                throw Finished{EndReason::ServiceUnavailable};
-            }
-            party = view->at("party_id").get<std::string>();
-            preparing = false;
-            Join(*view);
+        const auto row = ReadLobby(reply->at("lobby"));
+        Require(row.game == player.game &&
+                (room ? row.relay_only == relay_only : row.lobby_id == id));
+        last_reply = Clock::now();
+        Update(*reply);
+        if (room) {
+            events.launch({true, room_password, room_port});
         }
     }
 
-    void Join(const Json& view) {
-        const Json expected{{"party_id", party},
-                            {"role", view.at("role")},
-                            {"title_id", game.title_id},
-                            {"version", game.version},
-                            {"peer_id", view.at("peer_id")},
-                            {"relay_only", view.at("relay_only")}};
-        party_relay_only = view.at("relay_only").get<bool>();
-        const auto role = view.at("role").get<std::string>();
-        if (view != expected || (role != "host" && role != "guest") ||
-            (relay_only && !party_relay_only) || party.size() != 22) {
-            throw Finished{EndReason::ServiceUnavailable};
-        }
-        const auto grant = Ask("/transport/grant", view);
-        if (!grant) {
-            return; // The next pulse tries again. The server returns the same seat.
-        }
-        if (grant->at("transport") != "ice-v1" || grant->at("ws_path") != "/transport/ws" ||
-            grant->at("relay_port") != 0) {
-            throw Finished{EndReason::VersionMismatch};
-        }
-        admission = grant->at("admission").get<std::string>();
-        transport.emplace(Grant{party, admission, bearer, role == "host", party_relay_only},
-                          service, static_cast<ssl_ctx_st*>(http.tls_context()),
-                          Transport::Hooks{[this](const Launch& value) {
-                                               std::scoped_lock lock{mutex};
-                                               launch = value;
-                                               wake.notify_all();
-                                           },
-                                           [this](EndReason value) {
-                                               std::scoped_lock lock{mutex};
-                                               failure = value;
-                                               wake.notify_all();
-                                           }});
-    }
-
-    void KeepParty() {
-        const auto view = Ask("/pulse", {{"party_id", party}});
-        if (!transport) {
-            if (view && !view->at("peer_id").is_null()) {
-                Join(*view);
-            }
-            if (!transport) {
-                return;
-            }
-        }
-        UpdateLink();
-        if (transport->WantsTurn()) {
-            RequestTurn();
-        }
-        if (service.test_hook) {
-            service.test_hook(*transport);
-        }
-    }
-
-    void UpdateLink() {
-        const auto offers = transport->GetOffers();
-        Json request{{"party_id", party}, {"admission", admission}};
-        const Json proof = request;
-        if (offers.direct && !party_relay_only) {
-            request["candidate"] = ToJson(*offers.direct);
-        }
-        if (offers.turn) {
-            request["turn_candidate"] = ToJson(*offers.turn);
-        }
-        auto [status, reply] = Post("/transport/link", request);
-        if (status == 403 && request.size() > proof.size() && reply.is_object()) {
-            const auto error = reply.value("error", "");
-            const bool limited = error == "change_limited";
-            transport->Refused(limited || error == "source_mismatch",
-                               limited || error == "turn_required");
-        }
-        std::optional<Json> link;
-        if (status == 200 && reply.is_object()) {
-            last_reply = Clock::now();
-            link = std::move(reply);
-        } else {
-            link = Ask("/transport/link", proof);
-        }
-        if (!link || !link->at("linked").get<bool>()) {
+    void Moderate(const std::string& op, const std::string& target, const std::string& reason) {
+        if (!current) {
             return;
         }
-        if (link->at("transport") != "ice-v1" || link->at("relay_only") != party_relay_only ||
-            (party_relay_only && link->contains("candidate"))) {
-            throw Finished{EndReason::ServiceUnavailable};
+        Json body{{"lobby_id", current->lobby.lobby_id}, {"member_id", target}};
+        if (op == "report") {
+            body["reason"] = reason;
         }
-        transport->SetLink({link->at("room_admission"), link->at("send_key"),
-                            link->at("receive_key"), ToEndpoint(*link, "candidate"),
-                            ToEndpoint(*link, "turn_candidate")});
+        if (!Command(op, body)) {
+            return;
+        }
+        if (op == "report") {
+            events.reported();
+        } else {
+            if (auto it = pairs.find(target); it != pairs.end()) {
+                Retire(it->second);
+            }
+            std::scoped_lock lock{mutex};
+            std::erase_if(peers,
+                          [&](const auto& entry) { return entry.second.member_id == target; });
+        }
     }
 
-    void RequestTurn() {
-        const auto [status, reply] =
-            Post("/transport/turn", {{"party_id", party}, {"admission", admission}});
-        if (status == 401 || status == 403) {
-            throw Finished{EndReason::FriendLeft};
-        }
-        if (status != 200 || !reply.is_object()) {
-            return transport->SetTurn(std::nullopt);
-        }
-        TurnAccess access{reply.at("username"), reply.at("credential"), {}, reply.at("ttl")};
-        for (const auto& url : reply.at("urls")) {
-            if (url == "turn:turn.cloudflare.com:3478?transport=udp") {
-                access.ports.push_back(3478);
-            } else if (url == "turn:turn.cloudflare.com:443?transport=udp") {
-                access.ports.push_back(443);
+    void Pulse() {
+        Json body = Json::object();
+        if (current) {
+            body["lobby_id"] = current->lobby.lobby_id;
+            auto& stats = body["stats"] = Json::array();
+            if (room_port) {
+                for (const auto& [id, pair] : pairs) {
+                    const auto state = pair ? pair->Snapshot() : Stats{};
+                    const char* route = state.route == Route::Direct      ? "direct"
+                                        : state.route == Route::Turn      ? "turn"
+                                        : state.route == Route::WebSocket ? "websocket"
+                                                                          : "pending";
+                    stats.push_back(
+                        {{"member_id", id},
+                         {"route", route},
+                         {"ping_ms", state.ping_ms ? Json(*state.ping_ms) : Json(nullptr)}});
+                }
             }
         }
-        const bool valid = !access.username.empty() && access.username.size() <= 512 &&
-                           !access.credential.empty() && access.credential.size() <= 512 &&
-                           access.seconds > 0 && access.seconds <= 86400;
-        transport->SetTurn(valid ? std::optional{std::move(access)} : std::nullopt);
+        const auto [status, reply] = Post(current ? "/lobby/pulse" : "/lobby/pending", body);
+        if (status == 200) {
+            last_reply = Clock::now();
+            if (current) {
+                Update(reply);
+            } else if (reply.contains("lobby")) {
+                events.invite(ReadLobby(reply.at("lobby")));
+            }
+        } else if (status == 403 && current) {
+            const auto error = reply.value("error", "");
+            Leave(error == "kicked"   ? EndReason::Kicked
+                  : error == "banned" ? EndReason::Banned
+                                      : EndReason::FriendLeft);
+        } else if (Clock::now() - last_reply > 12s) {
+            throw Finished{EndReason::ServiceUnavailable};
+        }
+    }
+
+    void Update(const Json& reply) {
+        Membership state{ReadLobby(reply.at("lobby")), reply.at("member_id"), {}};
+        const auto& lobby = state.lobby;
+        const auto& rows = reply.at("members");
+        const auto& links = reply.at("links");
+        Require(lobby.protocol == Protocol && reply.at("room_admission") == room_password &&
+                rows.is_array() && rows.size() == static_cast<size_t>(lobby.count) &&
+                links.is_array() && links.size() == (room_port ? rows.size() - 1 : 1) &&
+                (!current ||
+                 (lobby.lobby_id == current->lobby.lobby_id &&
+                  state.member_id == current->member_id && lobby.game == current->lobby.game)));
+        for (const auto& row : rows) {
+            state.members.push_back(ReadMember(row));
+        }
+        const auto member = [&](const std::string& id) -> const Member& {
+            const auto it = std::ranges::find(state.members, id, &Member::member_id);
+            Require(it != state.members.end());
+            return *it;
+        };
+        Require(member(state.member_id).host == (room_port != 0));
+        std::set<std::string> active;
+        for (const auto& link : links) {
+            const auto id = link.at("peer_id").get<std::string>();
+            const auto& peer = member(id);
+            Require(peer.host == (room_port == 0) && active.insert(id).second &&
+                    link.at("title_id") == lobby.game.title_id &&
+                    link.at("version") == lobby.game.version &&
+                    link.at("role") == (room_port ? "host" : "guest") &&
+                    link.at("party_id").get<std::string>().size() == 22 &&
+                    (!(relay_only || lobby.relay_only) || link.at("relay_only").get<bool>()));
+            if ((!room_port || ready) && !pairs.contains(id)) {
+                Connect(link, peer, state.member_id);
+            }
+        }
+        for (auto it = pairs.begin(); it != pairs.end();) {
+            if (active.contains(it->first)) {
+                ++it;
+            } else {
+                Retire(it->second);
+                it = pairs.erase(it);
+            }
+        }
+        {
+            std::scoped_lock lock{mutex};
+            std::erase_if(
+                peers, [&](const auto& entry) { return !active.contains(entry.second.member_id); });
+        }
+        if (current != state) {
+            current = std::move(state);
+            events.updated(*current);
+        }
+    }
+
+    void Connect(const Json& link, const Member& peer, const std::string& self) {
+        const auto& id = peer.member_id;
+        Transport::Hooks callbacks{[this, self](const Launch& launch) {
+                                       Queue([this, self, launch] {
+                                           if (current && current->member_id == self) {
+                                               events.launch(launch);
+                                           }
+                                       });
+                                   },
+                                   [this, self, id](EndReason reason) {
+                                       Queue([this, self, id, reason] {
+                                           if (current && current->member_id == self) {
+                                               if (!room_port) {
+                                                   Leave(reason);
+                                               } else if (auto it = pairs.find(id);
+                                                          it != pairs.end()) {
+                                                   Retire(it->second);
+                                                   std::scoped_lock lock{mutex};
+                                                   std::erase_if(peers, [&](const auto& entry) {
+                                                       return entry.second.member_id == id;
+                                                   });
+                                               }
+                                           }
+                                       });
+                                   },
+                                   [this, peer](u16 port) {
+                                       std::scoped_lock lock{mutex};
+                                       if (!used_ports.insert(port).second) {
+                                           return false;
+                                       }
+                                       peers.emplace(port, peer);
+                                       return true;
+                                   }};
+        pairs.emplace(id, std::make_unique<Pair>(service, link, room_password, room_port,
+                                                 std::move(callbacks), api.bearer));
     }
 };
 
-Session::Session(Game game, bool allow_direct, Events events, Service service)
-    : impl{std::make_unique<Impl>(std::move(game), allow_direct, std::move(events),
-                                  std::move(service))} {}
-
+Session::Session(Events events, Service service)
+    : impl{std::make_unique<Impl>(std::move(events), std::move(service))} {}
 Session::~Session() = default;
 
-void Session::Play() {
+void Session::List() {
+    impl->Queue([state = impl.get()] { state->List(); });
+}
+
+void Session::Create(Room room, Player player) {
+    impl->Queue([state = impl.get(), room = std::move(room), player = std::move(player)] {
+        state->Enter(player, room, {});
+    });
+}
+
+void Session::Join(std::string lobby_id, Player player) {
+    impl->Queue([state = impl.get(), id = std::move(lobby_id), player = std::move(player)] {
+        state->Enter(player, {}, id);
+    });
+}
+
+void Session::Leave() {
+    impl->Queue([state = impl.get()] { state->Leave(EndReason::Disconnected); });
+}
+
+void Session::Kick(std::string member_id) {
+    impl->Queue(
+        [state = impl.get(), id = std::move(member_id)] { state->Moderate("kick", id, {}); });
+}
+
+void Session::Ban(std::string member_id) {
+    impl->Queue(
+        [state = impl.get(), id = std::move(member_id)] { state->Moderate("ban", id, {}); });
+}
+
+void Session::Report(std::string member_id, std::string reason) {
+    impl->Queue([state = impl.get(), id = std::move(member_id), reason = std::move(reason)] {
+        state->Moderate("report", id, reason);
+    });
+}
+
+std::optional<Member> Session::Peer(std::uint16_t port) const {
     std::scoped_lock lock{impl->mutex};
-    impl->play = true;
-    impl->wake.notify_all();
+    const auto it = impl->peers.find(port);
+    return it == impl->peers.end() ? std::nullopt : std::optional{it->second};
 }
 
 void Session::Ready() {
-    std::scoped_lock lock{impl->mutex};
-    impl->ready = true;
-    impl->wake.notify_all();
+    impl->Queue([state = impl.get()] {
+        if (state->current) {
+            state->ready = true;
+        }
+    });
 }
 
 void Session::Disconnect() {

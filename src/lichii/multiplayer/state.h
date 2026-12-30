@@ -17,6 +17,10 @@ class ClientRoomWindow;
 class DirectConnectWindow;
 class ClickableLabel;
 
+namespace FriendLink {
+class Controller;
+}
+
 namespace Core {
 class System;
 }
@@ -35,6 +39,9 @@ public:
     explicit MultiplayerState(QWidget* parent, QStandardItemModel* game_list, QAction* leave_room,
                               QAction* show_room, Core::System& system_);
     ~MultiplayerState();
+#ifdef LICHII_FRIENDS
+    void SetFriendLink(FriendLink::Controller* controller);
+#endif
 
     /**
      * Close all open multiplayer related dialogs
@@ -91,6 +98,10 @@ signals:
 
 private:
     Multiplayer::RoomJoin room_join;
+#ifdef LICHII_FRIENDS
+    FriendLink::Controller* friend_link = nullptr;
+#endif
+    bool WarnFriendLink();
     Lobby* lobby = nullptr;
     HostRoomWindow* host_room = nullptr;
     ClientRoomWindow* client_room = nullptr;

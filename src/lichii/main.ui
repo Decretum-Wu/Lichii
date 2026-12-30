@@ -379,6 +379,16 @@
     <string>Show Status Bar</string>
    </property>
   </action>
+  <action name="action_Friend_Lobbies">
+   <property name="text">
+    <string>Fake Online P2P Lobbies…</string>
+   </property>
+  </action>
+  <action name="action_Friend_Create">
+   <property name="text">
+    <string>Create Fake Online P2P Lobby…</string>
+   </property>
+  </action>
   <action name="action_View_Lobby">
    <property name="enabled">
     <bool>true</bool>

@@ -6,6 +6,7 @@
 #include <deque>
 #include <map>
 #include <mutex>
+#include <stdexcept>
 #include <thread>
 #include <boost/asio.hpp>
 #include <boost/asio/ssl.hpp>
@@ -283,21 +284,35 @@ struct RouteCheck {
     Clock::time_point next = Never;
     int count{};
     bool authenticated{};
+    std::optional<int> ping;
+
+    void Confirm(u64 token, Clock::time_point now) {
+        const auto it = sent.find(token);
+        if (it == sent.end()) {
+            return;
+        }
+        ping = static_cast<int>(
+            std::chrono::round<std::chrono::milliseconds>(now - it->second).count());
+        confirmed = now;
+        sent.erase(it);
+    }
 
     bool Ready(Clock::time_point now) const {
         const auto oldest = std::min(confirmed, seen);
         return oldest != Never && now - oldest < 450ms;
     }
 
-    std::optional<Bytes> Probe(Clock::time_point now) {
+    std::optional<Bytes> Probe(Clock::time_point now, bool websocket = false) {
         // Never keep sending to an address that hasn't proven it belongs to the friend.
-        if (now < next || (!authenticated && count >= 12)) {
+        if (now < next || (!websocket && !authenticated && count >= 12)) {
             return std::nullopt;
         }
-        std::erase_if(sent, [now](const auto& probe) { return now - probe.second >= 400ms; });
+        std::erase_if(sent, [now](const auto& probe) { return now - probe.second >= 3s; });
         const auto token = RandomBytes(8);
         sent[GetBE(token)] = now;
-        next = now + (count++ < 9 || (seen != Never && now - seen < 1s) ? 100ms : 3000ms);
+        next = now + (websocket                                           ? 1000ms
+                      : count++ < 9 || (seen != Never && now - seen < 1s) ? 100ms
+                                                                          : 3000ms);
         Bytes body{'?'};
         body.insert(body.end(), token.begin(), token.end());
         return body;
@@ -340,6 +355,8 @@ struct Transport::Impl {
     Link link;
     UdpRoute direct_route;
     UdpRoute turn_route;
+    RouteCheck ws_check;
+    bool relay_busy{};
     std::optional<udp::endpoint> room; // The game's room socket on this PC
     std::map<u32, std::pair<Clock::time_point, std::array<Bytes, 2>>> fragments;
     Clock::time_point linked_at = Never;
@@ -372,15 +389,22 @@ struct Transport::Impl {
         SSL_CTX_set1_cert_store(tls.native_handle(), SSL_CTX_get_cert_store(trusted));
         SSL_CTX_set_min_proto_version(tls.native_handle(), TLS1_2_VERSION);
         const udp::endpoint loopback{asio::ip::address_v4::loopback(), 0};
-        game = std::make_shared<LocalSocket>(udp::socket{io, loopback});
-        if (grant.host) {
-            // The room picks no port of its own, so find a free one for it.
-            room = udp::socket{io, loopback}.local_endpoint();
+        for (int attempt = 0;; ++attempt) {
+            game = std::make_shared<LocalSocket>(udp::socket{io, loopback});
+            if (!grant.room_port || hooks.reserve(game->socket.local_endpoint().port())) {
+                break;
+            }
+            if (attempt == 31) {
+                throw std::runtime_error("No fresh loopback port");
+            }
+        }
+        if (grant.room_port) {
+            room = udp::endpoint{asio::ip::address_v4::loopback(), grant.room_port};
         }
         thread = std::jthread{[this] { Run(); }};
     }
 
-    ~Impl() {
+    void Stop() {
         asio::post(io, [this] {
             if (turn) {
                 turn->Close();
@@ -390,6 +414,10 @@ struct Transport::Impl {
             }
             io.stop();
         });
+    }
+
+    ~Impl() {
+        Stop();
         thread.join();
     }
 
@@ -561,8 +589,12 @@ struct Transport::Impl {
             try {
                 co_await RunWebSocket(next);
             } catch (const std::exception&) {
+                if (next->stream.reason().code == 1013) {
+                    relay_busy = true;
+                }
             }
             socket.reset();
+            ws_check = {};
             next->Close();
             co_await Sleep(1s);
         }
@@ -580,7 +612,7 @@ struct Transport::Impl {
         auto& secure = stream.next_layer();
         secure.set_verify_mode(asio::ssl::verify_peer);
         secure.set_verify_callback(asio::ssl::host_name_verification{service.host});
-        if (service.test_udp == 0 &&
+        if (service.host != "127.0.0.1" &&
             !SSL_set_tlsext_host_name(secure.native_handle(), service.host.c_str())) {
             co_return;
         }
@@ -594,7 +626,16 @@ struct Transport::Impl {
                 request.set("X-Admission", grant.admission);
             }});
         stream.read_message_max(MaxFrame + 1);
-        co_await stream.async_handshake(service.host, "/transport/ws", asio::use_awaitable);
+        beast::websocket::response_type response;
+        error_code ec;
+        co_await stream.async_handshake(response, service.host, "/transport/ws", Catch(ec));
+        if (ec) {
+            if (response.result_int() == 503) {
+                relay_busy = true;
+            }
+            co_return;
+        }
+        relay_busy = false;
         stream.binary(true);
         socket = next;
         {
@@ -633,7 +674,7 @@ struct Transport::Impl {
             return;
         }
         Bytes body(grant.party_id.begin(), grant.party_id.end());
-        body.push_back(grant.host ? 0 : 1);
+        body.push_back(grant.room_port ? 0 : 1);
         PutBE(body, ++relay_sequence, 8);
         body.insert(body.end(), frame.begin(), frame.end());
         const auto tag = Hmac("SHA256", admission, body);
@@ -673,6 +714,14 @@ struct Transport::Impl {
         }
     }
 
+    bool PreparingTurnRenewal(Clock::time_point now) {
+        if (!turn || !socket || direct_route.check.Ready(now)) {
+            return false;
+        }
+        std::scoped_lock lock{mutex};
+        return access && now + 2s >= access_renew;
+    }
+
     awaitable<void> Heartbeat() {
         asio::steady_timer timer{io};
         while (!failed) {
@@ -682,7 +731,12 @@ struct Transport::Impl {
             if (socket && socket->writing && now - *socket->writing > 500ms) {
                 socket->Close();
             }
+            const bool renewing = PreparingTurnRenewal(now);
             for (const auto route : {Route::Direct, Route::Turn}) {
+                if (route == Route::Turn && renewing && ws_check.confirmed != Never &&
+                    now - ws_check.confirmed < 2s) {
+                    continue;
+                }
                 auto& path = route == Route::Direct ? direct_route : turn_route;
                 if (path.peer) {
                     if (const auto probe = path.check.Probe(now)) {
@@ -691,6 +745,11 @@ struct Transport::Impl {
                 }
             }
             const auto route = Best(now);
+            if (route == Route::WebSocket || renewing) {
+                if (const auto probe = ws_check.Probe(now, true)) {
+                    SendWebSocket(channel->Seal(*probe));
+                }
+            }
             // The room traffic can't start until both players read each other's frames.
             if (now >= next_hello) {
                 next_hello = now + 250ms;
@@ -701,7 +760,7 @@ struct Transport::Impl {
             if (handshake.Complete()) {
                 // Give the better routes time to come up before the game starts on a slower one.
                 const auto waited = now - linked_at;
-                if (grant.host &&
+                if (grant.room_port &&
                     (route == Route::Direct || (route == Route::Turn && waited > 3s) ||
                      (route == Route::WebSocket && waited > 8s))) {
                     Start();
@@ -709,13 +768,20 @@ struct Transport::Impl {
             } else {
                 CheckSilence(now);
             }
-            if (grant.host && attached && !received_game && now >= next_start) {
+            if (grant.room_port && launched && attached && !received_game && now >= next_start) {
                 next_start = now + 250ms;
                 Send(Bytes{'R'});
             }
             {
                 std::scoped_lock lock{mutex};
-                stats.route = route;
+                stats.route = handshake.Complete() ? route : Route::None;
+                const auto& check = route == Route::Direct ? direct_route.check
+                                    : route == Route::Turn ? turn_route.check
+                                                           : ws_check;
+                stats.ping_ms = stats.route != Route::None && check.confirmed != Never &&
+                                        now - check.confirmed < 3s
+                                    ? check.ping
+                                    : std::nullopt;
             }
             timer.expires_after(50ms);
             error_code ec;
@@ -733,14 +799,14 @@ struct Transport::Impl {
             Fail(EndReason::VersionMismatch);
         } else if (now - linked_at > 25s) {
             Fail(!handshake.Heard() && unreadable ? EndReason::VersionMismatch
+                 : relay_busy                     ? EndReason::RelayBusy
                                                   : EndReason::FriendUnreachable);
         }
     }
 
     void Start() {
-        if (!std::exchange(launched, true)) {
-            hooks.launch({grant.host, link.room_password,
-                          grant.host ? room->port() : game->socket.local_endpoint().port()});
+        if (!std::exchange(launched, true) && !grant.room_port) {
+            hooks.launch({false, link.room_password, game->socket.local_endpoint().port()});
         }
     }
 
@@ -793,19 +859,27 @@ struct Transport::Impl {
         }
         const auto now = Clock::now();
         const u8 type = body.front();
-        if ((type == '?' || type == '!') && body.size() == 9 && route != Route::WebSocket) {
-            auto& check = (route == Route::Direct ? direct_route : turn_route).check;
+        if ((type == '?' || type == '!') && body.size() == 9) {
+            auto& check = route == Route::Direct ? direct_route.check
+                          : route == Route::Turn ? turn_route.check
+                                                 : ws_check;
             check.authenticated = true;
             if (type == '?') {
                 check.seen = now;
-                check.next = std::min(check.next, now + 100ms);
+                if (route != Route::WebSocket) {
+                    check.next = std::min(check.next, now + 100ms);
+                }
                 Bytes answer = body;
                 answer.front() = '!';
-                SendUdp(route, channel->Seal(answer));
-            } else if (check.sent.erase(GetBE(View{body}.subspan(1)))) {
-                check.confirmed = now;
+                if (route == Route::WebSocket) {
+                    SendWebSocket(channel->Seal(answer));
+                } else {
+                    SendUdp(route, channel->Seal(answer));
+                }
+            } else {
+                check.Confirm(GetBE(View{body}.subspan(1)), now);
             }
-        } else if (type == 'R' && body.size() == 1 && !grant.host) {
+        } else if (type == 'R' && body.size() == 1 && !grant.room_port) {
             Start();
         } else if (type == 'D' && body.size() > 6 && launched && room) {
             ToGame(route, body, now);
@@ -849,9 +923,21 @@ Transport::Transport(Grant grant, Service service, ssl_ctx_st* trusted, Hooks ho
 
 Transport::~Transport() = default;
 
+u16 Transport::RoomPort() {
+    asio::io_context io;
+    return udp::socket{io, udp::endpoint{asio::ip::address_v4::loopback(), 0}}
+        .local_endpoint()
+        .port();
+}
+
+void Transport::Stop() {
+    impl->Stop();
+}
+
 void Transport::SetLink(Link link) {
-    asio::post(impl->io,
-               [this, link = std::move(link)]() mutable { impl->SetLink(std::move(link)); });
+    asio::post(impl->io, [state = impl.get(), link = std::move(link)]() mutable {
+        state->SetLink(std::move(link));
+    });
 }
 
 void Transport::Refused(bool direct, bool turn) {
@@ -897,7 +983,7 @@ void Transport::SetTurn(std::optional<TurnAccess> access) {
 }
 
 void Transport::Attached() {
-    asio::post(impl->io, [this] { impl->attached = true; });
+    asio::post(impl->io, [state = impl.get()] { state->attached = true; });
 }
 
 bool Transport::SawUnreadable() {

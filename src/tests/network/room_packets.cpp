@@ -4,8 +4,11 @@
 #include <atomic>
 #include <chrono>
 #include <memory>
+#include <optional>
 #include <string>
+#include <string_view>
 #include <thread>
+#include <vector>
 
 #include <catch2/catch_test_macros.hpp>
 
@@ -84,6 +87,29 @@ Network::Packet JoinRequest(const std::string& nickname) {
     return packet;
 }
 
+ENetPeer* Connect(ENetHost* client, u16 port) {
+    ENetAddress address{};
+    REQUIRE(enet_address_set_host_ip(&address, "127.0.0.1") == 0);
+    address.port = port;
+    auto* peer = enet_host_connect(client, &address, Network::RoomChannelCount, 0);
+    REQUIRE(peer);
+    REQUIRE(PumpUntil(client, [&] { return peer->state == ENET_PEER_STATE_CONNECTED; }));
+    return peer;
+}
+
+u8 NextMessage(ENetHost* client) {
+    const auto end = std::chrono::steady_clock::now() + 3s;
+    while (std::chrono::steady_clock::now() < end) {
+        ENetEvent event{};
+        if (enet_host_service(client, &event, 5) > 0 && event.type == ENET_EVENT_TYPE_RECEIVE) {
+            const u8 id = event.packet->dataLength ? event.packet->data[0] : 0;
+            enet_packet_destroy(event.packet);
+            return id;
+        }
+    }
+    return 0;
+}
+
 Network::Packet ChatFromRoom(const std::string& message) {
     Network::Packet packet;
     packet.Write(static_cast<u8>(Network::IdChatMessage));
@@ -94,6 +120,117 @@ Network::Packet ChatFromRoom(const std::string& message) {
 }
 
 } // Anonymous namespace
+
+TEST_CASE("Ordinary rooms still accept more than eight members", "[network][room]") {
+    const NetworkScope network;
+    const u16 port = LocalHost()->address.port;
+    const auto room = Network::GetRoom().lock();
+    REQUIRE(room->Create("room", "", "127.0.0.1", port, "", 16));
+    std::vector<Host> clients;
+    for (int i = 0; i < 12; ++i) {
+        auto& client = clients.emplace_back(LocalHost());
+        auto* peer = Connect(client.get(), port);
+        Send(peer, JoinRequest("Player" + std::to_string(i)));
+        REQUIRE(NextMessage(client.get()) == Network::IdRoomInformation);
+        REQUIRE(NextMessage(client.get()) == Network::IdJoinSuccess);
+    }
+    CHECK(room->GetRoomMemberList().size() == 12);
+}
+
+TEST_CASE("A policy room binds the host first and tracks each guest by port, name and ID",
+          "[network][room]") {
+    std::atomic<int> roster{1};
+    const NetworkScope network;
+    const auto host = LocalHost();
+    const auto guest = LocalHost();
+    const u16 port = LocalHost()->address.port;
+    const auto room = Network::GetRoom().lock();
+    const Network::Room::MembershipPolicy policy{
+        "Host",
+        [&, guest_port = guest->address.port](u16 source, std::string_view nickname)
+            -> std::optional<std::string> {
+            const auto id = roster.load();
+            if (source != guest_port || nickname != "Guest" || id == 0) {
+                return std::nullopt;
+            }
+            return std::to_string(id);
+        },
+        [](std::string_view message) { return message == "hello"; }};
+    REQUIRE_FALSE(room->Create("room", "", "", port, "", 2, "Host", {}, nullptr, {}, policy));
+    REQUIRE(room->Create("room", "", "127.0.0.1", port, "", 2, "Host", {}, nullptr, {}, policy));
+    auto* guest_peer = Connect(guest.get(), port);
+    Send(guest_peer, JoinRequest("Guest"));
+    REQUIRE(NextMessage(guest.get()) == Network::IdWrongPassword);
+
+    auto* host_peer = Connect(host.get(), port);
+    Send(host_peer, JoinRequest("Host"));
+    REQUIRE(NextMessage(host.get()) == Network::IdRoomInformation);
+    REQUIRE(NextMessage(host.get()) == Network::IdJoinSuccess);
+    const auto other = LocalHost();
+    auto* other_peer = Connect(other.get(), port);
+    Network::Packet scan;
+    scan.Write(static_cast<u8>(Network::IdLdnPacket))
+        .Write(static_cast<u8>(Network::LDNPacketType::Scan))
+        .Write(room->GetRoomMemberList().front().fake_ip)
+        .Write(Network::IPv4Address{})
+        .Write(true)
+        .Write(std::vector<u8>{});
+    Send(other_peer, scan);
+    Send(other_peer, JoinRequest("Guest"));
+    REQUIRE(NextMessage(other.get()) == Network::IdWrongPassword);
+    Send(guest_peer, JoinRequest("Other"));
+    REQUIRE(NextMessage(guest.get()) == Network::IdWrongPassword);
+    Send(guest_peer, JoinRequest("Guest"));
+    REQUIRE(NextMessage(guest.get()) == Network::IdRoomInformation);
+    REQUIRE(NextMessage(guest.get()) == Network::IdJoinSuccess);
+    REQUIRE(NextMessage(host.get()) == Network::IdStatusMessage);
+    REQUIRE(NextMessage(host.get()) == Network::IdRoomInformation);
+
+    const auto members = room->GetRoomMemberList();
+    REQUIRE(members.size() == 2);
+    Network::Packet blocked;
+    blocked.Write(static_cast<u8>(Network::IdChatMessage)).Write("not allowed");
+    Send(guest_peer, blocked);
+    Network::Packet accepted;
+    accepted.Write(static_cast<u8>(Network::IdChatMessage)).Write("hello");
+    Send(guest_peer, accepted);
+    enet_host_flush(guest.get());
+    REQUIRE(NextMessage(host.get()) == Network::IdChatMessage);
+    Send(host_peer, scan);
+    enet_host_flush(host.get());
+    REQUIRE(NextMessage(guest.get()) == Network::IdLdnPacket);
+    Network::Packet response;
+    response.Write(static_cast<u8>(Network::IdProxyPacket))
+        .Write(static_cast<u8>(Network::Domain::INET))
+        .Write(members[1].fake_ip)
+        .Write(u16{1234})
+        .Write(static_cast<u8>(Network::Domain::INET))
+        .Write(members[0].fake_ip)
+        .Write(u16{1234})
+        .Write(static_cast<u8>(Network::Protocol::UDP))
+        .Write(false)
+        .Write(std::vector<u8>{1, 2});
+    Send(guest_peer, scan);
+    Send(guest_peer, response);
+    enet_host_flush(guest.get());
+    REQUIRE(NextMessage(host.get()) == Network::IdProxyPacket);
+
+    Network::Packet ban;
+    ban.Write(static_cast<u8>(Network::IdModBan)).Write("Guest");
+    Send(host_peer, ban);
+    REQUIRE(NextMessage(host.get()) == Network::IdModPermissionDenied);
+    CHECK(room->GetBanList().second.empty());
+    REQUIRE(room->GetRoomMemberList().size() == 2);
+
+    SECTION("the member leaves") {
+        roster = 0;
+    }
+    SECTION("the same port and name now belong to a different member") {
+        roster = 2;
+    }
+    REQUIRE(WaitUntil([&] { return room->GetRoomMemberList().size() == 1; }));
+    CHECK(room->GetRoomMemberList().front().nickname == "Host");
+}
 
 TEST_CASE("A room ignores packets without data", "[network][room]") {
     const NetworkScope network;

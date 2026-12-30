@@ -3,61 +3,81 @@
 
 #pragma once
 
-#include <utility>
-#include <QThread>
-#include "common/logging.h"
-#include "friend_play/session.h"
-#include "network/network.h"
-#include "network/verify_user.h"
+#include <QFutureWatcher>
+#include <QSettings>
+#include <QTimer>
+#include "common/uuid.h"
+#include "lichii/multiplayer/friend_lobby.h"
+#include "network/room_member.h"
+
+class GameList;
 
 namespace FriendLink {
 
-inline bool attached{};
+class Controller final : public QObject {
+    Q_OBJECT
 
-inline bool RoomLost() {
-    const auto member = Network::GetRoomMember().lock();
-    return attached && (!member || !member->IsConnected());
-}
+public:
+    Controller(QWidget* window, GameList* library, std::function<bool()> busy,
+               std::function<bool(const QString&)> boot);
+    ~Controller() override;
+    void Open(bool create = false);
+    void Leave();
+    bool OwnsRoom() const;
+    bool Starting() const;
+    bool Matches(u64 id, const std::string& version) const;
+    void GameStopped();
+    void Close();
 
-inline void Leave() {
-    if (!std::exchange(attached, false)) {
-        return;
-    }
-    if (auto member = Network::GetRoomMember().lock()) {
-        if (member->IsConnected())
-            member->Leave();
-    }
-    if (auto room = Network::GetRoom().lock();
-        room && room->GetState() == Network::Room::State::Open) {
-        room->Destroy();
-    }
-}
+signals:
+    void ReservingRoom();
 
-inline bool Attach(const FriendPlay::Launch& launch) {
-    const auto& [host, password, port] = launch;
-    const auto room = Network::GetRoom().lock();
-    const auto member = Network::GetRoomMember().lock();
-    if (!room || !member || member->IsConnected() ||
-        room->GetState() == Network::Room::State::Open || port == 0 || password.size() != 32) {
-        return false;
-    }
-    if (host && !room->Create("Friends", "", "127.0.0.1", port, password, 2, "", {},
-                              std::make_unique<Network::VerifyUser::NullBackend>())) {
-        return false;
-    }
-    attached = true;
-    member->Join(host ? "PlayerOne" : "PlayerTwo", "127.0.0.1", port, 0, Network::NoPreferredIP,
-                 password);
-    using State = Network::RoomMember::State;
-    for (int i = 0; i < 300 && member->GetState() == State::Joining; ++i) {
-        QThread::msleep(10);
-    }
-    if (member->GetState() != State::Joined && member->GetState() != State::Moderator) {
-        Leave();
-        return false;
-    }
-    LOG_INFO(Frontend, "Friend link ready");
-    return true;
-}
+private:
+    enum class State { SignedOut, SigningIn, Browsing, Joining, Playing, Leaving, SigningOut };
+
+    void UpdateLibrary();
+    void SignIn();
+    void SignOut();
+    void Refresh();
+    void Submit(const LibraryGame& game, const FriendPlay::Player& player,
+                const FriendPlay::Room& listing, const std::string& lobby_id);
+    FriendPlay::Events Events();
+    void Attach(const FriendPlay::Launch& launch);
+    void Joined();
+    void Detach();
+    void Finish(bool signed_out, const QString& text);
+    void Detached();
+    void Tick();
+    void Show();
+    void StartGame();
+    bool Current() const;
+
+    GameList* library;
+    LobbyDialog* dialog;
+    std::function<bool()> busy;
+    std::function<bool(const QString&)> boot;
+    QSettings settings;
+    State state{State::SignedOut};
+    Common::UUID owner{};
+    std::unique_ptr<FriendPlay::Session> session;
+    FriendPlay::Membership membership;
+    LibraryGame selected;
+    std::string nickname;
+    QFutureWatcher<std::optional<bool>> join;
+    QFutureWatcher<void> cleanup;
+    Network::RoomMember::CallbackHandle<Network::ChatEntry> chat;
+    QTimer refresh;
+    QTimer poll;
+    QTimer timer;
+    QTimer lost;
+    bool create_requested{};
+    bool listing_pending{};
+    bool attached{};
+    bool detaching{};
+    bool notify{};
+    bool starting{};
+    bool playing{};
+    QString leave_reason;
+};
 
 } // namespace FriendLink

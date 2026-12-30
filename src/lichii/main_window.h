@@ -100,7 +100,7 @@ class QtSoftwareKeyboardDialog;
 class QtNXWebEngineView;
 
 namespace FriendLink {
-class PartyBar;
+class Controller;
 }
 
 namespace VideoCore {
@@ -666,7 +666,7 @@ private:
     GameList* game_list = nullptr;
     Spotlight::Launcher* launcher = nullptr;
 #ifdef LICHII_FRIENDS
-    FriendLink::PartyBar* friend_bar = nullptr;
+    FriendLink::Controller* friend_link = nullptr;
 #endif
     Spotlight::BigPictureNav* big_picture_nav = nullptr;
     Spotlight::RunningTitleBar* running_title_bar = nullptr;

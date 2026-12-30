@@ -696,9 +696,12 @@ if (TARGET friend_play)
     target_link_libraries(lichii PRIVATE friend_play)
     target_compile_definitions(lichii PRIVATE LICHII_FRIENDS)
     target_sources(lichii PRIVATE
+        multiplayer/friend_games.h
+        multiplayer/friend_link.cpp
         multiplayer/friend_link.h
+        multiplayer/friend_lobby.cpp
+        multiplayer/friend_lobby.h
         multiplayer/friend_preferences.h
-        multiplayer/party_bar.h
     )
 endif()
 

@@ -3,12 +3,26 @@
 
 #include <QTemporaryDir>
 #include <QTest>
+#include "lichii/multiplayer/friend_games.h"
 #include "lichii/multiplayer/friend_preferences.h"
 
 class FriendPreferences final : public QObject {
     Q_OBJECT
 
 private slots:
+    void GameModeUsesConsoleLimitsAndAllowsUnknownGames() {
+        const auto kart = FriendLink::GameMode({"0100152000022000", "4.0.1"});
+        QVERIFY(kart.tested);
+        QVERIFY(FriendLink::GameMode({"0400C3F00006E000", "1.9.0"}).tested);
+        QVERIFY(!FriendLink::GameMode({"0400C3F00006E000", "1.0"}).tested);
+        QCOMPARE(kart.consoles, 8);
+        QVERIFY(kart.instructions.contains(QStringLiteral("Wireless Play")));
+        QCOMPARE(FriendLink::GameMode({"010015100B514000", "1.0"}).consoles, 0);
+        const auto unknown = FriendLink::GameMode({"010000000000FFFF", "1.0"});
+        QVERIFY(!unknown.tested);
+        QCOMPARE(unknown.consoles, FriendPlay::MaxPlayers);
+    }
+
     void DirectDefaultsOnAndRemembersEachProfile() {
         QTemporaryDir dir;
         QVERIFY(dir.isValid());
