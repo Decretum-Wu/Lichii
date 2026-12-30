@@ -1319,7 +1319,7 @@ TEST_CASE("A64 branch_codegen direct conditional links, relinking, compact RET, 
         0x92403c05U, // and x5, x0, #0xffff
         0x8b040042U, // add x2, x2, x4
         0x8b050042U, // add x2, x2, x5
-        0x9400000bU, // bl helper (0x1040)
+        0x9400000cU, // bl helper (0x1044)
         0xeb01001fU, // cmp x0, x1
         0x54000048U, // b.hi +8
         0x91000842U, // add x2, x2, #2
@@ -1352,7 +1352,7 @@ TEST_CASE("A64 cross-thread SharedCodeCache invalidation and direct cond-link re
           "[jit_codegen_options][branch_codegen]") {
     const std::vector<u32> prog = {
         0x91000442U, // add x2, x2, #1
-        0x94000009U, // bl helper (0x1028)
+        0x9400000aU, // bl helper (0x102c)
         0xeb01001fU, // cmp x0, x1
         0x54000048U, // b.hi +8
         0x91000842U, // add x2, x2, #2
@@ -1361,6 +1361,7 @@ TEST_CASE("A64 cross-thread SharedCodeCache invalidation and direct cond-link re
         0xd1000400U, // sub x0, x0, #1
         0xb5ffff00U, // cbnz x0, loop
         Svc0,
+        Svc0,        // the PC after the first SVC, which no branch goes to: the run is complete
         0x8b010063U, // helper: add x3, x3, x1
         0x12001c64U, // and w4, w3, #0xff
         0x8b040063U, // add x3, x3, x4
