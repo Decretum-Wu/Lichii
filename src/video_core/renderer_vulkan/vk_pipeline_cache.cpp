@@ -279,9 +279,8 @@ Shader::RuntimeInfo MakeRuntimeInfo(std::span<const Shader::IR::Program> program
     switch (stage) {
     case Shader::Stage::VertexB:
         if (!has_geometry) {
-            if (key.state.topology == Maxwell::PrimitiveTopology::Points) {
-                info.fixed_state_point_size = point_size;
-            }
+            info.fixed_state_point_size =
+                key.VertexPointSize(program.info, device.IsKhrMaintenance5Supported());
             if (key.state.xfb_enabled) {
                 if (device.IsExtTransformFeedbackSupported()) {
                     auto [varyings, count] =
