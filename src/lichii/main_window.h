@@ -316,6 +316,7 @@ private:
     void AllowOSSleep();
 
     bool LoadROM(const QString& filename, Service::AM::FrontendAppletParameters params);
+    void ShowNczCacheError(u64 size);
     void BootGame(const QString& filename, Service::AM::FrontendAppletParameters params,
                   StartGameType with_config = StartGameType::Normal,
                   BootScanWait scan_wait = BootScanWait::VisibleRows,
@@ -746,6 +747,7 @@ private:
     double frame_gen_fps = 0.0;
     QElapsedTimer frame_gen_fps_timer;
     u64 refused_guest_memory = 0;
+    bool ncz_cache_error_shown = false;
     QAbstractSlider* volume_slider = nullptr;
     QTimer status_bar_update_timer;
 

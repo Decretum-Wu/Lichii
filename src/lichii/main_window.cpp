@@ -289,6 +289,7 @@ static void KeepOnScreen(QWidget* window) {
 #include "core/perf_stats.h"
 
 #include "core/crypto/key_manager.h"
+#include "core/crypto/ncz_decompressor.h"
 
 // Input //
 #include "hid_core/frontend/emulated_controller.h"
@@ -3180,6 +3181,16 @@ FirmwareSource AskFirmwareSource(QWidget* parent) {
 
 } // namespace
 
+void MainWindow::ShowNczCacheError(u64 size) {
+    constexpr u64 MiB = 1ULL << 20;
+    Spotlight::StartupPrompt::Notify(
+        this, Spotlight::StartupPrompt::Tone::Error, tr("Could not unpack the game"),
+        tr("Lichii could not use temporary storage. This file may need up to %1 MiB. "
+           "Check free space and write permissions in Lichii's cache folder or the system "
+           "temporary folder (TMPDIR on Linux), then restart the game.")
+            .arg((size + MiB - 1) / MiB));
+}
+
 bool MainWindow::LoadROM(const QString& filename, Service::AM::FrontendAppletParameters params) {
     // Shutdown previous session if the emu thread is still active...
     if (QtCommon::emu_thread != nullptr)
@@ -3242,15 +3253,24 @@ bool MainWindow::LoadROM(const QString& filename, Service::AM::FrontendAppletPar
     if (!PcTrial::Check(PcTrial::Stage::BeforeLoad, filename.toStdString())) {
         return false;
     }
+    const Core::Crypto::NczCacheErrorScope cache_error;
     const Core::SystemResultStatus result{
         QtCommon::system->TryLoad(*render_window, filename.toStdString(), params)};
 
     if (result != Core::SystemResultStatus::Success) {
+        const bool loader_failed = result == Core::SystemResultStatus::ErrorGetLoader ||
+                                   (result > Core::SystemResultStatus::ErrorLoader &&
+                                    result < Core::SystemResultStatus::ErrorMemoryAllocation);
+        const u64 failed_cache_size = cache_error.FailedCacheSize();
         // The failed boot may have made a surface on the render widget that never presented.
         // Destroy its window before the error dialog, whose translucent margins would show
         // whatever the desktop composes through it.
         render_window->ReleaseRenderTarget();
         QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+        if (loader_failed && failed_cache_size) {
+            ShowNczCacheError(failed_cache_size);
+            return false;
+        }
         // What automatic reports call it. Empty for a game file or key that is missing or bad.
         std::string_view reason;
         switch (result) {
@@ -3719,6 +3739,7 @@ void MainWindow::BootGame(const QString& filename, Service::AM::FrontendAppletPa
     QElapsedTimer load_timer;
     load_timer.start();
     refused_guest_memory = Common::HostMemory::RefusedCommits();
+    ncz_cache_error_shown = false;
     if (!LoadROM(filename, params)) {
         bug_reporter->ClearGame();
         LOG_ERROR(Frontend, "Core load failed: elapsed_ms={}", load_timer.elapsed());
@@ -8612,6 +8633,15 @@ void MainWindow::UpdateStatusBar() {
     if (QtCommon::emu_thread == nullptr || !QtCommon::system->IsPoweredOn()) {
         status_bar_update_timer.stop();
         return;
+    }
+
+    if (!ncz_cache_error_shown) {
+        if (const u64 size = QtCommon::system->GetFileSystemController().FailedNczCacheSize()) {
+            ncz_cache_error_shown = true;
+            QTimer::singleShot(0, QtCommon::emu_thread.get(), [this, size] {
+                ShowNczCacheError(size);
+            });
+        }
     }
 
     // Most games stop without a message when an allocation fails: say why, once per game.

@@ -812,6 +812,7 @@ std::optional<u64> FileSystemController::GetMissingSystemData(ProgramId program_
 void FileSystemController::Reset() {
     std::scoped_lock lk{registration_lock};
     registrations.clear();
+    failed_ncz_cache_size.store(0, std::memory_order_relaxed);
 }
 
 std::shared_ptr<SessionRequestHandler> CreateFileSystemProxy(
