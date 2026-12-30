@@ -511,3 +511,103 @@ TEST_CASE("NX: registering an archive preserves an external NSP add-on", "[core]
         }
     }
 }
+
+TEST_CASE("Guest control fallback respects the external update switch", "[external][boot-version]") {
+    ScopedSystemTestContext environment;
+    Core::System system;
+    system.SetContentProvider(std::make_unique<FileSys::ContentProviderUnion>());
+    auto directory = std::make_shared<FileSys::VectorVfsDirectory>();
+    directory->AddFile(OpenFixture("external_update.nsp"));
+    FileSys::ExternalContentProvider external{{directory}};
+    system.RegisterContentProvider(FileSys::ContentProviderUnionSlot::External, &external);
+
+    auto& disabled = Settings::values.disabled_addons[ApplicationId];
+    const auto previous = disabled;
+    SCOPE_EXIT {
+        disabled = previous;
+    };
+    const auto control = [&] {
+        return FileSys::PatchManager::GetMetadataFromBaseOrUpdate(system, ApplicationId).first;
+    };
+    disabled = {"Update@1"};
+    const auto enabled = control();
+    REQUIRE(enabled);
+    CHECK(enabled->GetVersionString() == "1.2");
+    disabled = {"Update@2"};
+    CHECK_FALSE(control());
+    disabled = {"Update"};
+    CHECK_FALSE(control());
+
+    const auto update_id = FileSys::GetUpdateTitleID(ApplicationId);
+    const auto raw = external.GetEntryRaw(update_id, FileSys::ContentRecordType::Control);
+    REQUIRE(raw);
+    external.ClearDirectories();
+    FileSys::ManualContentProvider manual;
+    system.RegisterContentProvider(FileSys::ContentProviderUnionSlot::FrontendManual, &manual);
+    manual.AddEntry(FileSys::TitleType::Update, FileSys::ContentRecordType::Control, update_id, raw);
+    disabled.clear();
+    const auto standalone = control();
+    REQUIRE(standalone);
+    CHECK(standalone->GetVersionString() == "1.2");
+}
+
+TEST_CASE("Guest control fallback follows each program's selected version",
+          "[external][boot-version]") {
+    ScopedSystemTestContext environment;
+    Core::System system;
+    system.SetContentProvider(std::make_unique<FileSys::ContentProviderUnion>());
+    FileSys::ManualContentProvider fixture;
+    Loader::AppLoader_NX archive{system, OpenFixture("native_embedded_update.nx")};
+    REQUIRE(archive.RegisterContent(fixture));
+    REQUIRE(fixture.AddEntriesFromContainer(OpenFixture("external_update.nsp")));
+    FileSys::ManualContentProvider provider;
+    system.RegisterContentProvider(FileSys::ContentProviderUnionSlot::FrontendManual, &provider);
+    constexpr auto Sibling = ApplicationId + 1;
+    constexpr auto Child = ApplicationId + 2;
+    const auto base = fixture.GetEntryRaw(ApplicationId, FileSys::ContentRecordType::Program);
+    const auto meta = fixture.GetEntryRaw(ApplicationId, FileSys::ContentRecordType::Meta);
+    REQUIRE(base);
+    REQUIRE(meta);
+    for (const auto id : {ApplicationId, Sibling}) {
+        provider.AddEntry(FileSys::TitleType::Application, FileSys::ContentRecordType::Meta, id,
+                          meta);
+        for (auto type : {FileSys::ContentRecordType::Program, FileSys::ContentRecordType::Control}) {
+            for (auto [version, revision] : {std::pair{1U, 262144U}, std::pair{2U, 393216U}}) {
+                const auto file =
+                    fixture.GetEntryForVersion(FileSys::GetUpdateTitleID(ApplicationId), type, version);
+                REQUIRE(file);
+                provider.AddEntryWithVersion(FileSys::TitleType::Update, type,
+                                             FileSys::GetUpdateTitleID(id), revision, "", file);
+            }
+        }
+    }
+    provider.AddEntry(FileSys::TitleType::Application, FileSys::ContentRecordType::Program, Child,
+                      base);
+    REQUIRE_FALSE(provider.GetParentApplicationId(Sibling));
+    REQUIRE(provider.GetParentApplicationId(Child) == ApplicationId);
+    const auto previous = Settings::values.disabled_addons[ApplicationId];
+    const auto sibling_previous = Settings::values.disabled_addons[Sibling];
+    SCOPE_EXIT {
+        Settings::values.disabled_addons[ApplicationId] = previous;
+        Settings::values.disabled_addons[Sibling] = sibling_previous;
+    };
+    const auto check_version = [&](u64 id, std::string_view expected) {
+        CAPTURE(id);
+        Loader::AppLoader_NCA loader{base, id};
+        CHECK(loader.ReadBootVersion(system) == expected);
+        const auto control = FileSys::PatchManager::GetMetadataFromBaseOrUpdate(system, id).first;
+        REQUIRE(control);
+        CHECK(control->GetVersionString() == expected);
+    };
+    Settings::values.disabled_addons[ApplicationId] = {"Update@262144"};
+    Settings::values.disabled_addons[Sibling] = {"Update@393216"};
+    check_version(ApplicationId, "1.2");
+    check_version(Sibling, "1.1");
+    Settings::values.disabled_addons[ApplicationId].push_back("Update@393216");
+    CHECK_FALSE(FileSys::PatchManager::GetMetadataFromBaseOrUpdate(system, ApplicationId).first);
+    CHECK_FALSE(FileSys::PatchManager::GetMetadataFromBaseOrUpdate(system, Child).first);
+    check_version(Sibling, "1.1");
+    provider.AddEntryWithVersion(FileSys::TitleType::Update, FileSys::ContentRecordType::Program,
+                                 FileSys::GetUpdateTitleID(Sibling), 458752, "", base);
+    CHECK_FALSE(FileSys::PatchManager::GetMetadataFromBaseOrUpdate(system, Sibling).first);
+}

@@ -165,6 +165,7 @@ private:
     struct SelectedUpdate;
     [[nodiscard]] std::optional<SelectedUpdate> SelectUpdate(
         const std::vector<std::string>& disabled) const;
+    [[nodiscard]] Metadata GetUpdateControlMetadata() const;
     [[nodiscard]] VirtualDir GetModificationLoadRoot(bool sdmc = false) const;
     void ApplyLayeredFS(VirtualFile& romfs, ContentRecordType type) const;
     [[nodiscard]] std::vector<VirtualFile> CollectPatches(const std::vector<VirtualDir>& patch_dirs,

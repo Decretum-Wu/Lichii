@@ -2454,13 +2454,25 @@ std::string PatchManager::GetBaseDisplayVersion() const {
     return version.empty() && parent_title_id ? read(*parent_title_id) : version;
 }
 
+PatchManager::Metadata PatchManager::GetUpdateControlMetadata() const {
+    const auto update_id = GetUpdateTitleID(title_id);
+    if (!content_provider.HasEntry(update_id, ContentRecordType::Program)) {
+        const auto control = content_provider.GetEntry(update_id, ContentRecordType::Control);
+        return control ? ParseControlRomFS(control->GetRomFS()) : Metadata{};
+    }
+    const auto update = SelectUpdate(GetDisabledAddons());
+    const auto raw = update ? update->Read(ContentRecordType::Control) : nullptr;
+    return raw ? ParseControlRomFS(NCA{raw}.GetRomFS()) : Metadata{};
+}
+
 PatchManager::Metadata PatchManager::GetControlMetadata() const {
     const auto base_control_nca = content_provider.GetEntry(title_id, ContentRecordType::Control);
     if (base_control_nca == nullptr) {
         if (parent_title_id) {
-            const auto control_id = content_provider.HasEntry(*parent_title_id, ContentRecordType::Control) ? *parent_title_id : GetUpdateTitleID(*parent_title_id);
-            const PatchManager parent{control_id, fs_controller, content_provider};
-            return parent.GetControlMetadata();
+            const PatchManager parent{*parent_title_id, fs_controller, content_provider};
+            return content_provider.HasEntry(*parent_title_id, ContentRecordType::Control)
+                       ? parent.GetControlMetadata()
+                       : parent.GetUpdateControlMetadata();
         }
         return {};
     }
@@ -2551,8 +2563,7 @@ PatchManager::Metadata PatchManager::ParseControlRomFS(const VirtualFile& romfs)
     auto metadata = pm.GetControlMetadata();
     if (metadata.first != nullptr)
         return metadata;
-    const FileSys::PatchManager pm_update{FileSys::GetUpdateTitleID(application_id), system.GetFileSystemController(), system.GetContentProvider()};
-    return pm_update.GetControlMetadata();
+    return pm.GetUpdateControlMetadata();
 }
 
 } // namespace FileSys
