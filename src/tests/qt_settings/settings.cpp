@@ -1491,6 +1491,40 @@ private slots:
         }
     }
 
+    void BugReportOverGameError() {
+        QWidget window;
+        window.resize(900, 700);
+        QWidget game(&window);
+        game.resize(window.size());
+        window.show();
+        QDialog error(&game);
+        error.setWindowModality(Qt::WindowModal);
+        error.show();
+        QTRY_COMPARE(QApplication::activeModalWidget(), &error);
+
+        QPointer<BugReportDialog> panel = new BugReportDialog({.game = true}, &game, &window);
+        panel->Present();
+        auto* const description = panel->findChild<QLineEdit*>();
+        QVERIFY(description);
+        description->setFocus();
+        QTRY_VERIFY(panel->isActiveWindow());
+        QTest::keyClick(panel->windowHandle(), Qt::Key_A);
+        QCOMPARE(description->text(), QStringLiteral("a"));
+        panel->reject();
+        QTRY_VERIFY(!panel);
+        QCOMPARE(QApplication::activeModalWidget(), &error);
+        error.accept();
+
+        panel = new BugReportDialog({.game = true}, &game, &window);
+        panel->Present();
+        QCOMPARE(panel->windowModality(), Qt::NonModal);
+        error.show();
+        QTRY_COMPARE(QApplication::activeModalWidget(), &error);
+        panel->Present();
+        QTRY_COMPARE(QApplication::activeModalWidget(), panel.data());
+        panel->reject();
+    }
+
     void BugReportPrivacyFromPanelAndSettings() {
         const auto shown = [](QWidget& parent) {
             const auto open = parent.findChildren<BugReportPrivacyDialog*>();

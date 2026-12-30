@@ -5571,6 +5571,7 @@ void MainWindow::OnSaveConfig() {
 void MainWindow::ErrorDisplayDisplayError(QString error_code, QString error_text) {
     error_applet = new OverlayDialog(render_window, *QtCommon::system, error_code, error_text,
                                      QString{}, tr("OK"), Qt::AlignLeft | Qt::AlignVCenter);
+    error_applet->addAction(ui->action_Report_Bug);
     SCOPE_EXIT {
         error_applet->deleteLater();
         error_applet = nullptr;
