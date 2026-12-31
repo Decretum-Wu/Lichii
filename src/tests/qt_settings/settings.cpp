@@ -7,6 +7,7 @@
 #include <QCheckBox>
 #include <QComboBox>
 #include <QDialog>
+#include <QDialogButtonBox>
 #include <QDir>
 #include <QFile>
 #include <QFileDialog>
@@ -57,6 +58,7 @@
 #include "lichii/multiplayer/state.h"
 #include "lichii/util/controller_navigation.h"
 #include "lichii/configuration/configure_audio.h"
+#include "lichii/configuration/configure_input_advanced.h"
 #include "lichii/configuration/configure_input_player.h"
 #include "lichii/configuration/configure_touch_from_button.h"
 #include "lichii/configuration/input_profiles.h"
@@ -354,6 +356,68 @@ private slots:
         QCOMPARE(label("buttonA"), QStringLiteral("C"));
         QCOMPARE(label("buttonHome"), QStringLiteral("[not set]"));
         QCOMPARE(label("buttonScreenshot"), QStringLiteral("[not set]"));
+    }
+
+    void MousePanningUsesPendingMouseMode_data() {
+        QTest::addColumn<bool>("pending_mouse");
+        QTest::newRow("disable emulated mouse") << false;
+        QTest::newRow("enable emulated mouse") << true;
+    }
+
+    void MousePanningUsesPendingMouseMode() {
+        QFETCH(bool, pending_mouse);
+        auto& values = Settings::values;
+        const auto players = values.players.GetValue();
+        const bool mouse = values.mouse_enabled.GetValue();
+        const bool panning = values.mouse_panning.GetValue();
+        InputCommon::InputSubsystem input;
+        input.Initialize();
+        SCOPE_EXIT {
+            input.Shutdown();
+            values.players.GetValue() = players;
+            values.mouse_enabled = mouse;
+            values.mouse_panning = panning;
+        };
+        values.mouse_enabled = !pending_mouse;
+        values.mouse_panning = false;
+        Core::System system;
+        InputProfiles profiles;
+        ConfigureInputAdvanced advanced(system.HIDCore());
+        ConfigureInputPlayer player(nullptr, 0, nullptr, &input, &profiles, system.HIDCore(), false);
+        player.BindMousePanning(advanced);
+        auto* toggle = advanced.findChild<QCheckBox*>(QStringLiteral("mouse_enabled"));
+        auto* configure = player.findChild<QPushButton*>(QStringLiteral("mousePanningButton"));
+        QVERIFY(toggle && configure);
+        toggle->click();
+        QCOMPARE(toggle->isChecked(), pending_mouse);
+        bool warned = false;
+        bool accepted = false;
+        QTimer::singleShot(0, &player, [&] {
+            auto* dialog = qobject_cast<QDialog*>(QApplication::activeModalWidget());
+            QVERIFY(dialog);
+            SCOPE_EXIT {
+                if (dialog->isVisible()) {
+                    dialog->reject();
+                }
+            };
+            auto* enable = dialog->findChild<QAbstractButton*>(QStringLiteral("enable"));
+            auto* buttons = dialog->findChild<QDialogButtonBox*>();
+            QVERIFY(enable && buttons);
+            enable->click();
+            QTimer::singleShot(0, dialog, [&] {
+                if (auto* box = qobject_cast<QMessageBox*>(QApplication::activeModalWidget())) {
+                    warned = true;
+                    box->accept();
+                }
+            });
+            buttons->button(QDialogButtonBox::Save)->click();
+            accepted = dialog->result() == QDialog::Accepted;
+        });
+        configure->click();
+        QCOMPARE(warned, pending_mouse);
+        QCOMPARE(accepted, !pending_mouse);
+        QCOMPARE(values.mouse_panning.GetValue(), !pending_mouse);
+        QCOMPARE(values.mouse_enabled.GetValue(), !pending_mouse);
     }
 
     void BigPictureDefaults() {
