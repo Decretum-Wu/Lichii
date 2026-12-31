@@ -351,7 +351,7 @@ bool WindowsWindowFrame::HandleMessage(QWidget& window, void* message, qintptr* 
 
     const auto style = GetWindowLongPtrW(msg.hwnd, GWL_STYLE);
     constexpr auto caption_frame = WS_CAPTION | WS_THICKFRAME;
-    if ((style & caption_frame) != caption_frame) {
+    if ((style & caption_frame) != caption_frame && !caption_hidden) {
         return false;
     }
 
@@ -373,6 +373,12 @@ bool WindowsWindowFrame::HandleMessage(QWidget& window, void* message, qintptr* 
         if (IsIconic(msg.hwnd)) {
             return false;
         }
+        // Windows 11 paints its caption here despite the -1 below once DWM leaves the frame to it,
+        // as after borderless fullscreen, and its maximize button again on every hover.
+        if (SuppressNonClientPaint(msg.hwnd)) {
+            *result = TRUE;
+            return true;
+        }
         // An lParam of -1 updates the activation state without repainting the non-client area.
         *result = DefWindowProcW(msg.hwnd, WM_NCACTIVATE, msg.wParam, -1);
         return true;
@@ -380,12 +386,15 @@ bool WindowsWindowFrame::HandleMessage(QWidget& window, void* message, qintptr* 
     case WM_SETICON:
         // Without WS_CAPTION DefWindowProc updates the title or icon (taskbar, Alt+Tab) without
         // painting a caption. Restoring the style without SWP_FRAMECHANGED keeps the frame intact.
+        // Windows 11 may compute the frame again meanwhile, which has to stay without a border.
+        caption_hidden = true;
         SetWindowLongPtrW(msg.hwnd, GWL_STYLE, style & ~WS_CAPTION);
         *result = DefWindowProcW(msg.hwnd, msg.message, msg.wParam, msg.lParam);
         if (IsWindow(msg.hwnd)) {
             SetWindowLongPtrW(msg.hwnd, GWL_STYLE,
                               GetWindowLongPtrW(msg.hwnd, GWL_STYLE) | (style & WS_CAPTION));
         }
+        caption_hidden = false;
         return true;
     case WM_NCCALCSIZE: {
         auto& bounds = msg.wParam ? reinterpret_cast<NCCALCSIZE_PARAMS*>(msg.lParam)->rgrc[0]
@@ -465,6 +474,12 @@ void WindowsWindowFrame::HandleEvent(QWidget& window, QEvent* event) {
         SetWindowPos(reinterpret_cast<HWND>(window.internalWinId()), nullptr, 0, 0, 0, 0,
                      SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
     }
+    // Leaving fullscreen, Qt restores the style from before it. If a modal window blocked this one
+    // then, that style has WS_DISABLED, and nothing takes it off again.
+    if (event->type() == QEvent::WindowStateChange && window.internalWinId() &&
+        !window.isFullScreen() && QApplication::activeModalWidget() == nullptr) {
+        EnableWindow(reinterpret_cast<HWND>(window.internalWinId()), TRUE);
+    }
 }
 
 void WindowsWindowFrame::ScheduleGeometrySync(QWidget& window) {
@@ -499,7 +514,15 @@ FrameEdges::FrameEdges(QWidget* parent) : QWidget(parent) {
     setProperty("spotlightFrameEdges", true);
 }
 
+void FrameEdges::SetGameWindow(QWidget* game) {
+    game_window = game;
+}
+
 void FrameEdges::paintEvent(QPaintEvent*) {
+    if (game_window && !game_window->isWindow() && game_window->isVisible()) {
+        const QPoint corner = game_window->mapTo(parentWidget(), QPoint());
+        QPainter(this).fillRect(QRect(corner, game_window->size()), Qt::black);
+    }
     const QWidget* frame = window();
     // On Windows the main window keeps its native frame without the caption.
     if ((!frame->windowFlags().testFlag(Qt::FramelessWindowHint) && !NativeMainWindowFrame) ||
@@ -754,7 +777,7 @@ TopBar::TopBar(GameListSearchField* search, QMenu* multiplayer, QMenu* add, QAct
     layout->addLayout(compact_row);
     row->setContentsMargins(22, 0, ClientFrame() ? 14 : 20, 0);
     row->setSpacing(10);
-    compact_row->setContentsMargins(row->contentsMargins());
+    compact_row->setContentsMargins(row->contentsMargins() + QMargins(0, 0, 0, 8));
     compact_row->setSpacing(row->spacing());
 
     logo = new QLabel(this);
@@ -904,7 +927,7 @@ void TopBar::SetFormFactor(BigPictureFormFactor factor, qreal next_scale) {
     const int gap = tv ? qRound(14.0 * tv_scale) : phone ? 6 : tablet ? 8 : 10;
     row->setContentsMargins(side, top_pad, right_side, 0);
     row->setSpacing(gap);
-    compact_row->setContentsMargins(side, 0, right_side, bp ? (tablet ? 4 : 8) : 0);
+    compact_row->setContentsMargins(side, 0, right_side, tablet ? 4 : 8);
     compact_row->setSpacing(gap);
 
     UpdateResponsiveLayout(width());

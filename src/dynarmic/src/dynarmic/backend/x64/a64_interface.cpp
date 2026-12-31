@@ -129,7 +129,10 @@ struct SharedCodeCache final {
             ASSERT(jit_conf.inline_cntpct_mode == conf->inline_cntpct_mode &&
                    jit_conf.inline_cntpct_factor == conf->inline_cntpct_factor &&
                    bool(jit_conf.inline_cntpct_last) == bool(conf->inline_cntpct_last) &&
-                   jit_conf.inline_cntpct_spin_ticks == conf->inline_cntpct_spin_ticks);
+                   jit_conf.inline_cntpct_spin_ticks == conf->inline_cntpct_spin_ticks &&
+                   jit_conf.integer_codegen == conf->integer_codegen &&
+                   jit_conf.fp_codegen == conf->fp_codegen &&
+                   jit_conf.branch_codegen == conf->branch_codegen);
         }
         jit_states.push_back(&jit_state);
         running_flags.push_back(&running);
@@ -473,6 +476,9 @@ public:
             ++stats.compiled;
             stats.guest_instructions += ir_block.CycleCount();
             stats.native_bytes += block.size;
+        }
+        if (conf.counters && stats.compiled != 0) {
+            conf.counters->code_bytes = code.CodeBytesUsed();
         }
         return stats;
     }
@@ -862,9 +868,7 @@ private:
                     std::chrono::duration_cast<std::chrono::nanoseconds>(
                         std::chrono::steady_clock::now() - compile_start)
                         .count());
-                conf.counters->code_bytes = static_cast<std::uint64_t>(
-                    cache->block_of_code->getCurr<const u8*>() -
-                    reinterpret_cast<const u8*>(cache->block_of_code->GetCodeBegin()));
+                conf.counters->code_bytes = cache->block_of_code->CodeBytesUsed();
             }
             return bdesc.entrypoint;
         }

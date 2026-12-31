@@ -35,6 +35,7 @@
 #include "qt_common/config/qt_config.h"
 #include "qt_common/qt_common.h"
 #include "qt_common/util/game.h"
+#include "lichii/close_confirmation.h"
 #include "lichii/compatibility_report.h"
 #include "lichii/game/common.h"
 #include "lichii/hotkeys.h"
@@ -208,6 +209,11 @@ public:
         return frame_gen_fps;
     }
 
+    /// Effective backend and multiplier, including fallbacks and idle periods.
+    [[nodiscard]] const QString& FrameGenStatusText() const {
+        return frame_gen_status_text;
+    }
+
     /// What NVIDIA DLSS ran as since the last status bar update, empty when it didn't run
     [[nodiscard]] const QString& DlssStatusText() const {
         return dlss_status_text;
@@ -234,8 +240,6 @@ signals:
     void UpdateInstallProgress();
 
     void AmiiboSettingsFinished(bool is_success, const std::string& name);
-
-    void ControllerSelectorReconfigureFinished(bool is_success);
 
     void ErrorDisplayFinished();
 
@@ -265,7 +269,8 @@ public slots:
                                   std::shared_ptr<Service::NFC::NfcDevice> nfp_device);
     void AmiiboSettingsRequestExit();
     void ControllerSelectorReconfigureControllers(
-        const Core::Frontend::ControllerParameters& parameters);
+        const Core::Frontend::ControllerParameters& parameters,
+        const std::function<void(bool)>& callback);
     void ControllerSelectorRequestExit();
     void SoftwareKeyboardInitialize(
         bool is_inline, Core::Frontend::KeyboardInitializeParameters initialize_parameters);
@@ -313,7 +318,8 @@ private:
     bool LoadROM(const QString& filename, Service::AM::FrontendAppletParameters params);
     void BootGame(const QString& filename, Service::AM::FrontendAppletParameters params,
                   StartGameType with_config = StartGameType::Normal,
-                  BootScanWait scan_wait = BootScanWait::VisibleRows);
+                  BootScanWait scan_wait = BootScanWait::VisibleRows,
+                  bool offer_flyhigh = true);
     void BootGameFromList(const QString& filename, StartGameType with_config);
     /// Ends the session and waits for it; next says on the stopping overlay what follows.
     void ShutdownGame(const QString& next = {});
@@ -350,7 +356,7 @@ private:
      * If the emulation is running,
      * asks the user if he really want to close the emulator
      *
-     * @return true if the user confirmed
+     * @return true if the window can close now. Otherwise it closes once the user confirms
      */
     bool ConfirmClose();
     bool ConfirmChangeGame();
@@ -447,7 +453,7 @@ private slots:
     void MaybeShowStartupGetStarted();
     void MaybeShowStartupWhatsNew();
     /// The news about fixes comes after the start and What's New, and not in a game.
-    bool MayShowFixedReports() const;
+    bool MayShowReportNews() const;
     void OnWhatsNew();
     void OnAbout();
     void OnEdenDependencies();
@@ -554,9 +560,16 @@ private:
     void WriteArchiveFromSettings(u64 title_id, const std::string& game_path,
                                   const std::optional<QByteArray>& icon, bool edit);
     void OnGameListNxTool(const std::string& game_path, void (NxTools::*tool)(const std::string&));
+    void OnGameListManageNx(const std::string& game_path,
+                            void (NxTools::*tool)(const std::string&,
+                                                  const std::function<bool()>&));
     void OnGameListEditNxMetadata(const std::string& game_path);
     bool CanWriteNxMetadata();
     bool PrepareNxMetadataWrite();
+    // Releases the game list's NX scan readers for an in-place add/remove job; the job holds
+    // them released until it ends. Mirrors PrepareNxMetadataWrite, but does not refuse while
+    // another game is running (its archive was refused before this point).
+    bool PrepareNxToolWrite();
     void RemovePlayTimeData(u64 program_id);
     ContentManager::InstallResult InstallNCA(const QString& filename);
     void UpdateWindowTitle(std::string_view title_name = {}, std::string_view title_version = {},
@@ -593,6 +606,7 @@ private:
     bool CheckFirmwarePresence();
     void SetFirmwareVersion();
     void SetFPSSuffix();
+    void UpdateSpeedStatus();
     /**
      * Open (or not) the right confirm dialog based on current setting and game exit lock
      * @returns true if the player confirmed or the settings do no require it
@@ -685,6 +699,7 @@ private:
     Spotlight::StoppingOverlay* shutdown_dialog{};
     BugReporter* bug_reporter{};
     PerformanceOverlay* perf_overlay = nullptr;
+    Spotlight::FullscreenHint* screenshot_notice = nullptr;
 #ifdef HAS_RESHADE
     ConfigurePostProcessing* post_processing_dialog = nullptr;
 #endif
@@ -703,6 +718,8 @@ private:
     QAction* firmware_action = nullptr;
     QAction* gpu_accuracy_action = nullptr;
     QAction* renderer_status_action = nullptr;
+    QAction* graphics_path_action = nullptr;
+    std::optional<bool> vtx_hle_active;
     QAction* refresh_action = nullptr;
     QAction* dock_status_action = nullptr;
     QAction* filter_status_action = nullptr;
@@ -728,6 +745,7 @@ private:
     bool frame_gen_generating = false;
     double frame_gen_fps = 0.0;
     QElapsedTimer frame_gen_fps_timer;
+    u64 refused_guest_memory = 0;
     QAbstractSlider* volume_slider = nullptr;
     QTimer status_bar_update_timer;
 
@@ -748,6 +766,7 @@ private:
     // Failsafe for a library scan that never finishes while a launch waits for it.
     QTimer boot_wait_timer;
     bool close_pending = false;
+    CloseConfirmation close_question;
     // The "Close Lichii?" card while it is shown (ConfirmClose)
     QPointer<QDialog> close_confirmation;
     // The path to the game currently running

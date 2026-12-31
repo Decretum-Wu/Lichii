@@ -217,6 +217,7 @@ inline RegisterPressure PrepareRegisterPressure(const Instruction& input, u32 re
         operand(16);
         operand(input.Bits(78, 1) ? 64 : 24);
         break;
+    case 0x905:
     case 0xb05:
     case 0xd05:
         operand(16);
@@ -340,6 +341,11 @@ inline RegisterPressure PrepareRegisterPressure(const Instruction& input, u32 re
             operand(64);
         if (opcode == 0x825)
             operand(64, 2);
+        break;
+    case 0xe25: // IMAD.WIDE with a uniform addend pair: Rd:Rd+1, Ra, Rb
+        operand(16, 2);
+        operand(24);
+        operand(64);
         break;
     case 0x83b:
         operand(16, 1U << input.Bits(72, 2));

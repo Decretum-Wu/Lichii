@@ -14,6 +14,7 @@
 
 #ifdef _WIN32
 #include <windows.h>
+#include <psapi.h>
 #else
 #include <csignal>
 #include <fcntl.h>
@@ -32,6 +33,7 @@
 
 #include "common/common_types.h"
 #include "common/crash_record.h"
+#include "common/fs/host_path.h"
 #include "common/nx2_activity.h"
 
 namespace Common::CrashRecord {
@@ -47,12 +49,12 @@ using PathChar = char;
 constexpr std::string_view MainModule = "lichii";
 #endif
 
-std::array<PathChar, 1024> record_path{};
+std::array<PathChar, 32768> record_path{};
 std::atomic<bool> enabled{};
 std::atomic<const std::string*> context{};
 
 std::atomic_flag written;
-thread_local bool memory_error{};
+thread_local std::optional<MemoryNumbers::Refused> memory_error;
 
 /// The record while it is written. Its text is collected first, so that most of a record is there
 /// even when looking up a module blocks.
@@ -153,7 +155,8 @@ Module ModuleAt(const void* address) {
                                GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
                            static_cast<LPCSTR>(address), &handle)) {
         module.base = reinterpret_cast<std::uintptr_t>(handle);
-        GetModuleFileNameA(handle, module.path.data(), static_cast<DWORD>(module.path.size() - 1));
+        GetModuleBaseNameA(GetCurrentProcess(), handle, module.path.data(),
+                           static_cast<DWORD>(module.path.size() - 1));
     }
 #elif defined(HAS_BACKTRACE)
     Dl_info info{};
@@ -301,13 +304,13 @@ void InstallHandlers() {
 
 void Enable(const std::filesystem::path& directory) {
     std::error_code error;
-    std::filesystem::create_directories(directory, error);
+    std::filesystem::create_directories(FS::NativePath(directory), error);
 #ifdef _WIN32
     const auto process = GetCurrentProcessId();
 #else
     const auto process = getpid();
 #endif
-    const auto path = (directory / ("crash-" + std::to_string(process) + ".txt")).native();
+    const auto path = FS::NativePath(directory / ("crash-" + std::to_string(process) + ".txt")).native();
     if (enabled || path.size() >= record_path.size()) {
         return;
     }
@@ -349,6 +352,15 @@ void Write(const Failure& failure) {
         file << "presented\n";
     }
     file.Flush();
+    const MemoryNumbers::Numbers memory =
+        MemoryNumbers::Now(memory_error.value_or(MemoryNumbers::Refused{}));
+    for (const auto& [name, number] : MemoryNumbers::Names) {
+        if (memory.*number) {
+            file << "memory " << name << " ";
+            file.Hex(*(memory.*number)) << "\n";
+        }
+    }
+    file.Flush();
     // The program can have any name on the player's PC, so it is told apart by its address.
     const std::uintptr_t main = ModuleAt(reinterpret_cast<const void*>(&Enable)).base;
     for (void* const frame : failure.frames.first(std::min(failure.frames.size(), MaxFrames))) {
@@ -366,8 +378,9 @@ void Write(const Failure& failure) {
     file << "end\n";
 }
 
-bool SetOutOfMemory(bool out_of_memory) {
-    return std::exchange(memory_error, out_of_memory);
+std::optional<MemoryNumbers::Refused> SetOutOfMemory(
+    std::optional<MemoryNumbers::Refused> refused) {
+    return std::exchange(memory_error, refused);
 }
 
 void WriteHere(Kind kind, std::source_location where, const char* code) {

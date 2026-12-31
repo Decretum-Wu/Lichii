@@ -338,8 +338,17 @@ protected:
             painter.setPen(focused ? QPen(Color::Accent(), IsBigPictureActive() ? 3 : 2)
                                    : QPen(Qt::NoPen));
             painter.setBrush(focused ? Color::AccentSoft() : Color::FillFaint());
-            painter.drawRoundedRect(QRectF(rect()).adjusted(1, 1, -1, -1), Radius::Panel,
-                                    Radius::Panel);
+            const auto* card = parentWidget();
+            if (!focused && !IsBigPictureActive() &&
+                card->objectName() == QStringLiteral("settingsGroup")) {
+                // The card's own shape, so only the corners the row shares with it are round.
+                painter.drawRoundedRect(
+                    QRectF(card->rect()).translated(-pos()).adjusted(0.5, 0.5, -0.5, -0.5),
+                    GroupRadius, GroupRadius);
+            } else {
+                painter.drawRoundedRect(QRectF(rect()).adjusted(1, 1, -1, -1), Radius::Panel,
+                                        Radius::Panel);
+            }
         }
         if (!focused && PreviousRow() != nullptr) {
             const int pad = IsBigPictureActive() ? SettingsMetrics(this).Px(18, 11, 12) : 0;
@@ -736,6 +745,9 @@ public:
         }
         view()->setMinimumWidth(popup_width);
         QComboBox::showPopup();
+        if (!IsBigPictureActive()) {
+            PlacePopup();
+        }
     }
 
 protected:
@@ -783,6 +795,22 @@ protected:
     }
 
 private:
+    /// Keeps a list wider than its pill inside the window, and off the pill's edge.
+    void PlacePopup() {
+        QWidget* list = view()->window();
+        const QRect pill{mapToGlobal(QPoint{}), size()};
+        QPoint at = list->pos();
+        if (at.x() + list->width() > window()->geometry().right()) {
+            at.setX(
+                std::max(pill.right() + 1 - list->width(), screen()->availableGeometry().left()));
+        }
+        const bool below = at.y() >= pill.bottom();
+        if (below && at.y() + list->height() + 5 <= screen()->availableGeometry().bottom()) {
+            at.setY(pill.bottom() + 6);
+        }
+        list->move(at);
+    }
+
     QString ClosedText() const {
         if (currentIndex() < 0) {
             return placeholderText();
@@ -2116,7 +2144,11 @@ QString GlobalValue(const ConfigurationShared::Widget* editor) {
         if (setting == &Settings::values.fps_limit && value.toInt() == 0) {
             return SettingsPage::tr("Auto");
         }
-        return spin->prefix() + value + spin->suffix();
+        // A word suffix ("nits") gets the space BindSpin gives the copy's suffix.
+        const QString suffix = spin->suffix();
+        return spin->prefix() + value +
+               (!suffix.isEmpty() && suffix.front().isLetter() ? QChar::fromLatin1(' ') + suffix
+                                                               : suffix);
     }
     if (value == QStringLiteral("true") || value == QStringLiteral("false")) {
         return value == QStringLiteral("true") ? SettingsPage::tr("On") : SettingsPage::tr("Off");
@@ -2257,7 +2289,7 @@ SettingsPage::SettingsPage(QWidget* parent, bool per_game_) : QWidget(parent), p
     header_bar_left->setProperty("spotlightTransparent", true);
     auto* header = new QVBoxLayout(header_bar_left);
     sidebar_header = header;
-    header->setContentsMargins(3, 0, 3, 0);
+    header->setContentsMargins(0, 0, 0, 0);
     header->setSpacing(13);
     auto* back = new HeaderAction(tr("Library"), HeaderAction::Kind::Library);
     back->setToolTip(tr("Apply the changes and return to the library"));
@@ -2323,6 +2355,8 @@ SettingsPage::SettingsPage(QWidget* parent, bool per_game_) : QWidget(parent), p
     scroll->setWidget(body);
     scroll->viewport()->setAutoFillBackground(false);
     scroll->viewport()->setProperty("spotlightTransparent", true);
+    connect(scroll->verticalScrollBar(), &QScrollBar::rangeChanged, this,
+            &SettingsPage::UpdateInsets);
     main_column->addWidget(scroll, 1);
     content = new QVBoxLayout(body);
     content->setSpacing(22);
@@ -2432,6 +2466,7 @@ SettingsPage::SettingsPage(QWidget* parent, bool per_game_) : QWidget(parent), p
     SetSearchAliases(QStringLiteral("skip_cpu_inner_invalidation"),
                      {QStringLiteral("skip CPU inner validation hacks extras")});
     SetSearchAliases(QStringLiteral("async_presentation"), {QStringLiteral("async presentation")});
+    SetSearchAliases(QStringLiteral("graphics_path"), {QStringLiteral("NVN VTX-HLE")});
     SetSearchAliases(QStringLiteral("resolution_setup"),
                      {QStringLiteral("render scale 1x 2x 720p 1080p 1440p 2160p 4k")});
     SetSearchAliases(
@@ -2579,7 +2614,10 @@ void SettingsPage::UpdateInsets() {
     search_shortcut->setVisible(!compact && search->text().isEmpty());
     reset_button->setMaximumWidth(width() < 920 ? 32 : QWIDGETSIZE_MAX);
     const int inset = navigation->isHidden() ? 24 : compact ? 16 : 40;
-    content->setContentsMargins(inset, 8, inset + 4, 28);
+    // The scroll bar takes its width out of the margin, so the cards keep theirs.
+    const auto* bar = scroll->verticalScrollBar();
+    const int bar_width = bar->maximum() > bar->minimum() ? bar->sizeHint().width() : 0;
+    content->setContentsMargins(inset, 8, std::max(inset + 4 - bar_width, 4), 28);
     header_row->setContentsMargins(inset, 0, ClientFrame() ? 12 : inset, 0);
     header_row->setSpacing(compact ? 10 : 20);
 }
@@ -2975,6 +3013,18 @@ void SettingsPage::SetBadge(int category, const QString& tab, int count) {
     }
 }
 
+void SettingsPage::SetAdvancedWidgetVisible(int category, QWidget* widget, bool visible) {
+    widget->setProperty("sourceVisible", visible);
+    if (building) {
+        return;
+    }
+    if (search->text().trimmed().isEmpty()) {
+        RefreshCategory(category);
+    } else {
+        UpdateSearch();
+    }
+}
+
 void SettingsPage::AddAdvancedNote(int category, const QString& key, const QString& text,
                                    const QAbstractButton* toggle) {
     auto* note = Note(text);
@@ -2982,12 +3032,7 @@ void SettingsPage::AddAdvancedNote(int category, const QString& key, const QStri
     note->setProperty("sourceVisible", toggle == nullptr || toggle->isChecked());
     if (AddAdvancedWidget(category, key, note, text) && toggle != nullptr) {
         connect(toggle, &QAbstractButton::toggled, note, [this, category, note](bool checked) {
-            note->setProperty("sourceVisible", checked);
-            if (search->text().trimmed().isEmpty()) {
-                RefreshCategory(category);
-            } else {
-                UpdateSearch();
-            }
+            SetAdvancedWidgetVisible(category, note, checked);
         });
     }
 }
@@ -3602,7 +3647,6 @@ void SettingsPage::SetCategory(int category) {
     RefreshCategory(category);
     if (IsBigPictureActive() && entry.parent != -1) {
         if (auto* selector = entry.panel->findChild<SegmentedControl*>()) {
-            window()->setAttribute(Qt::WA_KeyboardFocusChange);
             selector->setFocus(Qt::TabFocusReason);
         }
     }
@@ -3612,6 +3656,22 @@ void SettingsPage::SetCategory(int category) {
 void SettingsPage::SetTab(int category, const QString& tab) {
     categories[category].active_chip = tab;
     SetCategory(category);
+    if (!IsBigPictureActive()) {
+        return;
+    }
+    // The link that was pressed is hidden now, and Qt has moved the focus on to the back button.
+    const auto& entry = categories[category];
+    const auto& top = entry.parent == -1 ? entry : categories[entry.parent];
+    if (entry.tab_scroll == nullptr || entry.tab_scroll->isHidden()) {
+        // A page with a single tab doesn't show it.
+        (top.button->isVisible() ? top.button : top.phone_button)->setFocus(Qt::TabFocusReason);
+        return;
+    }
+    for (auto* chip : static_cast<ChipBar*>(entry.chips)->Chips()) {
+        if (chip->isChecked()) {
+            chip->setFocus(Qt::TabFocusReason);
+        }
+    }
 }
 
 void SettingsPage::SetSearchAliases(const QString& key, const QStringList& aliases) {
@@ -3703,7 +3763,21 @@ bool SettingsPage::RefreshCategory(int index) {
                         return;
                     }
                     SetTab(index, tab);
-                    QTimer::singleShot(0, row, [this, row] { scroll->ensureWidgetVisible(row); });
+                    const QPointer<QWidget> focused = window()->focusWidget();
+                    QTimer::singleShot(0, row, [this, row, focused] {
+                        scroll->ensureWidgetVisible(row);
+                        // A direction pressed since then has moved the focus already.
+                        if (!IsBigPictureActive() || window()->focusWidget() != focused) {
+                            return;
+                        }
+                        for (auto* control : row->findChildren<QWidget*>()) {
+                            if (control->isVisible() && control->isEnabled() &&
+                                control->focusPolicy() != Qt::NoFocus) {
+                                control->setFocus(Qt::TabFocusReason);
+                                break;
+                            }
+                        }
+                    });
                 });
             }
             if (path) {
@@ -4011,7 +4085,7 @@ QLabel* SettingsPage::AddRow(QVBoxLayout* group, const QString& title, const QSt
     const bool dense = group->parentWidget()->property("denseRows").toBool();
     row->setMinimumHeight(dense ? 44 : 62);
     auto* layout = new QHBoxLayout(row);
-    const int inset = dense ? 12 : 22;
+    const int inset = 22;
     const int padding = dense ? 4 : 8;
     layout->setContentsMargins(inset, padding, inset, padding);
     layout->setSpacing(dense ? 8 : 16);
@@ -4075,7 +4149,8 @@ QLabel* SettingsPage::AddRow(QVBoxLayout* group, const QString& title, const QSt
         control ? control->findChild<QLabel*>(QStringLiteral("overrideStatus")) : nullptr;
     if (status && IsBigPictureActive()) {
         copy->addWidget(detail);
-    } else if (status && !description.isEmpty()) {
+    } else if (status && !description.isEmpty() &&
+               detail->fontMetrics().horizontalAdvance(description) < 560) {
         auto* line = new QHBoxLayout;
         line->setSpacing(4);
         line->addWidget(status);
@@ -4126,7 +4201,13 @@ QString SettingsPage::ClosedSettingLabel(const QComboBox* source, u32 setting_id
     } else if (setting_id == Settings::values.frame_gen_type.Id()) {
         switch (static_cast<Settings::FrameGenType>(value)) {
         case Settings::FrameGenType::Lsfg:
+#ifdef HAS_LSFG4
+            return tr("LSFG 3.1");
+#else
             return tr("LSFG");
+#endif
+        case Settings::FrameGenType::Lsfg4:
+            return tr("LSFG 4.0");
         case Settings::FrameGenType::OpticalFlow:
             return tr("Optical Flow");
         case Settings::FrameGenType::NvidiaDlssG:

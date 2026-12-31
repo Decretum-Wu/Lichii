@@ -26,13 +26,17 @@
 #include "common/dkb_frame_trace.h"
 #include "common/logging.h"
 #include "common/polyfill_thread.h"
-#include "common/settings.h"
 #include "video_core/gpu_split.h"
 #include "video_core/renderer_vulkan/vk_buffer_arena.h"
+#include "video_core/renderer_vulkan/vk_compute_buffer_copy.h"
 #include "video_core/renderer_vulkan/fragment_barrier_state.h"
 #include "video_core/renderer_vulkan/frame_pacer.h"
 #include "video_core/renderer_vulkan/vk_master_semaphore.h"
 #include "video_core/vulkan_common/vulkan_wrapper.h"
+
+namespace Settings {
+bool SpeedLimitEnabled();
+}
 
 namespace VideoCommon {
 template <typename Trait>
@@ -114,10 +118,13 @@ public:
 
     enum class FrameMark : u8 { None, Start, End, Both };
     /// GPU thread, once per present: the frame-end mark this present gets. EDEN_DKB_FRAME_TRACE
-    /// marks every present; otherwise two presents in a row once a second, which times the frame
-    /// between them on the host GPU.
+    /// marks every present; otherwise only the two presents after RequestGpuBusySample.
     [[nodiscard]] FrameMark NextFrameMark();
     void MarkFrameEnd(u64 frame, FrameMark mark);
+    /// Any thread: asks for one host GPU timestamp sample of the frame after the next present.
+    void RequestGpuBusySample() {
+        gpu_busy_marks.store(2, std::memory_order_relaxed);
+    }
     /// Host GPU busy time of the last sampled frame, nullopt when none was taken in 3 s.
     [[nodiscard]] std::optional<double> GpuBusyMs() const;
     void TraceGraphicsPipeline(const std::array<u64, 6>& hashes);
@@ -277,6 +284,22 @@ public:
 
     /// Returns true when the descriptor buffer chunk has to be bound into the command buffer.
     bool UpdateDescriptorBufferChunk(u32 descriptor_chunk);
+
+    /// A dispatch that binds in its own command binds its descriptor buffer chunk there. With
+    /// the compute copier every dispatch does, so the next user binds its chunk again. Returns
+    /// true (the dispatch binds).
+    bool BindDeferredDescriptorBufferChunk() {
+        if (buffer_copy) {
+            JoinRecorders();
+            state.descriptor_buffer_bound = false;
+        }
+        return true;
+    }
+
+    /// The compute copier of the query value, list slot and upload batch copies, or null.
+    [[nodiscard]] const ComputeBufferCopy* BufferCopy() const noexcept {
+        return buffer_copy.get();
+    }
 
     /// Marks that the active render pass has enabled transform feedback.
     void NoteTransformFeedback() noexcept {
@@ -794,7 +817,7 @@ private:
 
     void EndRenderPass();
 
-    void AcquireNewChunk();
+    std::unique_ptr<CommandChunk> AcquireNewChunk();
 
     static void JoinActiveRecorders(std::source_location site);
 
@@ -896,8 +919,7 @@ private:
     s64 trace_sample_begin_ns{};
     s64 trace_sample_end_ns{};
 
-    Common::DkbFrameTrace::RateLimit gpu_busy_rate;
-    bool gpu_busy_started{};
+    std::atomic<u32> gpu_busy_marks{};
     struct GpuBusySample {
         double ms;
         std::chrono::steady_clock::time_point taken;
@@ -933,6 +955,8 @@ private:
     std::condition_variable empty_cv;
     bool worker_waiting{}; ///< The worker is waiting for work (guarded by queue_mutex)
     u32 empty_waiters{};   ///< Threads waiting for work_queue.empty() (guarded by queue_mutex)
+    /// Ahead of the worker thread, which ends before it goes.
+    std::unique_ptr<ComputeBufferCopy> buffer_copy;
     std::jthread worker_thread;
 
     FramePacer frame_pacer;

@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Copyright 2026 Lichii Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include <QApplication>
 #include <QClipboard>
 #include <QEvent>
 #include <QFontDatabase>
@@ -13,6 +14,7 @@
 #include <QScreen>
 #include <QVBoxLayout>
 
+#include "lichii/automatic_reports_dialog.h"
 #include "lichii/bug_report_dialog.h"
 #include "lichii/bug_report_privacy_dialog.h"
 #include "lichii/sent_reports.h"
@@ -211,6 +213,24 @@ BugReportDialog::BugReportDialog(Options options_, QWidget* area_, QWidget* pare
     parent->installEventFilter(this);
     description->setFocus();
     Fit();
+}
+
+void BugReportDialog::Present() {
+    const auto* const modal = QApplication::activeModalWidget();
+    if (modal && modal->parentWidget() == area && !isModal()) {
+        hide();
+        setWindowModality(Qt::WindowModal);
+    }
+    if (isVisible()) {
+        raise();
+        activateWindow();
+    } else if (Spotlight::IsBigPictureActive()) {
+        setWindowModality(Qt::WindowModal);
+        ShowWithControllerFocus();
+    } else {
+        show();
+        activateWindow();
+    }
 }
 
 QString BugReportDialog::About(Pictures pictures) const {
@@ -440,6 +460,8 @@ BugReportCard::BugReportCard(QWidget* area_, QWidget* parent)
     cancel = button(tr("Cancel"), {}, PillButton::Kind::Control);
     still_happens = button(tr("Still happens"), {}, PillButton::Kind::Control);
     see_reports = button(tr("See report"), {}, PillButton::Kind::Control);
+    ok = button(tr("OK"), {}, PillButton::Kind::Control);
+    settings = button(AutomaticReportsNotice::SettingsLabel(), {}, PillButton::Kind::Control);
     row->addStretch();
     column->addWidget(actions);
 
@@ -450,7 +472,14 @@ BugReportCard::BugReportCard(QWidget* area_, QWidget* parent)
         hide();
         if (kind == Kind::Fixed) {
             emit FixedClosed();
+        } else if (kind == Kind::Notice) {
+            emit NoticeRead();
         }
+    });
+    connect(ok, &QAbstractButton::clicked, close, &QAbstractButton::click);
+    connect(settings, &QAbstractButton::clicked, this, [this] {
+        close->click();
+        emit SettingsRequested();
     });
     connect(still_happens, &QAbstractButton::clicked, this, &BugReportCard::StillHappensRequested);
     connect(see_reports, &QAbstractButton::clicked, this, &BugReportCard::SeeReportsRequested);
@@ -479,7 +508,7 @@ void BugReportCard::ApplyScale() {
     id_row->ApplyScale(scale);
     actions->layout()->setContentsMargins(0, px(14), 0, 0);
     for (auto* const pill :
-         {retry, open_folder, view, report, cancel, still_happens, see_reports}) {
+         {retry, open_folder, view, report, cancel, still_happens, see_reports, ok, settings}) {
         pill->SetButtonHeight(px(36), scale > 1.0 ? px(14) : 0);
     }
 }
@@ -506,6 +535,8 @@ void BugReportCard::Present(Kind next, const QString& heading, const QString& bo
             return {u"clock", Color::Warning()};
         case Kind::Fixed:
             return {u"seal-check", Color::Success()};
+        case Kind::Notice:
+            return {u"info", Color::Accent()};
         case Kind::MovesAgain:
             return {u"play-fill", Color::Success()};
         case Kind::Failed:
@@ -536,12 +567,14 @@ void BugReportCard::Present(Kind next, const QString& heading, const QString& bo
     still_happens->setVisible(kind == Kind::Fixed && !fixes);
     see_reports->setText(fixes ? tr("See reports") : tr("See report"));
     see_reports->setVisible(kind == Kind::Fixed || kind == Kind::Thanks);
-    actions->setVisible(!see_reports->isHidden() || !open_folder->isHidden() || !view->isHidden() ||
+    ok->setVisible(kind == Kind::Notice);
+    settings->setVisible(kind == Kind::Notice);
+    actions->setVisible(!ok->isHidden() || !see_reports->isHidden() || !open_folder->isHidden() || !view->isHidden() ||
                         !report->isHidden() || !cancel->isHidden());
     // A controller can't reach the card, so nothing may stay over the game in Big Picture.
     if ((kind != Kind::Preparing && kind != Kind::Sending && kind != Kind::Failed &&
          kind != Kind::Reporting && kind != Kind::Stuck && kind != Kind::Fixed &&
-         kind != Kind::Thanks) ||
+         kind != Kind::Thanks && kind != Kind::Notice) ||
         Spotlight::IsBigPictureActive()) {
         hide_timer.start();
     } else {
@@ -668,6 +701,16 @@ void BugReportCard::ShowThanks(const QString& body) {
 
 bool BugReportCard::IsAboutFixes() const {
     return kind == Kind::Fixed || kind == Kind::Thanks;
+}
+
+void BugReportCard::ShowNotice() {
+    Present(Kind::Notice, AutomaticReportsNotice::Heading(), AutomaticReportsNotice::Body(), {});
+    Fit();
+    show();
+}
+
+bool BugReportCard::IsNotice() const {
+    return kind == Kind::Notice;
 }
 
 bool BugReportCard::IsBusy() const {

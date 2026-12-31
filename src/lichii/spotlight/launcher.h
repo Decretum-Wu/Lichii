@@ -37,6 +37,7 @@ namespace Spotlight {
 class BigPictureCueBar;
 class BigPictureMenuOverlay;
 class CircleButton;
+class FrameEdges;
 class Hero;
 class LibraryHeader;
 class RunningTitleBar;
@@ -67,6 +68,7 @@ public:
     ~Launcher() override;
 
     void SetLibraryAvailable(bool available);
+    void SetGameWindow(QWidget* game);
     void SetInlineEmulation(bool running);
     void SetInlineFullscreen(bool fullscreen);
     void UpdateBannerVisibility();
@@ -119,6 +121,7 @@ private:
     int BannerLimit() const;
     void SetBannerHeight(int height);
     void UpdateSelection(const QModelIndex& game, int count);
+    void UpdateNoGames();
     void RefreshArt();
     void ShowArt(const QImage& image, const QColor& color, const QPixmap& icon);
     struct BackdropScene;
@@ -148,12 +151,14 @@ private:
     CircleButton* bp_menu_trigger = nullptr;
     QWidget* bp_search_pill = nullptr;
     QLineEdit* bp_search_input = nullptr;
-    QWidget* edges = nullptr;
+    FrameEdges* edges = nullptr;
     QAction* pin_menu;
     QAction* bp_exit_separator = nullptr;
     QAction* bp_exit_action = nullptr;
     bool library_available = false;
     int library_count = 0;
+    /// Says that a filter or a search hides every game, where Hero isn't shown.
+    QLabel* no_games = nullptr;
     bool showing_game = false;
     bool inline_emulation = false;
     bool inline_fullscreen = false;

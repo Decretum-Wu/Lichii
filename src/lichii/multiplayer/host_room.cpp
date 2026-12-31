@@ -36,10 +36,11 @@
 
 HostRoomWindow::HostRoomWindow(QWidget* parent, QStandardItemModel* list,
                                std::shared_ptr<Core::AnnounceMultiplayerSession> session,
-                               Core::System& system_)
+                               Core::System& system_, const Multiplayer::RoomJoin& room_join_)
     : Spotlight::Dialog(parent,
                         Qt::WindowTitleHint | Qt::WindowCloseButtonHint | Qt::WindowSystemMenuHint),
-      ui(std::make_unique<Ui::HostRoom>()), announce_multiplayer_session(session), system{system_} {
+      ui(std::make_unique<Ui::HostRoom>()), announce_multiplayer_session(session), system{system_},
+      room_join{room_join_} {
     ui->setupUi(this);
     SetIcon(u"plus", Spotlight::Color::Success());
     setFixedWidth(712);
@@ -60,6 +61,7 @@ HostRoomWindow::HostRoomWindow(QWidget* parent, QStandardItemModel* list,
     ui->options_row->insertWidget(0, host_type);
     ui->host->setProperty("kind", QStringLiteral("primary"));
     ui->host->setMinimumHeight(40);
+    ui->max_player->setMaximumHeight(40);
 
     // set up validation for all of the fields
     ui->room_name->setValidator(validation.GetRoomName());
@@ -109,6 +111,8 @@ void HostRoomWindow::PrepareForShow() {
     if (room_form) {
         room_form.reset();
         ui->port->setFixedWidth(125);
+        ui->max_player->setFixedWidth(125);
+        ui->max_player->setMaximumHeight(40);
         ui->game_list->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
         ui->room_description->setMaximumHeight(62);
         host_type->SetControlHeight(38);
@@ -122,6 +126,8 @@ void HostRoomWindow::PrepareForShow() {
     room_form = std::make_unique<Multiplayer::RoomForm>(this, metrics, 1100, 700);
     ui->port->setMinimumWidth(0);
     ui->port->setMaximumWidth(QWIDGETSIZE_MAX);
+    ui->max_player->setMinimumWidth(0);
+    ui->max_player->setMaximumSize(QWIDGETSIZE_MAX, QWIDGETSIZE_MAX);
     ui->game_list->setAccessibleName(ui->label_3->text());
     ui->game_list->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
     ui->room_description->setMaximumHeight(QWIDGETSIZE_MAX);
@@ -176,6 +182,9 @@ std::unique_ptr<Network::VerifyUser::Backend> HostRoomWindow::CreateVerifyBacken
 }
 
 void HostRoomWindow::Host() {
+    if (room_join.Busy()) {
+        return;
+    }
     if (!Network::GetSelectedNetworkInterface()) {
         NetworkMessage::ErrorManager::ShowError(
             NetworkMessage::ErrorManager::NO_INTERFACE_SELECTED);
@@ -218,8 +227,8 @@ void HostRoomWindow::Host() {
             .name = ui->game_list->currentData(Qt::DisplayRole).toString().toStdString(),
             .id = ui->game_list->currentData(GameListItemPath::ProgramIdRole).toULongLong(),
         };
-        const auto port =
-            ui->port->isModified() ? ui->port->text().toInt() : Network::DefaultRoomPort;
+        const int shown_port = ui->port->text().toInt();
+        const u16 port = shown_port == 0 ? Network::DefaultRoomPort : static_cast<u16>(shown_port);
         const auto password = ui->password->text().toStdString();
         const bool is_public = host_type->CurrentIndex() == 0;
         Network::Room::BanList ban_list{};
@@ -293,11 +302,7 @@ void HostRoomWindow::Host() {
         UISettings::values.multiplayer_max_player = ui->max_player->value();
 
         UISettings::values.multiplayer_host_type = host_type->CurrentIndex();
-        if (ui->port->isModified() && !ui->port->text().isEmpty()) {
-            UISettings::values.multiplayer_room_port = ui->port->text().toInt();
-        } else {
-            UISettings::values.multiplayer_room_port = Network::DefaultRoomPort;
-        }
+        UISettings::values.multiplayer_room_port = port;
         UISettings::values.multiplayer_room_description =
             ui->room_description->toPlainText().toStdString();
         ui->host->setEnabled(true);
