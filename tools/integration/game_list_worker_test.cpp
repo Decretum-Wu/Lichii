@@ -62,14 +62,14 @@
 #include "qt_common/util/content.h"
 #include "qt_common/util/game.h"
 
-#undef CreateFile
-#undef DeleteFile
-#undef CreateDirectory
-
 #if !defined(QT_STATICPLUGIN) || defined(__APPLE__)
 #define VMA_IMPLEMENTATION
 #include "video_core/vulkan_common/vma.h"
 #endif
+
+#undef CreateFile
+#undef DeleteFile
+#undef CreateDirectory
 
 namespace {
 
