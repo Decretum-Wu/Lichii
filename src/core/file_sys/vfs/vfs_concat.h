@@ -46,6 +46,11 @@ public:
     bool IsWritable() const override;
     bool IsReadable() const override;
     std::size_t Read(u8* data, std::size_t length, std::size_t offset) const override;
+    ReadPastEnd DescribeReadPastEnd(std::size_t offset, std::size_t length) const override {
+        ReadPastEnd plan;
+        plan.chunkable = false;
+        return plan;
+    }
     std::size_t Write(const u8* data, std::size_t length, std::size_t offset) override;
     bool Rename(std::string_view new_name) override;
 

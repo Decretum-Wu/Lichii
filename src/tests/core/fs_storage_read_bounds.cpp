@@ -34,6 +34,7 @@
 #include "core/file_sys/fssystem/fssystem_nca_file_system_driver.h"
 #include "core/file_sys/fssystem/fssystem_nca_header.h"
 #include "core/file_sys/fssystem/fssystem_switch_storage.h"
+#include "core/file_sys/vfs/vfs_concat.h"
 #include "core/file_sys/vfs/vfs_offset.h"
 #include "core/file_sys/vfs/vfs_vector.h"
 #include "core/hle/service/cmif_types.h"
@@ -517,6 +518,20 @@ TEST_CASE("IStorage keeps the whole read for a compressed section with a bad tra
     constexpr s64 Size = static_cast<s64>(Blocks) * BlockSize;
     CheckServiceRead(fixture, section, 0, 0x200000, 0x100);
     CheckServiceRead(fixture, section, 0, Size, 0x100, false, false);
+}
+
+TEST_CASE("IStorage keeps whole-read failure for a concatenated file over truncated AES",
+          "[core][fs][ipc]") {
+    StorageFixture fixture;
+    const std::array<u8, AesCtrStorage::KeySize> key{};
+    const std::array<u8, AesCtrStorage::IvSize> iv{};
+    const auto raw = MakeBytesFile(Pattern(0x100000, 29));
+    const auto claimed = std::make_shared<OffsetVfsFile>(raw, 0x200000, 0);
+    const auto aes =
+        std::make_shared<AesCtrStorage>(claimed, key.data(), key.size(), iv.data(), iv.size());
+    auto concat = ConcatenatedVfsFile::MakeConcatenatedFile(
+        "concat.bin", std::vector<VirtualFile>{MakeBytesFile(Pattern(0x100000, 30)), aes});
+    CheckServiceRead(fixture, concat, 0x100000, 0x200000, 0x100, false, false);
 }
 
 TEST_CASE("IStorage keeps whole-read failure for integrity storage over truncated AES",
