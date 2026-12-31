@@ -149,7 +149,7 @@ struct SubPatchUpdate {
 };
 
 SubPatchUpdate MakeSubPatchUpdate(u64 update_id, u64 sub_title_id, u32 version, char meta_digit,
-                                  char content_digit, u8 marker) {
+                                  char content_digit, u8 marker, char extra_digit = 0) {
     auto sub_nca = MakeDiscoveryNca(sub_title_id, NcaHeader::ContentType::Program,
                                     MakePfs0WithFiles({{"main", {marker}}}));
     NcaFsHeader fs{};
@@ -161,19 +161,31 @@ SubPatchUpdate MakeSubPatchUpdate(u64 update_id, u64 sub_title_id, u32 version, 
     header.title_version = version;
     header.type = TitleType::Update;
     header.table_offset = sizeof(OptionalHeader);
-    header.number_content_entries = 1;
+    header.number_content_entries = extra_digit == 0 ? 1 : 2;
     ContentRecord record{};
     record.nca_id = Common::HexStringToArray<16>(std::string(32, content_digit));
     record.type = ContentRecordType::Program;
-    const CNMT cnmt{header, {}, {record}, {}};
+    std::vector<ContentRecord> records{record};
+    std::vector<std::pair<std::string, std::vector<u8>>> files;
+    if (extra_digit != 0) {
+        ContentRecord extra{};
+        extra.nca_id = Common::HexStringToArray<16>(std::string(32, extra_digit));
+        extra.type = ContentRecordType::Data;
+        records.push_back(extra);
+    }
+    const CNMT cnmt{header, {}, records, {}};
     const auto meta_bytes =
         MakeDiscoveryNca(update_id, NcaHeader::ContentType::Meta,
                          MakePfs0WithFiles({{"title.cnmt", cnmt.Serialize()}}));
+    files.emplace_back(std::string(32, meta_digit) + ".cnmt.nca", meta_bytes);
+    files.emplace_back(std::string(32, content_digit) + ".nca", sub_nca);
+    if (extra_digit != 0) {
+        files.emplace_back(std::string(32, extra_digit) + ".nca",
+                           MakeDiscoveryNca(update_id, NcaHeader::ContentType::Data,
+                                            MakePfs0WithFiles({{"main", {0x77}}})));
+    }
     return {
-        std::make_shared<VectorVfsFile>(
-            MakePfs0WithFiles({{std::string(32, meta_digit) + ".cnmt.nca", meta_bytes},
-                               {std::string(32, content_digit) + ".nca", sub_nca}}),
-            "update.nsp"),
+        std::make_shared<VectorVfsFile>(MakePfs0WithFiles(files), "update.nsp"),
         sub_nca,
         fmt::format("Patch_{:016x}.cnmt", sub_title_id),
     };
@@ -349,12 +361,20 @@ TEST_CASE("Installing over an installed NCA replaces every supported storage lay
             CHECK(test.cache.InstallEntry(nca, TitleType::Application, true, &VfsRawCopy) ==
                   InstallResult::Success);
 
-            const auto installed = test.root->GetFileRelative(canonical_path);
-            REQUIRE(installed != nullptr);
-            CHECK(installed->ReadAllBytes() == new_nca.bytes);
-            if (old_path != canonical_path) {
-                CHECK(test.root->GetFileRelative(old_path) == nullptr);
+            {
+                const auto installed = test.root->GetFileRelative(canonical_path);
+                REQUIRE(installed != nullptr);
+                CHECK(installed->ReadAllBytes() == new_nca.bytes);
             }
+            const auto nca_dir = test.root->GetDirectoryRelative(NcaDirName(new_nca.id));
+            REQUIRE(nca_dir != nullptr);
+            {
+                const auto files = nca_dir->GetFiles();
+                REQUIRE(files.size() == 1);
+                CHECK(files[0]->GetName() ==
+                      fmt::format("{}.nca", Common::HexToString(new_nca.id, false)));
+            }
+            CHECK(test.root->GetFiles().empty());
             CHECK(test.root->GetDirectoryRelative(old_path) == nullptr);
 
             const auto entry = test.cache.GetEntryRaw(TitleId, ContentRecordType::Program);
@@ -428,10 +448,12 @@ TEST_CASE("A failed NCA replace keeps the installed copy and reports failure",
                                                   short_write ? short_copy : failing_copy) ==
                           InstallResult::ErrorCopyFailed);
 
-                    const auto entry = test.cache.GetEntryRaw(TitleId,
-                                                              ContentRecordType::Program);
-                    REQUIRE(entry != nullptr);
-                    CHECK(entry->ReadAllBytes() == old_nca.bytes);
+                    {
+                        const auto entry = test.cache.GetEntryRaw(TitleId,
+                                                                  ContentRecordType::Program);
+                        REQUIRE(entry != nullptr);
+                        CHECK(entry->ReadAllBytes() == old_nca.bytes);
+                    }
                     const bool is_folder = layout == Layout::FolderSingle ||
                                            layout == Layout::FolderSplit ||
                                            layout == Layout::FlatFolderSplit;
@@ -650,6 +672,60 @@ TEST_CASE("Multiprogram update upgrade replaces the sub-patch record and restore
         REQUIRE(records.size() == 1);
         CHECK(records[0].nca_id == old_id);
     }
+}
+
+TEST_CASE("A failed multiprogram update restores the sub-patch record when later content fails",
+          "[core][file_sys][nand_install]") {
+    constexpr u64 Base = 0x0100ABCD00010000ULL;
+    constexpr u64 Update = Base | 0x800;
+    constexpr u64 SubTitle = Update + 1;
+    const auto old_update = MakeSubPatchUpdate(Update, SubTitle, 0x20000, 'e', '5', 0x11);
+    const auto new_update = MakeSubPatchUpdate(Update, SubTitle, 0x30000, 'f', '6', 0x22, '7');
+    const auto old_sub_id = Common::HexStringToArray<16>(std::string(32, '5'));
+    const auto new_sub_id = Common::HexStringToArray<16>(std::string(32, '6'));
+    const auto new_extra_id = Common::HexStringToArray<16>(std::string(32, '7'));
+    const auto old_sub_path = NcaRelativePath(old_sub_id, false, true, false);
+    const auto new_sub_path = NcaRelativePath(new_sub_id, false, true, false);
+    const auto new_extra_path = NcaRelativePath(new_extra_id, false, true, false);
+
+    const Tests::TempDir temp{"lichii-registered-subpatch-late"};
+    TestCache test{temp};
+    REQUIRE(ContentManager::InstallContainer(test.cache, old_update.container, &VfsRawCopy) ==
+            ContentManager::InstallResult::Success);
+    REQUIRE(test.cache.GetEntryRaw(SubTitle, ContentRecordType::Program) != nullptr);
+
+    int copies = 0;
+    const auto fail_third_copy = [&copies](const VirtualFile& src, const VirtualFile& dest,
+                                           std::size_t block_size) {
+        if (++copies <= 2) {
+            return VfsRawCopy(src, dest, block_size);
+        }
+        if (!dest->Resize(src->GetSize())) {
+            return false;
+        }
+        std::vector<u8> partial(std::min<std::size_t>(src->GetSize(), 16), 0xEE);
+        dest->Write(partial.data(), partial.size(), 0);
+        return false;
+    };
+    CHECK(ContentManager::InstallContainer(test.cache, new_update.container,
+                                           VfsCopyFunction{fail_third_copy}) ==
+          ContentManager::InstallResult::Failure);
+
+    const auto entry = test.cache.GetEntryRaw(SubTitle, ContentRecordType::Program);
+    REQUIRE(entry != nullptr);
+    CHECK(entry->ReadAllBytes() == old_update.sub_nca);
+    CHECK(test.root->GetFileRelative(old_sub_path) != nullptr);
+    CHECK(test.root->GetFileRelative(new_sub_path) == nullptr);
+    CHECK(test.root->GetFileRelative(new_extra_path) == nullptr);
+    const auto meta_dir = test.root->GetDirectoryRelative("yuzu_meta");
+    REQUIRE(meta_dir != nullptr);
+    const auto persisted = meta_dir->GetFile(old_update.record_name);
+    REQUIRE(persisted != nullptr);
+    const CNMT persisted_cnmt{persisted};
+    const auto records = persisted_cnmt.GetContentRecords();
+    REQUIRE(records.size() == 1);
+    CHECK(records[0].nca_id == old_sub_id);
+    CHECK(test.cache.GetEntryVersion(Update) == 0x20000);
 }
 
 TEST_CASE("Standalone NCA install replaces a folder NCA and keeps it when cancelled",

@@ -1023,7 +1023,13 @@ InstallResult RegisteredCache::InstallMeta(const NSP& nsp, const NCA& meta_nca,
         NcaID id;
         bool preexisting = false;
     };
+    struct SubPatchMeta {
+        std::string name;
+        bool had_old = false;
+        std::vector<u8> old_bytes;
+    };
     std::vector<InstalledNca> installed;
+    std::vector<SubPatchMeta> sub_meta_snapshots;
     std::vector<std::string> written_meta_files;
 
     const auto rollback_new = [this, &installed] {
@@ -1032,6 +1038,25 @@ InstallResult RegisteredCache::InstallMeta(const NSP& nsp, const NCA& meta_nca,
                 DeleteAllExistingNcas(dir, it->id);
             }
         }
+    };
+    const auto restore_sub_meta = [this, &sub_meta_snapshots] {
+        if (sub_meta_snapshots.empty()) {
+            return;
+        }
+        const auto meta_dir = dir->CreateDirectoryRelative("yuzu_meta");
+        for (auto it = sub_meta_snapshots.rbegin(); it != sub_meta_snapshots.rend(); ++it) {
+            if (meta_dir->GetFile(it->name) != nullptr) {
+                meta_dir->DeleteFile(it->name);
+            }
+            if (it->had_old) {
+                if (const auto out = meta_dir->CreateFile(it->name)) {
+                    out->Resize(it->old_bytes.size());
+                    out->Write(it->old_bytes.data(), it->old_bytes.size(), 0);
+                    out->Flush();
+                }
+            }
+        }
+        Refresh();
     };
     const auto install_nca = [this, &copy, overwrite_if_exists,
                               &installed](const NCA& nca, const NcaID& id) {
@@ -1059,53 +1084,44 @@ InstallResult RegisteredCache::InstallMeta(const NSP& nsp, const NCA& meta_nca,
         const auto nca = GetNCAFromNSPForID(nsp, record.nca_id);
         if (nca == nullptr) {
             rollback_new();
+            restore_sub_meta();
             return InstallResult::ErrorCopyFailed;
         }
         if (nca->GetStatus() == Loader::ResultStatus::ErrorMissingBKTRBaseRomFS &&
             nca->GetTitleId() != title_id) {
             // Create fake cnmt for patch to multiprogram application
             const bool preexisting = FindExistingNca(dir, record.nca_id).has_value();
-            const auto sub_meta_name = GetCNMTName(cnmt.GetType(), nca->GetTitleId());
-            std::vector<u8> old_sub_meta;
-            bool had_old_sub_meta = false;
+            SubPatchMeta snapshot;
+            snapshot.name = GetCNMTName(cnmt.GetType(), nca->GetTitleId());
             if (const auto meta_dir = dir->GetDirectoryRelative("yuzu_meta")) {
-                if (const auto file = meta_dir->GetFile(sub_meta_name)) {
-                    old_sub_meta = file->ReadAllBytes();
-                    had_old_sub_meta = true;
+                if (const auto file = meta_dir->GetFile(snapshot.name)) {
+                    snapshot.old_bytes = file->ReadAllBytes();
+                    snapshot.had_old = true;
                     const CNMT old_sub_cnmt{file};
                     for (const auto& old_record : old_sub_cnmt.GetContentRecords()) {
                         old_ids.push_back(old_record.nca_id);
                     }
                 }
-                if (had_old_sub_meta) {
-                    meta_dir->DeleteFile(sub_meta_name);
+                if (snapshot.had_old) {
+                    meta_dir->DeleteFile(snapshot.name);
                 }
             }
+            sub_meta_snapshots.push_back(std::move(snapshot));
             const auto sub_nca_result =
                 InstallEntry(*nca, cnmt.GetHeader(), record, overwrite_if_exists, copy);
             if (sub_nca_result != InstallResult::Success) {
                 rollback_new();
-                const auto meta_dir = dir->CreateDirectoryRelative("yuzu_meta");
-                if (meta_dir->GetFile(sub_meta_name) != nullptr) {
-                    meta_dir->DeleteFile(sub_meta_name);
-                }
-                if (had_old_sub_meta) {
-                    if (const auto out = meta_dir->CreateFile(sub_meta_name)) {
-                        out->Resize(old_sub_meta.size());
-                        out->Write(old_sub_meta.data(), old_sub_meta.size(), 0);
-                        out->Flush();
-                    }
-                }
-                Refresh();
+                restore_sub_meta();
                 return sub_nca_result;
             }
             installed.push_back({record.nca_id, preexisting});
-            written_meta_files.push_back(sub_meta_name);
+            written_meta_files.push_back(sub_meta_snapshots.back().name);
             continue;
         }
         const auto nca_result = install_nca(*nca, record.nca_id);
         if (nca_result != InstallResult::Success) {
             rollback_new();
+            restore_sub_meta();
             return nca_result;
         }
     }
