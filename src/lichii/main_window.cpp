@@ -981,6 +981,7 @@ MainWindow::MainWindow(bool has_broken_vulkan)
 }
 
 MainWindow::~MainWindow() {
+    QtCommon::Content::SetScanPause({});
     // closeEvent stops the game first, but the event loop can also end without it, such as by an
     // exception. The game's threads use the render window and the input engines until they stop.
     if (QtCommon::emu_thread != nullptr) {
@@ -1477,6 +1478,7 @@ void MainWindow::InitializeWidgets() {
 
     game_list = new GameList(QtCommon::vfs, QtCommon::provider.get(), *play_time_manager,
                              *QtCommon::system, this);
+    QtCommon::Content::SetScanPause([this] { return game_list->PauseScanAndWait(); });
     game_list_placeholder = new GameListPlaceholder(this);
     ui->menu_View->removeAction(ui->action_Show_Filter_Bar);
     ui->action_Show_Filter_Bar->setCheckable(false);
