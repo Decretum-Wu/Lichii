@@ -212,10 +212,9 @@ try
     , swapchain(PresentationSurface(),
                 device,
                 scheduler,
-               render_window.GetFramebufferLayout().width,
-               render_window.GetFramebufferLayout().height,
-               ChooseOutputFormat(device.GetPhysical(), *surface,
-                                  render_window.GetWindowInfo().render_surface))
+                render_window.GetFramebufferLayout(),
+                ChooseOutputFormat(device.GetPhysical(), *surface,
+                                   render_window.GetWindowInfo().render_surface))
     , present_manager(instance,
                       render_window,
                       device,

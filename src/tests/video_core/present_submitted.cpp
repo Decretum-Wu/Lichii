@@ -118,7 +118,7 @@ TEST_CASE("Externally submitted frames retire on the presentation fence",
     MemoryAllocator allocator{*device};
     StateTracker tracker;
     Scheduler scheduler{*device, tracker};
-    Swapchain swapchain{*surface, *device, scheduler, 64, 64};
+    Swapchain swapchain{*surface, *device, scheduler, window.GetFramebufferLayout()};
     PresentManager presenter{instance, window, *device, allocator, scheduler, swapchain, surface};
     const size_t capacity = presenter.FreeFrames();
     auto& dld = const_cast<vk::DeviceDispatch&>(device->GetDispatchLoader());
