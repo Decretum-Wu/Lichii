@@ -628,12 +628,14 @@ TEST_CASE("A container install keeps the installed title until the replacement s
                         NcaRelativePath(new_content_id, false, true, false);
                     if (fail_at != 0) {
                         CHECK(result == ContentManager::InstallResult::Failure);
-                        const auto kept_meta = test.root->GetFileRelative(old_meta_path);
-                        const auto kept_content = test.root->GetFileRelative(old_content_path);
-                        REQUIRE(kept_meta != nullptr);
-                        REQUIRE(kept_content != nullptr);
-                        CHECK(kept_meta->ReadAllBytes() == old_title.meta_bytes);
-                        CHECK(kept_content->ReadAllBytes() == old_title.content_bytes);
+                        {
+                            const auto kept_meta = test.root->GetFileRelative(old_meta_path);
+                            const auto kept_content = test.root->GetFileRelative(old_content_path);
+                            REQUIRE(kept_meta != nullptr);
+                            REQUIRE(kept_content != nullptr);
+                            CHECK(kept_meta->ReadAllBytes() == old_title.meta_bytes);
+                            CHECK(kept_content->ReadAllBytes() == old_title.content_bytes);
+                        }
                         CHECK(test.root->GetFileRelative(new_meta_path) == nullptr);
                         CHECK(test.root->GetFileRelative(new_content_path) == nullptr);
                         test.cache.Refresh();
@@ -647,13 +649,15 @@ TEST_CASE("A container install keeps the installed title until the replacement s
                         CHECK(result == ContentManager::InstallResult::Overwrite);
                         CHECK(test.root->GetFileRelative(old_meta_path) == nullptr);
                         CHECK(test.root->GetFileRelative(old_content_path) == nullptr);
-                        const auto installed_meta = test.root->GetFileRelative(new_meta_path);
-                        const auto installed_content =
-                            test.root->GetFileRelative(new_content_path);
-                        REQUIRE(installed_meta != nullptr);
-                        REQUIRE(installed_content != nullptr);
-                        CHECK(installed_meta->ReadAllBytes() == new_title.meta_bytes);
-                        CHECK(installed_content->ReadAllBytes() == new_title.content_bytes);
+                        {
+                            const auto installed_meta = test.root->GetFileRelative(new_meta_path);
+                            const auto installed_content =
+                                test.root->GetFileRelative(new_content_path);
+                            REQUIRE(installed_meta != nullptr);
+                            REQUIRE(installed_content != nullptr);
+                            CHECK(installed_meta->ReadAllBytes() == new_title.meta_bytes);
+                            CHECK(installed_content->ReadAllBytes() == new_title.content_bytes);
+                        }
                         REQUIRE(test.cache.HasEntry(Update, ContentRecordType::Meta));
                         CHECK(test.cache.GetEntryVersion(Update) == 0x20000);
                         const auto entry =
@@ -841,9 +845,12 @@ TEST_CASE("Two patch NCAs of one sub-title keep both records and restore the old
             ContentManager::InstallResult::Success);
     const auto meta_dir = test.root->GetDirectoryRelative("yuzu_meta");
     REQUIRE(meta_dir != nullptr);
-    const auto old_meta_file = meta_dir->GetFile(old_update.record_name);
-    REQUIRE(old_meta_file != nullptr);
-    const auto old_meta_bytes = old_meta_file->ReadAllBytes();
+    std::vector<u8> old_meta_bytes;
+    {
+        const auto old_meta_file = meta_dir->GetFile(old_update.record_name);
+        REQUIRE(old_meta_file != nullptr);
+        old_meta_bytes = old_meta_file->ReadAllBytes();
+    }
 
     SECTION("both records are kept") {
         CHECK(ContentManager::InstallContainer(test.cache, new_update.container, &VfsRawCopy) ==
@@ -1002,9 +1009,11 @@ TEST_CASE("Temporary and backup files from an interrupted replace are ignored an
             REQUIRE(nca.GetStatus() == Loader::ResultStatus::Success);
             CHECK(test.cache.InstallEntry(nca, TitleType::Application, true, &VfsRawCopy) ==
                   InstallResult::Success);
-            const auto installed = test.root->GetFileRelative(canonical_path);
-            REQUIRE(installed != nullptr);
-            CHECK(installed->ReadAllBytes() == new_nca.bytes);
+            {
+                const auto installed = test.root->GetFileRelative(canonical_path);
+                REQUIRE(installed != nullptr);
+                CHECK(installed->ReadAllBytes() == new_nca.bytes);
+            }
             const auto entry = test.cache.GetEntryRaw(TitleId, ContentRecordType::Program);
             REQUIRE(entry != nullptr);
             CHECK(entry->ReadAllBytes() == new_nca.bytes);
@@ -1027,9 +1036,11 @@ TEST_CASE("A backed-up sub-patch metadata file is ignored and cleaned on reinsta
             ContentManager::InstallResult::Success);
     const auto meta_dir = test.root->GetDirectoryRelative("yuzu_meta");
     REQUIRE(meta_dir != nullptr);
-    const auto old_file = meta_dir->GetFile(update.record_name);
-    REQUIRE(old_file != nullptr);
-    REQUIRE(old_file->Rename(update.record_name + ".bak"));
+    {
+        const auto old_file = meta_dir->GetFile(update.record_name);
+        REQUIRE(old_file != nullptr);
+        REQUIRE(old_file->Rename(update.record_name + ".bak"));
+    }
 
     RegisteredCache restarted{test.root};
     CHECK(restarted.HasEntry(Update, ContentRecordType::Meta));
