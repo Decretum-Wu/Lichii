@@ -1450,6 +1450,68 @@ private slots:
         }
     }
 
+    void SaveFoldersPersistence() {
+        using namespace Common::FS;
+        QTemporaryDir temp;
+        QVERIFY(temp.isValid());
+        const std::filesystem::path root{temp.path().toStdU16String()};
+        const auto eden = GetEdenPath(EdenPath::EdenDir);
+        const auto config_dir = GetEdenPath(EdenPath::ConfigDir);
+        const auto nand = GetEdenPath(EdenPath::NANDDir);
+        const auto saves = GetEdenPath(EdenPath::SaveDir);
+        auto& backups = UISettings::values.save_backup_folder;
+        SCOPE_EXIT {
+            backups.SetValue({});
+            Config::SetSaveDirectory(PathToUTF8String(saves));
+            SetEdenPath(EdenPath::EdenDir, eden);
+            SetEdenPath(EdenPath::ConfigDir, config_dir);
+            SetEdenPath(EdenPath::NANDDir, nand);
+        };
+        for (const auto* const folder : {"config", "drive", "nand"}) {
+            QVERIFY(std::filesystem::create_directories(root / folder));
+        }
+        SetEdenPath(EdenPath::EdenDir, root);
+        SetEdenPath(EdenPath::ConfigDir, root / "config");
+        SetEdenPath(EdenPath::NANDDir, root / "nand");
+        Common::FS::ProfileMigration::MarkFresh(FrontendCommon::ProfileImportStateDirectory());
+        const auto drive = PathToUTF8String(root / "drive");
+        const auto file = root / "config" / "qt-config.ini";
+        const auto stored = root / "stored.ini";
+        {
+            QtConfig config{"qt-config", Config::ConfigType::GlobalConfig};
+            Config::SetSaveDirectory(drive);
+            backups.SetValue(drive + "/backups");
+            config.SaveFolders();
+            // What a crash right after this leaves.
+            QVERIFY(std::filesystem::copy_file(file, stored));
+        }
+        const auto load_stored = [&] {
+            std::filesystem::copy_file(stored, file,
+                                       std::filesystem::copy_options::overwrite_existing);
+            backups.SetValue({});
+        };
+        load_stored();
+        {
+            QtConfig config{"qt-config", Config::ConfigType::GlobalConfig};
+            QCOMPARE(backups.GetValue(), drive + "/backups");
+            QVERIFY(GetEdenPath(EdenPath::SaveDir) == root / "drive");
+            QVERIFY(Config::MissingSaveDirectory().empty());
+        }
+
+        // Without the drive Lichii uses its own folder, and the choice survives storing.
+        std::filesystem::rename(root / "drive", root / "unplugged");
+        for (int start = 0; start < 2; ++start) {
+            QtConfig config{"qt-config", Config::ConfigType::GlobalConfig};
+            QCOMPARE(Config::MissingSaveDirectory(), drive);
+            QVERIFY(GetEdenPath(EdenPath::SaveDir) == GetEdenPath(EdenPath::NANDDir));
+            QVERIFY(!Config::FindSaveDirectoryAgain());
+        }
+        std::filesystem::rename(root / "unplugged", root / "drive");
+        QVERIFY(Config::FindSaveDirectoryAgain());
+        QVERIFY(GetEdenPath(EdenPath::SaveDir) == root / "drive");
+        QVERIFY(Config::MissingSaveDirectory().empty());
+    }
+
     void ShowConsoleBadgesPersistence() {
         QTemporaryDir temp_dir;
         QVERIFY(temp_dir.isValid());

@@ -118,7 +118,9 @@ void QtConfig::SaveAutomaticReportsNumbersTold() {
 
 void QtConfig::SaveFolders() {
     BeginGroup(Settings::TranslateCategory(Settings::Category::Ui));
+    BeginGroup(Settings::TranslateCategory(Settings::Category::Paths));
     WriteSettingGeneric(&UISettings::values.save_backup_folder);
+    EndGroup();
     EndGroup();
     SaveDataStorageValues();
     WriteToIni();

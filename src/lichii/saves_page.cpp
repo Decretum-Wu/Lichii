@@ -2195,10 +2195,10 @@ MissingSaves AskAboutMissingSaves(QWidget* parent, const QString& folder) {
                      .tint = Color::Warning(),
                      .title = SavesList::tr("The save folder is gone"),
                      .text = SavesList::tr("%1 can't be found. Is a drive unplugged?").arg(folder),
-                     .safe = SavesList::tr("Without it the game doesn't have your progress. If you "
-                                           "play anyway, Lichii uses the default save folder."),
                      .choices = {SavesList::tr("Look again"), SavesList::tr("Choose the folder"),
                                  SavesList::tr("Play anyway")},
+                     .note = SavesList::tr("Without it the game doesn't have your progress. If you "
+                                           "play anyway, Lichii uses the default save folder."),
                      .width = 500});
     switch (picked) {
     case 0:
