@@ -103,8 +103,8 @@ inline bool NeedsViewportFixup(const Tegra::Engines::Maxwell3D::Regs& regs,
 /// For a viewport beyond the limits: make `rect` a legal viewport that covers the same pixels of
 /// any render target, and return the clip space transform (sx, sy, ox, oy) that draws through it
 /// (ViewportFixupLayout). Only an axis beyond the limits is refitted. Pixels left of or above 0
-/// don't exist, so its legal viewport starts at the guest's start or at 0 (at -1 when the guest's
-/// lies wholly before 0, to draw nothing), and it ends at the guest's end or where the limits do.
+/// don't exist, so start at the guest's start or at 0. If less than one pixel remains, put the
+/// extra width or height before 0 so the far clip edge doesn't move into the framebuffer.
 inline std::optional<std::array<f32, 4>> FitViewport(ViewportRect& rect,
                                                      const ViewportLimits& limits) {
     if (!ExceedsLimits(rect, limits)) {
@@ -129,7 +129,7 @@ inline std::optional<std::array<f32, 4>> FitViewport(ViewportRect& rect,
             high <= bounds_max) {
             return Axis{.origin = origin, .extent = extent, .scale = 1.0f, .offset = 0.0f};
         }
-        const double first_pixel = high > 0.0 ? 0.0 : -1.0;
+        const double first_pixel = std::clamp(high - 1.0, -1.0, 0.0);
         const double new_low =
             std::clamp(low, (std::max)(first_pixel, bounds_min), bounds_max - 1.0);
         const double new_high =

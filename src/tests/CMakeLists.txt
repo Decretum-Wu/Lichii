@@ -390,6 +390,7 @@ add_executable(tests
     video_core/vk_depth_stencil_transfer.cpp
     video_core/vk_framebuffer_clear.cpp
     video_core/vk_alpha_coverage_state.cpp
+    video_core/viewport_fixup.cpp
     video_core/window_filters.cpp
     video_core/vk_depth_reinterpret.cpp
     video_core/line_rasterization.cpp
