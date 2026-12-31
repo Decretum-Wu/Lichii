@@ -209,7 +209,7 @@ private slots:
 
     void deletedSaveComesBackInItsLayout() {
         // A game with several programs asks for its own id and opens the newer layout first.
-        const auto user = world->saves / "user" / "save";
+        const auto user = NativePath(world->saves, PathUsage::Tree) / "user" / "save";
         const std::vector<std::pair<Files::SaveKey, fs::path>> newer{
             {{0x0400F2C0115B6000, Mila},
              user / "account" / "ffeeddccbbaa99887766554433221100" / "0400F2C0115B6000" / "0"},

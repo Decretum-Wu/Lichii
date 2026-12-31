@@ -1474,7 +1474,7 @@ private slots:
         SetEdenPath(EdenPath::ConfigDir, root / "config");
         SetEdenPath(EdenPath::NANDDir, root / "nand");
         Common::FS::ProfileMigration::MarkFresh(FrontendCommon::ProfileImportStateDirectory());
-        const auto drive = PathToUTF8String(root / "drive");
+        const auto drive = temp.path().toStdString() + "/drive";
         const auto file = root / "config" / "qt-config.ini";
         const auto stored = root / "stored.ini";
         {
