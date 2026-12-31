@@ -403,10 +403,11 @@ s64 ToUnixNanoseconds(fs::file_time_type time) {
 }
 
 fs::file_time_type FromUnixNanoseconds(s64 time) {
-    const std::chrono::sys_time<std::chrono::nanoseconds> system{std::chrono::nanoseconds{time}};
+    // In the file clock's own steps: Windows counts from 1601, which nanoseconds can't reach.
+    const std::chrono::sys_time<fs::file_time_type::duration> system{
+        std::chrono::duration_cast<fs::file_time_type::duration>(std::chrono::nanoseconds{time})};
 #ifdef _MSC_VER
-    return std::chrono::time_point_cast<fs::file_time_type::duration>(
-        std::chrono::clock_cast<std::chrono::file_clock>(system));
+    return std::chrono::clock_cast<std::chrono::file_clock>(system);
 #else
     return std::chrono::time_point_cast<fs::file_time_type::duration>(
         fs::file_time_type::clock::from_sys(system));
