@@ -2943,7 +2943,8 @@ void MainWindow::UpdateMenuState() {
         action->setEnabled(is_firmware_available && !emulation_running);
     }
 
-    ui->action_Capture_Screenshot->setEnabled(emulation_running && !is_paused);
+    ui->action_Capture_Screenshot->setEnabled(emulation_running && !is_paused &&
+                                              !QtCommon::system->IsShuttingDown());
 
     if (emulation_running && is_paused) {
         ui->action_Pause->setText(tr("&Continue"));
@@ -3991,6 +3992,7 @@ bool MainWindow::OnShutdownBegin() {
     if (!emulation_running) {
         return false;
     }
+    ui->action_Capture_Screenshot->setEnabled(false);
 
     // Closing Lichii itself (e.g. Alt+F4) leaves from fullscreen; only Stop returns to the list.
     if ((ui->action_Fullscreen->isChecked() || ingame_fullscreen) && !close_pending) {
@@ -8167,8 +8169,10 @@ void MainWindow::OnCreateHomeMenuApplicationMenuShortcut() {
 }
 
 void MainWindow::OnCaptureScreenshot() {
-    if (QtCommon::emu_thread == nullptr || !QtCommon::emu_thread->IsRunning())
+    if (!QtCommon::emu_thread || !QtCommon::emu_thread->IsRunning() ||
+        QtCommon::system->IsShuttingDown()) {
         return;
+    }
 
     const u64 title_id = QtCommon::system->GetApplicationProcessProgramID();
     const auto screenshot_path =
