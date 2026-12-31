@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include <atomic>
 #include <chrono>
 #include <filesystem>
 #include <functional>
@@ -112,7 +113,8 @@ std::filesystem::file_time_type FromUnixNanoseconds(s64 time);
 std::filesystem::path FromUtf8(std::string_view path);
 /// Whether an entry of a backup stays inside the save.
 bool IsSafeRelative(std::string_view path);
-/// Waits until the disk has a file or the entries of a folder.
+/// Waits until the disk has a file or the entries of a folder. True as well where the file system
+/// can't do that for folders: there a power cut right after a change can still undo it.
 bool Sync(const std::filesystem::path& path, bool folder);
 bool WriteDurably(const std::filesystem::path& path, std::string_view text);
 
@@ -127,8 +129,9 @@ public:
     FileLock& operator=(FileLock&& other) noexcept;
 
     Outcome Try(const std::filesystem::path& path, bool exclusive);
+    /// Stops waiting when `cancel` becomes true.
     Outcome TryFor(const std::filesystem::path& path, bool exclusive,
-                   std::chrono::milliseconds wait);
+                   std::chrono::milliseconds wait, const std::atomic_bool* cancel = nullptr);
     void Unlock();
 
 private:
@@ -170,21 +173,27 @@ public:
     Replacement(const Replacement&) = delete;
     Replacement& operator=(const Replacement&) = delete;
 
-    /// `backup` is the finished backup of the current save, or empty if there is no save.
+    /// `backup` is the finished backup of the current save, or empty if there is no save, and
+    /// `current` is what it holds: a save that changed since then stays.
     /// Without `remove`, Staging() is an empty folder afterwards for the new save.
     Error Begin(const std::filesystem::path& state, const Save& save,
-                const std::filesystem::path& backup, bool remove);
+                const std::filesystem::path& backup, const Tree& current, bool remove);
     const std::filesystem::path& Staging() const {
         return staging;
     }
-    /// `current` is what was backed up: a save that changed since then stays.
-    Error Commit(const Tree& current);
+    Error Commit();
 
 private:
+    bool WriteRecord(bool checked) const;
+    Error PutBack(const Error& error);
+
     std::filesystem::path journal;
     std::filesystem::path live;
     std::filesystem::path staging;
     std::filesystem::path old;
+    std::filesystem::path backup;
+    u64 title_id = 0;
+    Tree current;
     bool remove = false;
     bool active = false;
 };
@@ -198,5 +207,7 @@ Error RepairTitle(const std::filesystem::path& state, u64 title_id);
 /// Tests stop a replacement at each of its steps.
 void SetStepHookForTest(std::function<void(std::string_view step)> hook);
 void ReachedStep(std::string_view step);
+/// Tests let a sync fail: the hook returns the errno, or 0 to sync as usual.
+void SetSyncHookForTest(std::function<int(const std::filesystem::path& path, bool folder)> hook);
 
 } // namespace FrontendCommon::SaveFiles

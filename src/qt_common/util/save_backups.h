@@ -91,11 +91,11 @@ Outcome Delete(const Folders& folders, const Save& save, std::size_t keep);
 
 Error Change(const Folders& folders, const SaveKey& key, const std::string& id,
              const std::string& name, bool pinned);
-/// Refuses to delete the only version of a save that is gone.
+/// Refuses to delete the only whole version of a save that is gone.
 Error Remove(const Folders& folders, const Save& save, const std::string& id);
 
 Usage Measure(const Folders& folders);
-/// Keeps the newest version of each save and the pinned ones.
+/// Keeps the newest whole version of each save and the pinned ones.
 Error FreeUp(const Folders& folders);
 /// Copies all versions, checks the copies, calls `moved`, and then removes the old ones.
 Error Move(const Folders& folders, const std::filesystem::path& to,
@@ -131,8 +131,11 @@ public:
     /// Call this before the first instruction of the game. Gives the copy this much time, then
     /// gives it up, so that the game can start.
     bool WaitForCopy(std::chrono::milliseconds limit, std::stop_token stop = {});
-    /// A program that starts inside the session, such as a game from the HOME Menu.
+    /// A program that is about to start inside the session, such as a game from the HOME Menu.
+    /// Copies its save first, and gives that ten seconds.
     void AddTitle(u64 title_id);
+    /// Whether this game ran in the session.
+    bool Includes(u64 title_id);
     /// Call this after the game has closed all its files. Takes as long as the backup, but the game
     /// can start again as soon as `copied_after` is called.
     PlayReport Finish(const std::function<void()>& copied_after = {});
@@ -140,17 +143,26 @@ public:
     void Cancel();
 
 private:
+    /// One start of a game, with its backup before it.
+    struct Launch {
+        u64 title_id = 0;
+        FrontendCommon::SaveFiles::GameLock lock;
+        bool copied = false;
+        /// Of this backup only: one that took too long says nothing about the one after playing.
+        std::atomic_bool cancelled{false};
+        std::thread worker;
+    };
+
     explicit PlaySession(Options options);
-    void BackUpBefore();
+    Launch& Start(u64 title_id, FrontendCommon::SaveFiles::GameLock lock);
+    void BackUpBefore(Launch& launch);
+    bool WaitFor(Launch& launch, std::chrono::milliseconds limit, std::stop_token stop);
 
     Options options;
-    std::vector<std::pair<u64, FrontendCommon::SaveFiles::GameLock>> locks;
-    std::thread worker;
-    std::atomic_bool cancelled{false};
+    std::vector<std::unique_ptr<Launch>> launches;
     std::atomic_bool given_up{false};
     std::mutex mutex;
     std::condition_variable_any copied_cv;
-    bool copied = false;
 };
 
 } // namespace QtCommon::SaveBackups
