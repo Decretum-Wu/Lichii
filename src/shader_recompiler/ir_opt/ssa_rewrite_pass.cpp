@@ -256,13 +256,15 @@ public:
     }
 
     void SealBlock(IR::Block* block) {
-        const auto it{incomplete_phis.find(block)};
-        if (it != incomplete_phis.end()) {
-            for (auto& pair : it->second) {
-                auto& variant{pair.first};
-                auto& phi{pair.second};
-                std::visit([&](auto& variable) { AddPhiOperands(variable, *phi, block); }, variant);
-            }
+        boost::container::flat_map<Variant, IR::Inst*> phis;
+        if (const auto it{incomplete_phis.find(block)}; it != incomplete_phis.end()) {
+            phis = std::move(it->second);
+            incomplete_phis.erase(it);
+        }
+        for (auto& pair : phis) {
+            auto& variant{pair.first};
+            auto& phi{pair.second};
+            std::visit([&](auto& variable) { AddPhiOperands(variable, *phi, block); }, variant);
         }
         block->SsaSeal();
     }
