@@ -76,6 +76,19 @@ TEST_CASE("A crash leaves a whole record", "[common][crash_record]") {
     }
 }
 
+TEST_CASE("An uncaught bad_alloc on an unnamed thread is out of memory",
+          "[common][crash_record]") {
+    const std::string record = RecordOf("bad_alloc_unnamed");
+    INFO(record);
+    CHECK(Has(record, "kind out_of_memory\n"));
+#ifdef _WIN32
+    CHECK(Has(record, "code abort()\n"));
+#else
+    CHECK(Has(record, "code SIGABRT\n"));
+#endif
+    CHECK(record.ends_with("\nend\n"));
+}
+
 TEST_CASE("A crash record has the memory numbers", "[common][crash_record]") {
     for (const auto& [how, refused] :
          {std::tuple{"abort", ""}, std::tuple{"recovered", ""},

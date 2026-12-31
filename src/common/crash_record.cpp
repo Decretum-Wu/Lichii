@@ -289,23 +289,40 @@ void OnSignal(int number, siginfo_t* info, void* raw_context) {
 /// memory, so the record and the next start's report say so. Rethrowing the exception_ptr allocates
 /// nothing.
 void OnTerminate() {
+    NoteTerminatingException();
+    std::abort();
+}
+
+} // Anonymous namespace
+
+void NoteTerminatingException() noexcept {
+    // A known refusal is already recorded. Do not rethrow its exception: the MSVC runtime may copy
+    // it, and a destructor that clears the flag would lose the refusal.
+    if (memory_error) {
+        return;
+    }
+    bool bad_alloc = false;
     try {
         if (const std::exception_ptr error = std::current_exception()) {
             try {
                 std::rethrow_exception(error);
             } catch (const std::bad_alloc&) {
-                if (!memory_error) {
-                    memory_error = MemoryNumbers::Refused{};
-                }
+                bad_alloc = true;
             } catch (...) {
             }
         }
     } catch (...) {
     }
-    std::abort();
+    if (bad_alloc) {
+        memory_error = MemoryNumbers::Refused{};
+    }
 }
 
-} // Anonymous namespace
+void InstallThreadHandler() {
+#ifdef _WIN32
+    std::set_terminate(OnTerminate);
+#endif
+}
 
 void InstallHandlers() {
     std::set_terminate(OnTerminate);

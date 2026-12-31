@@ -129,6 +129,10 @@ int main(int argc, char** argv) {
         Common::CrashRecord::Disable();
         std::abort();
     }
+    if (how == "bad_alloc_unnamed") {
+        std::thread{[&] { Fail("bad_alloc"); }}.join();
+        return 0;
+    }
     std::thread{[&] {
         Common::SetCurrentThreadName("GPU");
         Fail(how == "game" ? "segv" : how);

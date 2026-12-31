@@ -11,6 +11,8 @@ A small anonymized report that Lichii sends by itself when a game crashes or doe
 | Memory request failed | An uncaught `std::bad_alloc` or `vk::Exception` about memory | Yes | Yes, with glibc | No |
 | The game didn't start, also because of an exception (`System::TryLoad`) | `MainWindow::LoadROM` | Yes | Yes | Yes |
 
+On Windows `std::set_terminate` applies only to the calling thread, so Lichii also installs its terminate handler where it names a thread, and the abort handler inspects the terminating exception on the failing thread (`CrashRecord::NoteTerminatingException`). A `std::bad_alloc` that ends any thread through Lichii's abort handler is therefore recorded as out of memory, including on threads Lichii did not create; a `std::bad_alloc` that is caught and recovered from leaves no mark.
+
 A lost device has the code `queries_missing` when no driver call returned the loss: the GPU passed the work that writes occlusion queries, but their results were still missing 1 s later (`SamplesQueryBank::Sync`).
 
 A missing key and a bad game file are not reported. Freezes are only measured for now: see [Freezes](#freezes).
