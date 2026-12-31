@@ -138,6 +138,8 @@ CREATE TABLE IF NOT EXISTS replies (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     report_id TEXT NOT NULL REFERENCES reports(id) ON DELETE CASCADE,
     text TEXT NOT NULL,
+    -- the answer that players could read when it came in
+    answer TEXT NOT NULL,
     created_at INTEGER NOT NULL
 ) STRICT;
 CREATE INDEX IF NOT EXISTS replies_report ON replies(report_id);

@@ -98,6 +98,20 @@ func TestRepeatedReplyIsSavedOnce(t *testing.T) {
 	s.wantReplies(problem, "Yes", "Yes")
 }
 
+func TestSameWordsToAnotherProblemsAnswer(t *testing.T) {
+	s := startServer(t, testConfig(t.TempDir()))
+	c, asked := s.problemOf(failing(deviceLost))
+	_, moved := s.problemOf(failing(strings.ReplaceAll(deviceLost, "vk_scheduler", "vk_swapchain")))
+	s.set(asked, `{"answer":"Does it happen in handheld mode?"}`)
+	s.set(moved, `{"answer":"Do you use mods?"}`)
+	s.advance(time.Hour)
+	c.reply("Yes").want(200, "")
+	s.api("POST", asked+"/merge", `{"into":`+strings.TrimPrefix(moved, "/problems/")+`}`).want(200, "")
+	c.reply("Yes").want(200, "")
+	c.reply("Yes").want(200, "")
+	s.wantReplies(moved, "Yes", "Yes")
+}
+
 func TestReplyLimits(t *testing.T) {
 	s := startServer(t, testConfig(t.TempDir()))
 	c, problem := s.problemOf(failing(deviceLost))

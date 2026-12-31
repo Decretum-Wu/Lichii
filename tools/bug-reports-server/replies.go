@@ -56,12 +56,16 @@ func (s *server) takeReply(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	// The app sends a reply again when no answer came back. The same words to a newer answer are another reply.
+	// The app sends a reply again when no answer came back. The same words to another answer are another reply.
+	var problemAnswer string
+	if err := s.db.QueryRowContext(ctx, "SELECT coalesce((SELECT p.answer FROM reports r JOIN problems p ON p.id=r.problem_id WHERE r.id=?),'')",
+		u.id).Scan(&problemAnswer); err != nil {
+		return err
+	}
 	var count int
 	var repeated bool
-	if err := s.db.QueryRowContext(ctx, `SELECT count(*), coalesce(max(text=? AND created_at>=
-	    coalesce((SELECT p.answer_at FROM reports r JOIN problems p ON p.id=r.problem_id WHERE r.id=report_id),0)),0)
-	    FROM replies WHERE report_id=?`, text, u.id).Scan(&count, &repeated); err != nil {
+	if err := s.db.QueryRowContext(ctx, "SELECT count(*), coalesce(max(text=? AND answer=?),0) FROM replies WHERE report_id=?",
+		text, problemAnswer, u.id).Scan(&count, &repeated); err != nil {
 		return err
 	}
 	if repeated {
@@ -76,7 +80,7 @@ func (s *server) takeReply(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	if err := s.write(ctx, func(tx *sql.Tx) error {
-		_, err := tx.ExecContext(ctx, "INSERT INTO replies (report_id, text, created_at) VALUES (?,?,?)", u.id, text, now.Unix())
+		_, err := tx.ExecContext(ctx, "INSERT INTO replies (report_id, text, answer, created_at) VALUES (?,?,?,?)", u.id, text, problemAnswer, now.Unix())
 		return err
 	}); err != nil {
 		return err
