@@ -3739,7 +3739,6 @@ void MainWindow::BootGame(const QString& filename, Service::AM::FrontendAppletPa
     QElapsedTimer load_timer;
     load_timer.start();
     refused_guest_memory = Common::HostMemory::RefusedCommits();
-    ncz_cache_error_shown = false;
     if (!LoadROM(filename, params)) {
         bug_reporter->ClearGame();
         LOG_ERROR(Frontend, "Core load failed: elapsed_ms={}", load_timer.elapsed());
@@ -4180,9 +4179,11 @@ void MainWindow::OnEmulationStopped() {
     UndoSessionSpeedChanges();
     shutdown_timer.stop();
     emu_terminate_timer.stop();
+    u64 pending_cache_error{};
     if (QtCommon::emu_thread) {
         QtCommon::emu_thread->disconnect();
         QtCommon::emu_thread->wait();
+        pending_cache_error = QtCommon::emu_thread->ncz_cache_notice.TakeAfterJoin();
         QtCommon::emu_thread.reset();
     }
 
@@ -4279,6 +4280,9 @@ void MainWindow::OnEmulationStopped() {
     UpdateStatusButtons();
     LOG_INFO(Frontend, "Emulation cleanup completed");
     UpdateBigPictureGameplayGuard();
+    if (pending_cache_error && !close_pending) {
+        ShowNczCacheError(pending_cache_error);
+    }
     if (close_pending) {
         QTimer::singleShot(0, this, &QWidget::close);
     } else if (!boot_in_progress) {
@@ -8635,14 +8639,9 @@ void MainWindow::UpdateStatusBar() {
         return;
     }
 
-    if (!ncz_cache_error_shown) {
-        if (const u64 size = QtCommon::system->GetFileSystemController().FailedNczCacheSize()) {
-            ncz_cache_error_shown = true;
-            QTimer::singleShot(0, QtCommon::emu_thread.get(), [this, size] {
-                ShowNczCacheError(size);
-            });
-        }
-    }
+    QtCommon::emu_thread->ncz_cache_notice.Queue(
+        QtCommon::system->GetFileSystemController().FailedNczCacheSize(),
+        [this](u64 size) { ShowNczCacheError(size); });
 
     // Most games stop without a message when an allocation fails: say why, once per game.
     constexpr u64 Told = ~u64{0};

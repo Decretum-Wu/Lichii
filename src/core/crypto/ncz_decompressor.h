@@ -26,7 +26,7 @@ public:
     }
 
 private:
-    u64 size{};
+    mutable u64 size{};
     u64* const previous;
 };
 

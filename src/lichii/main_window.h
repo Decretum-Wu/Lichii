@@ -747,7 +747,6 @@ private:
     double frame_gen_fps = 0.0;
     QElapsedTimer frame_gen_fps_timer;
     u64 refused_guest_memory = 0;
-    bool ncz_cache_error_shown = false;
     QAbstractSlider* volume_slider = nullptr;
     QTimer status_bar_update_timer;
 

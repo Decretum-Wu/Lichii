@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <filesystem>
+#include <memory>
 #include <system_error>
 #include <QCheckBox>
 #include <QComboBox>
@@ -29,6 +30,7 @@
 #include <QTemporaryDir>
 #include <QTest>
 #include <QTextDocument>
+#include <QThread>
 #include <QThreadPool>
 #include <QTimer>
 #include <QToolTip>
@@ -47,6 +49,7 @@
 #include "hid_core/hid_core.h"
 #include "input_common/drivers/keyboard.h"
 #include "input_common/main.h"
+#include "qt_common/render/ncz_cache_notice.h"
 #include "lichii/automatic_reports_dialog.h"
 #include "lichii/bootmanager.h"
 #include "lichii/bug_report_dialog.h"
@@ -102,6 +105,45 @@ class SettingsTests final : public QObject {
     Q_OBJECT
 
 private slots:
+    void NczCacheNoticeAtShutdown() {
+        for (const int polls : {0, 1, 2}) {
+            QList<u64> received;
+            const auto show = [&](u64 size) { received.append(size); };
+            {
+                NczCacheNotice session;
+                u64 failure = 123;
+                if (polls != 0) {
+                    session.Queue(failure, show);
+                    QVERIFY(received.isEmpty());
+                }
+                if (polls == 2) {
+                    QCoreApplication::processEvents();
+                    session.Queue(failure, show);
+                    QCOMPARE(received, QList<u64>{123});
+                }
+                auto stop = std::unique_ptr<QThread>{QThread::create([&] {
+                    session.BeforeShutdown(failure);
+                    failure = 0;
+                })};
+                stop->start();
+                QVERIFY(stop->wait());
+                QCOMPARE(failure, u64{0});
+                if (const u64 pending = session.TakeAfterJoin()) {
+                    show(pending);
+                }
+                QCOMPARE(received, QList<u64>{123});
+            }
+            NczCacheNotice next;
+            next.Queue(0, show);
+            QCoreApplication::processEvents();
+            QCOMPARE(received, QList<u64>{123});
+            next.Queue(456, show);
+            QCoreApplication::processEvents();
+            QCOMPARE(received, (QList<u64>{123, 456}));
+            QCOMPARE(next.TakeAfterJoin(), u64{0});
+        }
+    }
+
     void GamepadNavigation() {
         using namespace Common::FS;
         QTemporaryDir temp;
