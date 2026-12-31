@@ -43,6 +43,7 @@
 #include <QTextLayout>
 #include "common/settings.h"
 #include "core/core.h"
+#include "core/hle/service/filesystem/filesystem.h"
 #include "core/internal_network/network_interface.h"
 #include "frontend_common/profile_import.h"
 #include "hid_core/frontend/emulated_controller.h"
@@ -106,41 +107,50 @@ class SettingsTests final : public QObject {
 
 private slots:
     void NczCacheNoticeAtShutdown() {
-        for (const int polls : {0, 1, 2}) {
+        Core::System system;
+        auto& fs = system.GetFileSystemController();
+        enum class Timing { BeforePoll, Queued, Shown, DuringDrain };
+        for (const auto timing :
+             {Timing::BeforePoll, Timing::Queued, Timing::Shown, Timing::DuringDrain}) {
             QList<u64> received;
             const auto show = [&](u64 size) { received.append(size); };
             {
                 NczCacheNotice session;
-                u64 failure = 123;
-                if (polls != 0) {
-                    session.Queue(failure, show);
+                if (timing != Timing::DuringDrain) {
+                    fs.NoteNczCacheFailure(123);
+                }
+                if (timing == Timing::Queued || timing == Timing::Shown) {
+                    session.Queue(fs.FailedNczCacheSize(), show);
                     QVERIFY(received.isEmpty());
                 }
-                if (polls == 2) {
+                if (timing == Timing::Shown) {
                     QCoreApplication::processEvents();
-                    session.Queue(failure, show);
+                    session.Queue(fs.FailedNczCacheSize(), show);
                     QCOMPARE(received, QList<u64>{123});
                 }
                 auto stop = std::unique_ptr<QThread>{QThread::create([&] {
-                    session.BeforeShutdown(failure);
-                    failure = 0;
+                    if (timing == Timing::DuringDrain) {
+                        fs.NoteNczCacheFailure(123);
+                    }
+                    fs.Reset();
                 })};
                 stop->start();
                 QVERIFY(stop->wait());
-                QCOMPARE(failure, u64{0});
-                if (const u64 pending = session.TakeAfterJoin()) {
+                QCOMPARE(fs.FailedNczCacheSize(), u64{0});
+                if (const u64 pending = session.TakeAfterJoin(fs.TakeStoppedNczCacheSize())) {
                     show(pending);
                 }
                 QCOMPARE(received, QList<u64>{123});
+                QCOMPARE(fs.TakeStoppedNczCacheSize(), u64{0});
             }
             NczCacheNotice next;
-            next.Queue(0, show);
+            next.Queue(fs.FailedNczCacheSize(), show);
             QCoreApplication::processEvents();
             QCOMPARE(received, QList<u64>{123});
             next.Queue(456, show);
             QCoreApplication::processEvents();
             QCOMPARE(received, (QList<u64>{123, 456}));
-            QCOMPARE(next.TakeAfterJoin(), u64{0});
+            QCOMPARE(next.TakeAfterJoin(456), u64{0});
         }
     }
 

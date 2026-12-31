@@ -4183,7 +4183,8 @@ void MainWindow::OnEmulationStopped() {
     if (QtCommon::emu_thread) {
         QtCommon::emu_thread->disconnect();
         QtCommon::emu_thread->wait();
-        pending_cache_error = QtCommon::emu_thread->ncz_cache_notice.TakeAfterJoin();
+        pending_cache_error = QtCommon::emu_thread->ncz_cache_notice.TakeAfterJoin(
+            QtCommon::system->GetFileSystemController().TakeStoppedNczCacheSize());
         QtCommon::emu_thread.reset();
     }
 

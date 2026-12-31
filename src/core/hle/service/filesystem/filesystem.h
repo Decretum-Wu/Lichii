@@ -139,6 +139,7 @@ public:
     u64 FailedNczCacheSize() const {
         return failed_ncz_cache_size.load(std::memory_order_relaxed);
     }
+    u64 TakeStoppedNczCacheSize();
 
     // Creates the SaveData, SDMC, and BIS Factories. Should be called once and before any function
     // above is called.
@@ -159,6 +160,7 @@ private:
 
     std::mutex registration_lock;
     std::map<ProcessId, Registration> registrations;
+    u64 stopped_ncz_cache_size{};
 
     mutable std::mutex missing_system_data_lock;
     std::map<ProgramId, u64> missing_system_data;

@@ -21,15 +21,10 @@ public:
         }
     }
 
-    void BeforeShutdown(u64 size) {
-        size_at_stop = size;
-    }
-
-    u64 TakeAfterJoin() {
-        return std::exchange(shown, true) ? 0 : size_at_stop;
+    u64 TakeAfterJoin(u64 size) {
+        return std::exchange(shown, true) ? 0 : size;
     }
 
 private:
     bool shown{};
-    u64 size_at_stop{};
 };

@@ -6,7 +6,6 @@
 #include "common/settings.h"
 #include "core/core.h"
 #include "core/cpu_manager.h"
-#include "core/hle/service/filesystem/filesystem.h"
 #include "emu_thread.h"
 #include "qt_common/qt_common.h"
 #include "video_core/gpu.h"
@@ -113,7 +112,6 @@ void EmuThread::run() {
     Common::Nx2Activity::AddEvent("The game stops");
     // Shutdown the main emulated process
     QtCommon::system->DetachDebugger();
-    ncz_cache_notice.BeforeShutdown(QtCommon::system->GetFileSystemController().FailedNczCacheSize());
     QtCommon::system->ShutdownMainProcess();
 }
 
