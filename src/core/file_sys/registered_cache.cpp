@@ -1577,6 +1577,7 @@ bool RegisteredCache::RawInstallMeta(const CNMT& cnmt) {
             if (meta_dir->GetFile(temp_name) != nullptr) {
                 if (!stale_backup->Rename(filename)) {
                     LOG_ERROR(Loader, "Could not restore the metadata backup {}", backup_name);
+                    return false;
                 }
             } else if (!meta_dir->DeleteFile(backup_name)) {
                 LOG_WARNING(Loader, "Could not remove the stale metadata backup {}", backup_name);
@@ -1634,6 +1635,8 @@ bool RegisteredCache::RawInstallMeta(const CNMT& cnmt) {
                 const auto backup = meta_dir->GetFile(backup_name);
                 if (backup == nullptr || !backup->Rename(filename)) {
                     LOG_ERROR(Loader, "Could not restore the metadata backup {}", backup_name);
+                    out.reset();
+                    return false;
                 }
             }
             discard_temp();

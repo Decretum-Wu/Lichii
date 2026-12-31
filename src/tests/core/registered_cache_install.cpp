@@ -403,6 +403,111 @@ struct TestCache {
     RegisteredCache cache;
 };
 
+struct RenameFailures {
+    bool fail_metadata_temp = false;
+    bool fail_metadata_backup = false;
+};
+
+class RenameFailingFile final : public VfsFile {
+public:
+    RenameFailingFile(VirtualFile file_, std::shared_ptr<const RenameFailures> failures_)
+        : file(std::move(file_)), failures(std::move(failures_)) {}
+
+    std::string GetName() const override {
+        return file->GetName();
+    }
+    std::size_t GetSize() const override {
+        return file->GetSize();
+    }
+    bool Resize(std::size_t new_size) override {
+        return file->Resize(new_size);
+    }
+    VirtualDir GetContainingDirectory() const override {
+        return file->GetContainingDirectory();
+    }
+    bool IsWritable() const override {
+        return file->IsWritable();
+    }
+    bool IsReadable() const override {
+        return file->IsReadable();
+    }
+    std::size_t Read(u8* data, std::size_t length, std::size_t offset) const override {
+        return file->Read(data, length, offset);
+    }
+    std::size_t Write(const u8* data, std::size_t length, std::size_t offset) override {
+        return file->Write(data, length, offset);
+    }
+    bool Flush() override {
+        return file->Flush();
+    }
+    bool Rename(std::string_view name) override {
+        const auto current = file->GetName();
+        if ((failures->fail_metadata_temp && current.ends_with(".cnmt.tmp")) ||
+            (failures->fail_metadata_backup && current.ends_with(".cnmt.meta.bak"))) {
+            return false;
+        }
+        return file->Rename(name);
+    }
+
+private:
+    VirtualFile file;
+    std::shared_ptr<const RenameFailures> failures;
+};
+
+class RenameFailingDirectory final : public VfsDirectory {
+public:
+    RenameFailingDirectory(VirtualDir dir_, std::shared_ptr<const RenameFailures> failures_)
+        : dir(std::move(dir_)), failures(std::move(failures_)) {}
+
+    std::vector<VirtualFile> GetFiles() const override {
+        std::vector<VirtualFile> out;
+        for (const auto& file : dir->GetFiles()) {
+            out.push_back(std::make_shared<RenameFailingFile>(file, failures));
+        }
+        return out;
+    }
+    std::vector<VirtualDir> GetSubdirectories() const override {
+        std::vector<VirtualDir> out;
+        for (const auto& subdir : dir->GetSubdirectories()) {
+            out.push_back(std::make_shared<RenameFailingDirectory>(subdir, failures));
+        }
+        return out;
+    }
+    bool IsWritable() const override {
+        return dir->IsWritable();
+    }
+    bool IsReadable() const override {
+        return dir->IsReadable();
+    }
+    std::string GetName() const override {
+        return dir->GetName();
+    }
+    VirtualDir GetParentDirectory() const override {
+        return dir->GetParentDirectory();
+    }
+    VirtualDir CreateSubdirectory(std::string_view name) override {
+        const auto subdir = dir->CreateSubdirectory(name);
+        return subdir ? std::make_shared<RenameFailingDirectory>(subdir, failures) : nullptr;
+    }
+    VirtualFile CreateFile(std::string_view name) override {
+        const auto file = dir->CreateFile(name);
+        return file ? std::make_shared<RenameFailingFile>(file, failures) : nullptr;
+    }
+    bool DeleteSubdirectory(std::string_view name) override {
+        return dir->DeleteSubdirectory(name);
+    }
+    bool DeleteFile(std::string_view name) override {
+        return dir->DeleteFile(name);
+    }
+    bool Rename(std::string_view name) override {
+        return dir->Rename(name);
+    }
+
+private:
+    VirtualDir dir;
+    std::shared_ptr<const RenameFailures> failures;
+};
+
 constexpr std::array kLayouts{
     Layout::CanonicalFile,  Layout::UppercaseFile, Layout::FlatUpperFile,
     Layout::FlatLowerFile,  Layout::CnmtFile,     Layout::FolderSingle,
@@ -1332,6 +1437,87 @@ TEST_CASE("A leftover metadata backup does not replace a later sub-patch sidecar
     CHECK(test.root->GetFileRelative(old_path) == nullptr);
     CHECK(test.root->GetFileRelative(new_path) != nullptr);
     CheckNoTemporaryEntries(test.root);
+}
+
+TEST_CASE("A failed metadata restore keeps its backup for the next install",
+          "[core][file_sys][nand_install]") {
+    constexpr u64 TitleId = 0x0100ABCD00010000ULL;
+    const auto first_nca = MakeSyntheticNca(TitleId, 0x11);
+    const auto second_nca = MakeSyntheticNca(TitleId, 0x22);
+    const auto third_nca = MakeSyntheticNca(TitleId, 0x33);
+    const auto meta_name = fmt::format("Application_{:016x}.cnmt", TitleId);
+
+    const Tests::TempDir temp{"lichii-registered-meta-restore"};
+    TestCache test{temp};
+    const auto install_nca = [](RegisteredCache& cache, const SyntheticNca& nca) {
+        const NCA install{std::make_shared<VectorVfsFile>(nca.bytes, "nca")};
+        return cache.InstallEntry(install, TitleType::Application, true, &VfsRawCopy);
+    };
+    REQUIRE(install_nca(test.cache, first_nca) == InstallResult::Success);
+    REQUIRE(install_nca(test.cache, second_nca) == InstallResult::Success);
+    const auto meta_dir = test.root->GetDirectoryRelative("yuzu_meta");
+    REQUIRE(meta_dir != nullptr);
+    std::vector<NcaID> old_ids;
+    {
+        const auto meta_file = meta_dir->GetFile(meta_name);
+        REQUIRE(meta_file != nullptr);
+        const CNMT old_cnmt{meta_file};
+        for (const auto& record : old_cnmt.GetContentRecords()) {
+            old_ids.push_back(record.nca_id);
+        }
+    }
+    REQUIRE(old_ids.size() == 2);
+
+    const auto check_recovered = [&] {
+        const auto persisted = meta_dir->GetFile(meta_name);
+        REQUIRE(persisted != nullptr);
+        const CNMT persisted_cnmt{persisted};
+        const auto records = persisted_cnmt.GetContentRecords();
+        REQUIRE(records.size() == 3);
+        for (const auto& id : old_ids) {
+            CHECK(std::ranges::any_of(records, [&](const auto& record) {
+                return record.nca_id == id;
+            }));
+        }
+        CHECK(std::ranges::any_of(records, [&](const auto& record) {
+            return std::ranges::find(old_ids, record.nca_id) == old_ids.end();
+        }));
+        CheckNoTemporaryEntries(test.root);
+    };
+
+    SECTION("both rename failures keep the temp for the next install") {
+        const auto failures = std::make_shared<RenameFailures>();
+        failures->fail_metadata_temp = true;
+        failures->fail_metadata_backup = true;
+        const auto failing_root = std::make_shared<RenameFailingDirectory>(test.root, failures);
+        RegisteredCache failing_cache{failing_root};
+        REQUIRE(install_nca(failing_cache, third_nca) == InstallResult::ErrorMetaFailed);
+        CHECK(meta_dir->GetFile(meta_name) == nullptr);
+        REQUIRE(meta_dir->GetFile(meta_name + ".meta.bak") != nullptr);
+        REQUIRE(meta_dir->GetFile(meta_name + ".tmp") != nullptr);
+
+        REQUIRE(install_nca(test.cache, third_nca) == InstallResult::Success);
+        check_recovered();
+    }
+    SECTION("a failed restore leaves the backup and temp untouched") {
+        {
+            const auto meta_file = meta_dir->GetFile(meta_name);
+            REQUIRE(meta_file != nullptr);
+            REQUIRE(meta_file->Rename(meta_name + ".meta.bak"));
+        }
+        WriteFile(test.root, "/yuzu_meta/" + meta_name + ".tmp", {0xAA});
+        const auto failures = std::make_shared<RenameFailures>();
+        failures->fail_metadata_backup = true;
+        const auto failing_root = std::make_shared<RenameFailingDirectory>(test.root, failures);
+        RegisteredCache failing_cache{failing_root};
+        REQUIRE(install_nca(failing_cache, third_nca) == InstallResult::ErrorMetaFailed);
+        CHECK(meta_dir->GetFile(meta_name) == nullptr);
+        REQUIRE(meta_dir->GetFile(meta_name + ".meta.bak") != nullptr);
+        REQUIRE(meta_dir->GetFile(meta_name + ".tmp") != nullptr);
+
+        REQUIRE(install_nca(test.cache, third_nca) == InstallResult::Success);
+        check_recovered();
+    }
 }
 
 TEST_CASE("Standalone NCA install replaces a folder NCA and keeps it when cancelled",
