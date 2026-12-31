@@ -5,11 +5,13 @@
 #include <algorithm>
 #include <array>
 #include <chrono>
+#include <cstdlib>
 #include <cstring>
 #include <initializer_list>
 #include <memory>
 #include <optional>
 #include <span>
+#include <string>
 #include <thread>
 #include <vector>
 
@@ -369,6 +371,25 @@ TEST_CASE("VI2 notifies a bound slot when the maximum buffer resolution changes"
     using Settings::ConsoleMode;
     const bool docked = GENERATE(false, true);
     CAPTURE(docked);
+    constexpr auto ResolutionOverride = "EDEN_VI2_MAX_RESOLUTION_MODE";
+    std::optional<std::string> forced;
+    if (const char* value = std::getenv(ResolutionOverride)) {
+        forced = value;
+#ifdef _WIN32
+        REQUIRE(_putenv_s(ResolutionOverride, "") == 0);
+#else
+        REQUIRE(unsetenv(ResolutionOverride) == 0);
+#endif
+    }
+    SCOPE_EXIT {
+        if (forced) {
+#ifdef _WIN32
+            _putenv_s(ResolutionOverride, forced->c_str());
+#else
+            setenv(ResolutionOverride, forced->c_str(), 1);
+#endif
+        }
+    };
     auto& mode = Settings::values.use_docked_mode;
     const auto previous = mode.GetValue();
     SCOPE_EXIT { mode.SetValue(previous); };
