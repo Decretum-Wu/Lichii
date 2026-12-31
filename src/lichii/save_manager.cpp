@@ -225,16 +225,15 @@ SaveManager::Game SaveManager::FindGame(u64 title_id) const {
         auto& name = game.name;
         name = QString::fromStdString(QtCommon::Game::ReadCustomTitle(title_id));
         if (name.isEmpty()) {
-            const FileSys::PatchManager patch{title_id,
-                                              QtCommon::system->GetFileSystemController(),
+            const FileSys::PatchManager patch{title_id, QtCommon::system->GetFileSystemController(),
                                               QtCommon::system->GetContentProvider()};
             if (const auto control = patch.GetControlMetadata().first) {
                 name = QString::fromStdString(control->GetApplicationName());
             }
         }
         if (name.isEmpty()) {
-            name = tr("Unknown game %1")
-                       .arg(QString::fromStdString(fmt::format("{:016X}", title_id)));
+            name =
+                tr("Unknown game %1").arg(QString::fromStdString(fmt::format("{:016X}", title_id)));
         }
     }
     return game;
@@ -242,10 +241,9 @@ SaveManager::Game SaveManager::FindGame(u64 title_id) const {
 
 void SaveManager::SetBackupFolder(const fs::path& folder) {
     std::error_code ec;
-    UISettings::values.save_backup_folder =
-        fs::equivalent(folder, DefaultBackupFolder(), ec)
-            ? std::string{}
-            : Common::FS::PathToUTF8String(folder);
+    UISettings::values.save_backup_folder = fs::equivalent(folder, DefaultBackupFolder(), ec)
+                                                ? std::string{}
+                                                : Common::FS::PathToUTF8String(folder);
     if (store_settings) {
         store_settings();
     }

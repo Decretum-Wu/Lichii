@@ -69,3 +69,8 @@ private slots:
 QTEST_GUILESS_MAIN(SaveManagerTest)
 
 #include "save_manager.moc"
+
+#if !defined(QT_STATICPLUGIN) || defined(__APPLE__)
+#define VMA_IMPLEMENTATION
+#include "video_core/vulkan_common/vma.h"
+#endif

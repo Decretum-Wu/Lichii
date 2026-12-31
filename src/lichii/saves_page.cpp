@@ -129,9 +129,8 @@ private:
 };
 
 Panel* MakeGroup() {
-    return new Panel(Color::FillFaint(), Spotlight::IsBigPictureActive()
-                                             ? Color::StrokeSubtle()
-                                             : QColor(Qt::transparent));
+    return new Panel(Color::FillFaint(), Spotlight::IsBigPictureActive() ? Color::StrokeSubtle()
+                                                                         : QColor(Qt::transparent));
 }
 
 QVBoxLayout* RowsOf(Panel* group) {
@@ -145,8 +144,8 @@ QVBoxLayout* RowsOf(Panel* group) {
 QWidget* MakeMessage(const QString& icon, const QColor& tint, const QString& title,
                      const QString& text, qreal scale, QWidget* action = nullptr) {
     const auto px = [scale](int size) { return qRound(size * scale); };
-    auto* const box =
-        new Panel(Color::WithAlpha(tint, 0x14), Color::WithAlpha(tint, 0x4d), Spotlight::Radius::Panel);
+    auto* const box = new Panel(Color::WithAlpha(tint, 0x14), Color::WithAlpha(tint, 0x4d),
+                                Spotlight::Radius::Panel);
     auto* const row = new QHBoxLayout(box);
     row->setContentsMargins(px(20), px(14), px(18), px(14));
     row->setSpacing(px(14));
@@ -216,9 +215,9 @@ protected:
         const QRect area(left, 0, caret - Px(6) - left, height);
         painter.drawText(area, Qt::AlignLeft | Qt::AlignVCenter,
                          fontMetrics().elidedText(text(), Qt::ElideRight, area.width()));
-        painter.drawPixmap(caret, (height - Px(14)) / 2,
-                           Spotlight::IconPixmap(u"caret-down", Px(14), Color::TextSecondary(),
-                                                 ratio));
+        painter.drawPixmap(
+            caret, (height - Px(14)) / 2,
+            Spotlight::IconPixmap(u"caret-down", Px(14), Color::TextSecondary(), ratio));
     }
 
 private:
@@ -294,8 +293,8 @@ int Ask(QWidget* parent, const Question& question) {
     if (!question.picture.isNull()) {
         auto* const picture = new QLabel;
         picture->setFixedSize(48, 48);
-        picture->setPixmap(Spotlight::SettingsPage::WholeIcon(question.picture, 48,
-                                                              dialog.devicePixelRatioF()));
+        picture->setPixmap(
+            Spotlight::SettingsPage::WholeIcon(question.picture, 48, dialog.devicePixelRatioF()));
         header->addWidget(picture, 0, Qt::AlignTop);
     } else if (!question.icon.isEmpty()) {
         header->addWidget(IconTile(question.icon, 42, 20, Radius::Row, question.tint), 0,
@@ -475,10 +474,10 @@ public:
             parts << game.console;
         }
         const s64 played = LastPlayed(state.save.key.title_id);
-        parts << (playing          ? SavesList::tr("Playing now")
-                  : !state.exists  ? SavesList::tr("No save, only backups")
-                  : played > 0     ? SavesList::tr("Played %1").arg(SaveText::Within(played))
-                                   : SavesList::tr("Saved %1").arg(SaveText::Within(state.saved)));
+        parts << (playing         ? SavesList::tr("Playing now")
+                  : !state.exists ? SavesList::tr("No save, only backups")
+                  : played > 0    ? SavesList::tr("Played %1").arg(SaveText::Within(played))
+                                  : SavesList::tr("Saved %1").arg(SaveText::Within(state.saved)));
         if (state.save.key.IsShared()) {
             parts << SavesList::tr("Shared by all profiles");
         }
@@ -579,8 +578,9 @@ protected:
                  Color::Text());
             return;
         }
-        Line(painter, QRect(SizeLeft(width()), 0, BackupLeft(width()) - SizeLeft(width()), height()),
-             size, Spotlight::Font(Px(13), 400), Color::TextSoft());
+        Line(painter,
+             QRect(SizeLeft(width()), 0, BackupLeft(width()) - SizeLeft(width()), height()), size,
+             Spotlight::Font(Px(13), 400), Color::TextSoft());
         const int status = BackupLeft(width());
         painter.drawPixmap(status, (height() - Px(16)) / 2,
                            Spotlight::IconPixmap(icon, Px(16), tint, devicePixelRatioF()));
@@ -731,10 +731,10 @@ QString Difference(s64 time, s64 from) {
         return SaveDetails::tr("From the same time");
     }
     const auto count = [](s64 value) { return static_cast<int>(value); };
-    const QString span =
-        minutes < 60          ? SaveDetails::tr("%n minute(s)", nullptr, count(minutes))
-        : minutes < 48 * 60   ? SaveDetails::tr("%n hour(s)", nullptr, count(minutes / 60))
-                              : SaveDetails::tr("%n day(s)", nullptr, count(minutes / 60 / 24));
+    const QString span = minutes < 60 ? SaveDetails::tr("%n minute(s)", nullptr, count(minutes))
+                         : minutes < 48 * 60
+                             ? SaveDetails::tr("%n hour(s)", nullptr, count(minutes / 60))
+                             : SaveDetails::tr("%n day(s)", nullptr, count(minutes / 60 / 24));
     return time < from ? SaveDetails::tr("%1 older", "18 hours older").arg(span)
                        : SaveDetails::tr("%1 newer", "18 hours newer").arg(span);
 }
@@ -773,7 +773,7 @@ void FreeUpSpace(QWidget* parent, std::function<void()> after) {
             SaveManager::Instance()->Run(
                 [error, folders] { *error = Backups::FreeUp(folders); },
                 [error, after, window] {
-                    emit SaveManager::Instance()->Changed();
+                    emit SaveManager::Instance() -> Changed();
                     if (window && *error) {
                         Ask(window, {.icon = QStringLiteral("warning-circle"),
                                      .tint = Color::Warning(),
@@ -862,8 +862,8 @@ SavesList::SavesList(QWidget* parent) : QWidget(parent) {
     body->setSpacing(16);
     column->addLayout(body);
 
-    const qreal picture = PictureScale(QApplication::activeWindow() ? QApplication::activeWindow()
-                                                                    : this);
+    const qreal picture =
+        PictureScale(QApplication::activeWindow() ? QApplication::activeWindow() : this);
     search = new GameListSearchField;
     search->setPlaceholderText(tr("Search games"));
     search->setAccessibleName(tr("Search games"));
@@ -1012,10 +1012,9 @@ void SavesList::Rebuild() {
             scale, choose));
     }
     if (!result.isEmpty()) {
-        body->addWidget(MakeMessage(result_good ? QStringLiteral("shield-check")
-                                                : QStringLiteral("warning-circle"),
-                                    result_good ? Color::Success() : Color::Warning(), result, {},
-                                    scale));
+        body->addWidget(MakeMessage(
+            result_good ? QStringLiteral("shield-check") : QStringLiteral("warning-circle"),
+            result_good ? Color::Success() : Color::Warning(), result, {}, scale));
     }
     tools->setVisible(!loaded || !saves.empty() || profiles.size() > 1);
     search->setEnabled(!saves.empty());
@@ -1076,8 +1075,8 @@ void SavesList::Rebuild() {
     }
     for (const auto& entry : shown) {
         const auto& key = entry.state->save.key;
-        auto* const row = new SaveRow(*entry.state, entry.game, manager->IsPlaying(key.title_id),
-                                      false, scale);
+        auto* const row =
+            new SaveRow(*entry.state, entry.game, manager->IsPlaying(key.title_id), false, scale);
         const auto id = QStringLiteral("%1/%2")
                             .arg(key.title_id, 16, 16, QLatin1Char('0'))
                             .arg(QString::fromStdString(key.owner));
@@ -1106,8 +1105,7 @@ QWidget* SavesList::MakeEmpty() {
                       0, Qt::AlignHCenter);
     middle->addSpacing(px(10));
     const auto centered = [&](const QString& text, int wide) {
-        auto* const label =
-            MakeText(text, Spotlight::Font(px(14), 400), Color::TextSoft(), true);
+        auto* const label = MakeText(text, Spotlight::Font(px(14), 400), Color::TextSoft(), true);
         label->setAlignment(Qt::AlignCenter);
         const int room = std::min(px(wide), std::max(width() - px(24), px(220)));
         label->setFixedSize(room, label->heightForWidth(room));
@@ -1171,7 +1169,7 @@ void SavesList::BackUpAll() {
             }
         },
         [self, work] {
-            emit SaveManager::Instance()->Changed();
+            emit SaveManager::Instance() -> Changed();
             if (!self) {
                 return;
             }
@@ -1180,8 +1178,8 @@ void SavesList::BackUpAll() {
                 const auto& [title, error] = work->failed.front();
                 parts << tr("%n save(s) couldn't be backed up.", nullptr,
                             static_cast<int>(work->failed.size()));
-                parts << QStringLiteral("%1: %2").arg(
-                    SaveManager::Instance()->FindGame(title).name, SaveManager::Explain(error));
+                parts << QStringLiteral("%1: %2").arg(SaveManager::Instance()->FindGame(title).name,
+                                                      SaveManager::Explain(error));
             }
             if (work->made > 0) {
                 parts << tr("%n save(s) backed up.", nullptr, work->made);
@@ -1289,24 +1287,23 @@ void SaveDetails::Rebuild() {
                                       SaveManager::Explain(state.error), scale));
     }
 
-    auto* const change =
-        MakeButton(tr("Change"), {}, PillButton::Kind::Control, 30, scale);
+    auto* const change = MakeButton(tr("Change"), {}, PillButton::Kind::Control, 30, scale);
     change->setProperty("focusKey", QStringLiteral("limit"));
     change->setToolTip(tr("Change how backups are made"));
     connect(change, &QAbstractButton::clicked, this, &SaveDetails::FoldersRequested);
-    column->addWidget(MakeHeading(
-        tr("Earlier versions"),
-        UISettings::values.save_backups.GetValue()
-            ? tr("The last %n are kept, and the ones you pin", nullptr,
-                 static_cast<int>(SaveManager::VersionsToKeep()))
-            : tr("Lichii makes none by itself, because that is turned off"),
-        change, scale));
+    column->addWidget(
+        MakeHeading(tr("Earlier versions"),
+                    UISettings::values.save_backups.GetValue()
+                        ? tr("The last %n are kept, and the ones you pin", nullptr,
+                             static_cast<int>(SaveManager::VersionsToKeep()))
+                        : tr("Lichii makes none by itself, because that is turned off"),
+                    change, scale));
     auto* const group = MakeGroup();
     auto* const rows = RowsOf(group);
     if (versions.empty()) {
-        auto* const none = MakeText(
-            state.exists ? tr("There is no backup of this save yet.") : tr("There are none yet."),
-            Spotlight::Font(px(14), 400), Color::TextSoft(), true);
+        auto* const none = MakeText(state.exists ? tr("There is no backup of this save yet.")
+                                                 : tr("There are none yet."),
+                                    Spotlight::Font(px(14), 400), Color::TextSoft(), true);
         none->setContentsMargins(px(20), px(20), px(20), px(20));
         rows->addWidget(none);
     }
@@ -1339,7 +1336,8 @@ void SaveDetails::Rebuild() {
 QWidget* SaveDetails::MakeCurrent() {
     const auto px = [this](int size) { return qRound(size * scale); };
     auto* const manager = SaveManager::Instance();
-    auto* const card = new Panel(Color::FillFaint(), Color::StrokeSubtle(), Spotlight::Radius::Card);
+    auto* const card =
+        new Panel(Color::FillFaint(), Color::StrokeSubtle(), Spotlight::Radius::Card);
     auto* const layout = new QVBoxLayout(card);
     layout->setContentsMargins(px(20), px(20), px(20), px(20));
     layout->setSpacing(px(16));
@@ -1354,10 +1352,10 @@ QWidget* SaveDetails::MakeCurrent() {
     auto* const words = new QVBoxLayout;
     words->setSpacing(px(3));
     words->addWidget(MakeText(name, Spotlight::Font(px(13), 500), Color::TextSoft(), true));
-    words->addWidget(MakeText(!loaded || state.exists
-                                  ? key.IsShared() ? tr("The save of all profiles") : tr("Your save")
-                                  : tr("No save now"),
-                              Spotlight::DisplayFont(px(20)), Color::Text(), true));
+    words->addWidget(MakeText(
+        !loaded || state.exists ? key.IsShared() ? tr("The save of all profiles") : tr("Your save")
+                                : tr("No save now"),
+        Spotlight::DisplayFont(px(20)), Color::Text(), true));
     QStringList about;
     if (!loaded) {
         about << tr("Reading the save…");
@@ -1506,8 +1504,8 @@ QWidget* SaveDetails::MakeVersion(const Version& version, bool first) {
 
     if (!narrow) {
         if (version.pinned) {
-            auto* const badge = new Panel(Color::WithAlpha(Color::Warning(), 0x1f),
-                                          Qt::transparent, px(13));
+            auto* const badge =
+                new Panel(Color::WithAlpha(Color::Warning(), 0x1f), Qt::transparent, px(13));
             badge->setFixedHeight(px(26));
             auto* const line = new QHBoxLayout(badge);
             line->setContentsMargins(px(11), 0, px(11), 0);
@@ -1515,18 +1513,15 @@ QWidget* SaveDetails::MakeVersion(const Version& version, bool first) {
             layout->addWidget(badge);
         }
         if (same) {
-            layout->addWidget(
-                MakeText(now, Spotlight::Font(px(13), 400), Color::TextSoft()));
+            layout->addWidget(MakeText(now, Spotlight::Font(px(13), 400), Color::TextSoft()));
         }
-        auto* const size =
-            MakeText(version.damaged ? QString{} : SaveText::Size(version.size),
-                     Spotlight::Font(px(13), 400), Color::TextSoft());
+        auto* const size = MakeText(version.damaged ? QString{} : SaveText::Size(version.size),
+                                    Spotlight::Font(px(13), 400), Color::TextSoft());
         size->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
         size->setMinimumWidth(px(74));
         layout->addWidget(size);
     }
-    auto* const restore =
-        MakeButton(tr("Restore"), {}, PillButton::Kind::Control, 32, scale);
+    auto* const restore = MakeButton(tr("Restore"), {}, PillButton::Kind::Control, 32, scale);
     restore->setAccessibleName(tr("Restore %1, %2").arg(title, when));
     restore->setProperty("focusKey", QString(QStringLiteral("restore ") + id));
     restore->setEnabled(CanChange());
@@ -1586,9 +1581,8 @@ void SaveDetails::ShowMenu(const Version& version, QWidget* button) {
         menu.addSeparator();
     }
     auto* const remove = add(u"trash", tr("Delete this backup"));
-    const auto* const picked =
-        menu.exec(button->mapToGlobal(QPoint(
-            button->width() - menu.sizeHint().width(), button->height() + 5)));
+    const auto* const picked = menu.exec(button->mapToGlobal(
+        QPoint(button->width() - menu.sizeHint().width(), button->height() + 5)));
     if (!picked) {
         return;
     }
@@ -1617,29 +1611,29 @@ void SaveDetails::Change(const QString& text, std::function<Outcome()> work,
     progress = text;
     Rebuild();
     const auto outcome = std::make_shared<Outcome>();
-    SaveManager::Instance()->Run(
-        [outcome, work] { *outcome = work(); },
-        [self = QPointer<SaveDetails>{this}, outcome, text, work, done] {
-            if (self) {
-                self->progress.clear();
-            }
-            emit SaveManager::Instance()->Changed();
-            if (!self) {
-                return;
-            }
-            if (!self->isVisible()) {
-                self->loaded = false;
-            }
-            if (outcome->error) {
-                self->ShowProblem(outcome->error, [self, text, work, done] {
-                    if (self) {
-                        self->Change(text, work, done);
-                    }
-                });
-            } else if (done) {
-                done(*outcome);
-            }
-        });
+    SaveManager::Instance()->Run([outcome, work] { *outcome = work(); },
+                                 [self = QPointer<SaveDetails>{this}, outcome, text, work, done] {
+                                     if (self) {
+                                         self->progress.clear();
+                                     }
+                                     emit SaveManager::Instance() -> Changed();
+                                     if (!self) {
+                                         return;
+                                     }
+                                     if (!self->isVisible()) {
+                                         self->loaded = false;
+                                     }
+                                     if (outcome->error) {
+                                         self->ShowProblem(outcome->error,
+                                                           [self, text, work, done] {
+                                                               if (self) {
+                                                                   self->Change(text, work, done);
+                                                               }
+                                                           });
+                                     } else if (done) {
+                                         done(*outcome);
+                                     }
+                                 });
 }
 
 void SaveDetails::BackUp() {
@@ -1668,21 +1662,20 @@ void SaveDetails::Restore(const Version& version) {
         Spotlight::FormFactorForSize(window()->size()) == Spotlight::BigPictureFormFactor::Phone) {
         sides->setDirection(QBoxLayout::TopToBottom);
     }
-    const auto side = [&](const QString& title, s64 time, u64 size, u32 files,
-                          const QString& icon, const QColor& tint, const QString& note,
-                          bool target) {
-        auto* const box = new Panel(target ? Color::AccentSoft() : Color::FillFaint(),
-                                    target ? Color::WithAlpha(Color::Accent(), 0x80)
-                                           : Color::Stroke(),
-                                    Spotlight::Radius::Panel);
+    const auto side = [&](const QString& title, s64 time, u64 size, u32 files, const QString& icon,
+                          const QColor& tint, const QString& note, bool target) {
+        auto* const box =
+            new Panel(target ? Color::AccentSoft() : Color::FillFaint(),
+                      target ? Color::WithAlpha(Color::Accent(), 0x80) : Color::Stroke(),
+                      Spotlight::Radius::Panel);
         auto* const lines = new QVBoxLayout(box);
         lines->setContentsMargins(17, 15, 17, 15);
         lines->setSpacing(6);
         lines->addWidget(MakeText(title, Spotlight::Font(13, 500), Color::TextSoft(), true));
         lines->addWidget(
             MakeText(SaveText::When(time), Spotlight::Font(17, 600), Color::Text(), true));
-        lines->addWidget(MakeText(SizeAndFiles(size, files), Spotlight::Font(13, 400),
-                                  Color::TextSoft(), true));
+        lines->addWidget(
+            MakeText(SizeAndFiles(size, files), Spotlight::Font(13, 400), Color::TextSoft(), true));
         auto* const line = new QHBoxLayout;
         line->setSpacing(8);
         line->addWidget(MakeIcon(icon, 15, tint));
@@ -1693,18 +1686,17 @@ void SaveDetails::Restore(const Version& version) {
     if (state.exists) {
         side(tr("What you have now"), state.saved, state.size, state.files,
              QStringLiteral("floppy-disk"), Color::Success(), tr("Kept as a backup"), false);
-        sides->addWidget(MakeIcon(sides->direction() == QBoxLayout::TopToBottom ? u"arrow-down"
-                                                                               : u"arrow-right",
-                                  18, Color::Accent()),
-                         0, Qt::AlignCenter);
+        sides->addWidget(
+            MakeIcon(sides->direction() == QBoxLayout::TopToBottom ? u"arrow-down" : u"arrow-right",
+                     18, Color::Accent()),
+            0, Qt::AlignCenter);
     }
     side(tr("Goes back to"), version.saved, version.size, version.files, QStringLiteral("clock"),
          Color::Text(), state.exists ? Difference(version.saved, state.saved) : KindName(version),
          true);
     QString text = tr("Lichii can't look inside a save, so it can't say how far you were.");
     if (state.exists) {
-        text += QLatin1Char(' ') +
-                tr("If this is the wrong one, restore the backup it makes now.");
+        text += QLatin1Char(' ') + tr("If this is the wrong one, restore the backup it makes now.");
     }
     const auto owner = ProfileName(key.owner);
     if (Ask(this, {.picture = SaveManager::Instance()->FindGame(key.title_id).icon,
@@ -1735,20 +1727,20 @@ void SaveDetails::RestoreNow(const Version& version, bool undo) {
             QString text;
             if (outcome.version) {
                 choices << tr("Undo");
-                text = tr("The one from %1 is in the list as “%2”.")
-                           .arg(SaveText::Within(outcome.version->saved),
-                                KindName(*outcome.version));
+                text =
+                    tr("The one from %1 is in the list as “%2”.")
+                        .arg(SaveText::Within(outcome.version->saved), KindName(*outcome.version));
             }
             if (can_play) {
                 choices << tr("Close");
             }
             const int picked =
-                Ask(this, {.icon = QStringLiteral("check-circle"),
-                           .tint = Color::Success(),
-                           .title = tr("Your save from %1 is back")
-                                        .arg(SaveText::Within(version.saved)),
-                           .text = text,
-                           .choices = choices});
+                Ask(this,
+                    {.icon = QStringLiteral("check-circle"),
+                     .tint = Color::Success(),
+                     .title = tr("Your save from %1 is back").arg(SaveText::Within(version.saved)),
+                     .text = text,
+                     .choices = choices});
             if (picked >= 0 && choices[picked] == tr("Undo")) {
                 RestoreNow(*outcome.version, true);
             } else if (picked == 0 && can_play) {
@@ -1950,9 +1942,7 @@ SaveFolders::SaveFolders(QAbstractButton* move_saves_, QWidget* parent)
         names << tr("Last %1").arg(count);
     }
     keep->SetChoices(names, static_cast<int>(limits.indexOf(limit)));
-    keep->chosen = [limits](int index) {
-        UISettings::values.save_backups_kept = limits[index];
-    };
+    keep->chosen = [limits](int index) { UISettings::values.save_backups_kept = limits[index]; };
     auto* const options = MakeGroup();
     auto* const option_rows = RowsOf(options);
     SettingsPage::AddRow(option_rows, tr("Back up before and after you play"),
@@ -1969,9 +1959,8 @@ SaveFolders::SaveFolders(QAbstractButton* move_saves_, QWidget* parent)
     const auto open = [this](const QString& what, std::function<fs::path()> path) {
         auto* const button = MakeButton(tr("Open"), {}, PillButton::Kind::Control, 34, scale);
         button->setAccessibleName(what);
-        connect(button, &QAbstractButton::clicked, this, [path = std::move(path)] {
-            OpenInFiles(path());
-        });
+        connect(button, &QAbstractButton::clicked, this,
+                [path = std::move(path)] { OpenInFiles(path()); });
         return button;
     };
     const auto buttons = [](std::initializer_list<QWidget*> widgets) {
@@ -1998,9 +1987,8 @@ SaveFolders::SaveFolders(QAbstractButton* move_saves_, QWidget* parent)
     backups_detail = SettingsPage::AddRow(
         place_rows, tr("Backups"), QStringLiteral(" "), QStringLiteral("folder-open"),
         Tints::Blue(),
-        buttons({open(tr("Open the backup folder"),
-                                      [] { return SaveManager::Folders().backups; }),
-                                 move_backups}));
+        buttons({open(tr("Open the backup folder"), [] { return SaveManager::Folders().backups; }),
+                 move_backups}));
     column->addWidget(places);
     drives = new QVBoxLayout;
     column->addLayout(drives);
@@ -2014,11 +2002,11 @@ SaveFolders::SaveFolders(QAbstractButton* move_saves_, QWidget* parent)
     auto* const look = MakeButton(tr("Look at them"), {}, PillButton::Kind::Control, 34, scale);
     connect(look, &QAbstractButton::clicked, this, [this] {
         SaveRecoveryDialog::Run(this);
-        emit SaveManager::Instance()->Changed();
+        emit SaveManager::Instance() -> Changed();
     });
-    orphans_detail = SettingsPage::AddRow(RowsOf(lost_group), tr("Their profile is gone"),
-                                          QStringLiteral(" "), QStringLiteral("user-circle"),
-                                          Tints::Gold(), look);
+    orphans_detail =
+        SettingsPage::AddRow(RowsOf(lost_group), tr("Their profile is gone"), QStringLiteral(" "),
+                             QStringLiteral("user-circle"), Tints::Gold(), look);
     lost->addWidget(lost_group);
     orphans->hide();
     column->addWidget(orphans);
@@ -2112,8 +2100,7 @@ void SaveFolders::Refresh() {
                     : tr("%1 can't be found. Lichii uses %2 until it is back.")
                           .arg(QDir::toNativeSeparators(QString::fromStdString(missing)),
                                PathText(root)));
-            self->backups_detail->setText(
-                place(folders.backups, read->backups_there, usage.bytes));
+            self->backups_detail->setText(place(folders.backups, read->backups_there, usage.bytes));
             Clear(self->drives);
             if (read->saves_there && read->backups_there) {
                 self->drives->addWidget(
@@ -2151,8 +2138,8 @@ void SaveFolders::MoveBackups() {
     auto to = Files::FromUtf8(picked.toStdString());
     std::error_code ec;
     const auto inside = [&ec](const fs::path& path, const fs::path& parent) {
-        const auto relative = fs::weakly_canonical(path, ec)
-                                  .lexically_relative(fs::weakly_canonical(parent, ec));
+        const auto relative =
+            fs::weakly_canonical(path, ec).lexically_relative(fs::weakly_canonical(parent, ec));
         return !relative.empty() && *relative.begin() != "..";
     };
     if (inside(to, SaveRoot() / "user")) {
@@ -2183,7 +2170,7 @@ void SaveFolders::MoveBackups() {
             });
         },
         [self = QPointer<SaveFolders>{this}, error] {
-            emit SaveManager::Instance()->Changed();
+            emit SaveManager::Instance() -> Changed();
             if (!self) {
                 return;
             }
