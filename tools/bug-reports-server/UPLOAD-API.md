@@ -169,7 +169,7 @@ that leaves it out, so without it the app keeps showing what it knew.
 
 | `status` | Meaning |
 |---|---|
-| `received` | Nobody has looked at it yet |
+| `received` | Nobody has looked at it yet. With an `answer`, someone has, and the answer is what the player needs |
 | `in_progress` | Someone is working on it |
 | `should_be_fixed` | The fix is merged. Never call it "fixed" without "should be" |
 | `not_fixed` | It was marked fixed and came back. `reopened_in` is the build where, or `null` when that isn't a published build |

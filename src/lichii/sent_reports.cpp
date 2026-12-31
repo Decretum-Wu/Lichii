@@ -1169,7 +1169,7 @@ void SentReportDialog::Refresh() {
             SentReport before = *report;
             before.gone = false;
             before.still_happens.reset();
-            status.detail = last == Kind::Sent || last == Kind::Received
+            status.detail = last == Kind::Sent || last == Kind::Received || last == Kind::Answered
                                 ? tr("If it still happens, please send a new report.")
                                 : tr("The last we told you: %1.")
                                       .arg(ReportText::StatusOf(before, player, false).title);

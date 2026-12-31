@@ -1005,6 +1005,11 @@ TEST_CASE("The player's channel and build decide what a report says",
     REQUIRE(tell({{"status", "closed"}}, OnStable).kind == Kind::Closed);
     REQUIRE(tell({{"status", "closed"}, {"answer", "Turn off the mod"}}, OnStable) ==
             BugReports::News{Kind::Answered, {}, "Turn off the mod"});
+    REQUIRE(tell({{"status", "received"}}, OnStable).kind == Kind::Received);
+    REQUIRE(tell({{"status", "received"}, {"answer", "Which mod?"}}, OnStable) ==
+            BugReports::News{Kind::Answered, {}, "Which mod?"});
+    REQUIRE(tell({{"status", "in_progress"}, {"answer", "Which mod?"}}, OnStable).kind ==
+            Kind::InProgress);
     REQUIRE(tell({{"status", "something new"}}, OnStable).kind == Kind::Received);
     REQUIRE_FALSE(BugReports::ReadOutcome(nullptr));
     REQUIRE_FALSE(BugReports::ReadOutcome(json::array()));

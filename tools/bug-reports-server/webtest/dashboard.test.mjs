@@ -83,6 +83,8 @@ describe("words", () => {
     const stable = { tag: "build-780", date: "2026-12-24T01:00:00Z" };
     const fixed = { status: "should_be_fixed", nightly };
     assert.equal(read({ status: "received" }), "Received / Nobody has looked at it yet");
+    assert.equal(read({ status: "received", answer: "Which mod do you use?" }), "Answered");
+    assert.equal(read({ status: "in_progress", answer: "Which mod do you use?" }), "In progress / Someone is working on it");
     assert.equal(read({ status: "should_be_fixed" }), "Should be fixed in the next nightly / Not out yet");
     assert.equal(read(fixed), "Should be fixed in nightly 4 Dec / You have an older nightly");
     assert.equal(read(fixed, "stable"), "Should be fixed in the next release / Not out yet");
@@ -193,7 +195,7 @@ describe("dashboard with sample reports", () => {
       await page.getByRole("menuitemradio", { name: to }).click();
     };
     await button(page, "Status: New").click();
-    assert.equal(await page.getByRole("menuitemradio", { checked: true }).textContent(), "NewPlayers read: Received");
+    assert.equal(await page.getByRole("menuitemradio", { checked: true }).textContent(), "NewPlayers read: Received. With an answer: Answered");
     await audit(page);
     await page.keyboard.press("Escape");
     await status("New", "In progress");
@@ -216,6 +218,12 @@ describe("dashboard with sample reports", () => {
 
     await status("Fixed in build-740", "New");
     await page.getByText("Marked as new").waitFor();
+    await page.getByText("Players read “Received. Nobody has looked at it yet.”").waitFor();
+    await patch(server, `/problems/${id}`, { answer: "Which mod do you use?" });
+    await page.reload();
+    await page.getByText("Players read “Answered”").waitFor();
+    if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/answered-new.png` });
+    await patch(server, `/problems/${id}`, { answer: "" });
     await done();
   });
 

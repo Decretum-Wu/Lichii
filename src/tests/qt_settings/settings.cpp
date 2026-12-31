@@ -1748,6 +1748,24 @@ private slots:
         check({}, QStringLiteral("Memory request failed"));
     }
 
+    // Someone looked at a report that has an answer, whatever the status of its problem.
+    void AnsweredReportWasLookedAt() {
+        const auto status = [](const char* name, const char* answer) {
+            BugReports::SentReport report;
+            report.sent = std::chrono::system_clock::now();
+            report.outcome = BugReports::ReadOutcome({{"status", name}, {"answer", answer}});
+            return ReportText::StatusOf(report, {}, false);
+        };
+        const auto waiting = status("received", "");
+        QCOMPARE(waiting.title, QStringLiteral("Received"));
+        QCOMPARE(waiting.detail, QStringLiteral("Nobody has looked at it yet"));
+        const auto answered = status("received", "Which mod do you use?");
+        QCOMPARE(answered.title, QStringLiteral("Answered"));
+        QCOMPARE(answered.detail, QStringLiteral("Which mod do you use?"));
+        QCOMPARE(status("in_progress", "Which mod do you use?").title,
+                 QStringLiteral("In progress"));
+    }
+
     // A player who said yes earlier is told what reports have now, on the card or in Big Picture.
     void AutomaticReportsNotice() {
         QWidget window;
