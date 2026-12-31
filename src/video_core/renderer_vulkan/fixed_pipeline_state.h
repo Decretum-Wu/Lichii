@@ -279,6 +279,9 @@ struct FixedPipelineState {
     /// Whether attachment 0 uses a dual-source blend factor (in the key even with EDS3 blend).
     [[nodiscard]] static bool Attachment0DualSourceBlend(const Maxwell& regs) noexcept;
 
+    [[nodiscard]] bool MatchesSignedDepth(const Maxwell& regs,
+                                          const DynamicFeatures& features) const noexcept;
+
     size_t Hash() const noexcept;
 
     bool operator==(const FixedPipelineState& rhs) const noexcept;

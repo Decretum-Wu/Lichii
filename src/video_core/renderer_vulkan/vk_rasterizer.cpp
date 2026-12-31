@@ -920,6 +920,11 @@ GraphicsPipeline* RasterizerVulkan::TakeReusableDraw(bool is_indexed, bool is_in
             (draw.pipeline->Key().state.attachment0_dual_source_blend != 0)) {
         return full(FullDraw::StateChanged);
     }
+    const auto& features = pipeline_cache.Features();
+    if (!features.has_unrestricted_depth_range &&
+        !draw.pipeline->Key().state.MatchesSignedDepth(maxwell3d->regs, features)) {
+        return full(FullDraw::StateChanged);
+    }
     const auto& handles = draw.pipeline->HandleConstantBuffers();
     for (size_t stage = 0; stage < handles.size() && !delta.Empty(); ++stage) {
         if ((delta.binds[stage] & handles[stage]) != 0) {

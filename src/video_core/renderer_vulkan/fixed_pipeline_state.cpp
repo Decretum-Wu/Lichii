@@ -129,8 +129,9 @@ u64 FixedPipelineState::DynamicAttributeTypes(const Maxwell& regs) noexcept {
     return types;
 }
 
-static bool NeedsSignedDepth(const Maxwell& regs, const DynamicFeatures& features) {
-    if (!regs.viewport_scale_offset_enabled || !regs.zeta_enable || regs.mandated_early_z ||
+static bool NeedsSignedDepth(const Maxwell& regs, const DynamicFeatures& features) noexcept {
+    if (features.has_unrestricted_depth_range || !regs.viewport_scale_offset_enabled ||
+        !regs.zeta_enable || regs.mandated_early_z ||
         regs.anti_alias_samples_mode != Tegra::Texture::MsaaMode::Msaa1x1) {
         return false;
     }
@@ -151,6 +152,11 @@ static bool NeedsSignedDepth(const Maxwell& regs, const DynamicFeatures& feature
     }
     return format == DepthFormat::Z24_UNORM_S8_UINT || format == DepthFormat::X8Z24_UNORM ||
            format == DepthFormat::S8Z24_UNORM || format == DepthFormat::V8Z24_UNORM;
+}
+
+bool FixedPipelineState::MatchesSignedDepth(const Maxwell& regs,
+                                            const DynamicFeatures& features) const noexcept {
+    return (restore_signed_depth != 0) == NeedsSignedDepth(regs, features);
 }
 
 void FixedPipelineState::Refresh(Tegra::Engines::Maxwell3D& maxwell3d, DynamicFeatures& features) {
@@ -193,8 +199,7 @@ void FixedPipelineState::Refresh(Tegra::Engines::Maxwell3D& maxwell3d, DynamicFe
     early_z.Assign(regs.mandated_early_z != 0 ? 1 : 0);
     depth_enabled.Assign(regs.zeta_enable != 0 ? 1 : 0);
     depth_format.Assign(static_cast<u32>(regs.zeta.format));
-    restore_signed_depth.Assign(!features.has_unrestricted_depth_range &&
-                                NeedsSignedDepth(regs, features));
+    restore_signed_depth.Assign(NeedsSignedDepth(regs, features));
     y_negate.Assign(regs.window_origin.mode != Maxwell::WindowOrigin::Mode::UpperLeft ? 1 : 0);
 
     bool use_last_provoking_vertex = false;

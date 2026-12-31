@@ -194,6 +194,44 @@ TEST_CASE("Signed viewport depth needs its own pipeline on restricted Vulkan dev
     CHECK_FALSE(restore());
 }
 
+TEST_CASE("Fast draws recheck signed depth across dynamic viewport and bias writes",
+          "[video_core][fast_draw][signed_viewport_depth]") {
+    FastDrawFixture f;
+    const u8 previous = FastDraw::g_dynamic_state_mask.exchange(FastDraw::Core | FastDraw::Ext2);
+    SCOPE_EXIT { FastDraw::g_dynamic_state_mask.store(previous); };
+    Vulkan::DynamicFeatures features{};
+    Vulkan::FixedPipelineState candidate{};
+    auto& regs = f.maxwell3d.regs;
+    regs.zeta_enable = 1;
+    regs.zeta.format = Tegra::DepthFormat::Z24_UNORM_S8_UINT;
+    regs.depth_mode = Maxwell3D::Regs::DepthMode::MinusOneToOne;
+    regs.viewport_scale_offset_enabled = 1;
+    regs.viewport_transform[0].scale_z = 1.0f;
+    regs.viewport_transform[0].translate_z = 0.0f;
+    regs.polygon_offset_fill_enable = 1;
+    regs.depth_bias = 0.0f;
+    const auto check = [&](u32 method, u32 value, bool matches) {
+        candidate.Refresh(f.maxwell3d, features);
+        f.DrawArrays(0, 6);
+        f.Write(method, value);
+        f.DrawArrays(0, 6);
+        REQUIRE(f.Reusable());
+        CHECK(candidate.MatchesSignedDepth(regs, features) == matches);
+    };
+    constexpr u32 scale_z =
+        ViewportScaleX + offsetof(Maxwell3D::Regs::ViewportTransform, scale_z) / sizeof(u32);
+    check(scale_z, std::bit_cast<u32>(0.5f), false);
+    check(scale_z, std::bit_cast<u32>(1.0f), false);
+    check(MAXWELL3D_REG_INDEX(depth_bias), std::bit_cast<u32>(2.0f), false);
+    check(MAXWELL3D_REG_INDEX(depth_bias), std::bit_cast<u32>(4.0f), true);
+    check(MAXWELL3D_REG_INDEX(polygon_offset_fill_enable), 0, false);
+    features.has_unorm_d24_bias = true;
+    check(MAXWELL3D_REG_INDEX(polygon_offset_fill_enable), 1, true);
+    check(MAXWELL3D_REG_INDEX(viewport_scale_offset_enabled), 0, false);
+    features.has_unrestricted_depth_range = true;
+    check(MAXWELL3D_REG_INDEX(viewport_scale_offset_enabled), 1, true);
+}
+
 TEST_CASE("Maxwell alpha comparisons keep exact Switch 1 High thresholds",
           "[video_core][vulkan][alpha_reference]") {
     using Op = Maxwell3D::Regs::ComparisonOp;
