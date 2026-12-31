@@ -4,8 +4,11 @@
 
 #include <chrono>
 #include <exception>
+#include <memory>
+#include <new>
 #include <optional>
 #include <span>
+#include <vector>
 
 #include "common/common_types.h"
 #include "shader_recompiler/frontend/ir/basic_block.h"
@@ -70,6 +73,19 @@ inline constexpr u64 MaxFlushedTexturePoolBytes = u64{4} << 20;
 /// True when the pool of `tic_limit` is small enough to flush for a translation on workers
 [[nodiscard]] constexpr bool CanFlushTexturePool(u32 tic_limit) noexcept {
     return TexturePoolBytes(tic_limit) <= MaxFlushedTexturePoolBytes;
+}
+
+template <typename Memory, typename Allocator = std::allocator<u8>>
+[[nodiscard]] std::shared_ptr<const std::vector<u8, Allocator>> TrySnapshotTexturePool(
+    Memory& memory, GPUVAddr address, size_t bytes, const Allocator& allocator = {}) {
+    std::shared_ptr<std::vector<u8, Allocator>> snapshot;
+    try {
+        snapshot = std::make_shared<std::vector<u8, Allocator>>(bytes, allocator);
+    } catch (const std::bad_alloc&) {
+        return {};
+    }
+    memory.ReadBlockUnsafe(address, snapshot->data(), bytes);
+    return snapshot;
 }
 
 /// Address of the last byte of the pool at `pool_addr` whose last index is `tic_limit`, or none

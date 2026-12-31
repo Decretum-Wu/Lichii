@@ -10,6 +10,7 @@
 #include <filesystem>
 #include <fstream>
 #include <memory>
+#include <memory_resource>
 #include <optional>
 #include <string>
 #include <unordered_map>
@@ -480,6 +481,31 @@ TEST_CASE("Texture descriptor pools up to 4 MiB are flushed for translation on w
     CHECK_FALSE(CanFlushTexturePool(last_index + 1));
     CHECK(TexturePoolBytes(0xFFFFFFFF) == (u64{1} << 37));
     CHECK_FALSE(CanFlushTexturePool(0xFFFFFFFF));
+}
+
+TEST_CASE("A refused worker snapshot leaves the texture pool for live translation",
+          "[stage_translation]") {
+    struct Pool {
+        void ReadBlockUnsafe(GPUVAddr address, void* data, size_t bytes) {
+            ++reads;
+            std::memcpy(data, descriptors.data() + address, bytes);
+        }
+
+        std::array<u8, VideoCommon::TexturePoolBytes(1)> descriptors{};
+        int reads{};
+    } pool;
+    pool.descriptors.back() = 42;
+    const size_t bytes = pool.descriptors.size();
+    const std::pmr::polymorphic_allocator<u8> refused{std::pmr::null_memory_resource()};
+    CHECK_FALSE(VideoCommon::TrySnapshotTexturePool(pool, 0, bytes, refused));
+    CHECK(pool.reads == 0);
+
+    const auto snapshot = VideoCommon::TrySnapshotTexturePool(pool, 0, bytes);
+    REQUIRE(snapshot);
+    CHECK(pool.reads == 1);
+    pool.descriptors.back() = 0;
+    CHECK(snapshot->size() == bytes);
+    CHECK(snapshot->back() == 42);
 }
 
 TEST_CASE("A texture descriptor pool's last byte is found without wrapping",

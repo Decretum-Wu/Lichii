@@ -4769,9 +4769,11 @@ bool PipelineCache::TryFlushTexturePoolForWorkers(
     }
     gpu_memory->FlushRegion(tex_header.Address(), pool_bytes);
     if (tex_pool_snapshot != nullptr) {
-        auto snapshot = std::make_shared<std::vector<u8>>(pool_bytes);
-        gpu_memory->ReadBlockUnsafe(tex_header.Address(), snapshot->data(), pool_bytes);
-        *tex_pool_snapshot = std::move(snapshot);
+        *tex_pool_snapshot =
+            VideoCommon::TrySnapshotTexturePool(*gpu_memory, tex_header.Address(), pool_bytes);
+        if (!*tex_pool_snapshot) {
+            return false;
+        }
     }
     for (size_t index = 0; index < Maxwell::MaxShaderProgram; ++index) {
         if (key.unique_hashes[index] != 0) {
