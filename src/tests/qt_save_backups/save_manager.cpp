@@ -39,7 +39,14 @@ private slots:
             }
         });
 
+        // Runs once the manager has waited for its workers.
+        SCOPE_EXIT {
+            Files::SetStepHookForTest({});
+        };
         SaveManager manager{nullptr};
+        SCOPE_EXIT {
+            release = true;
+        };
         int cancelled = 0;
         connect(&manager, &SaveManager::PlayBackupFinished, this,
                 [&cancelled](const Backups::PlayReport& report, bool) {
@@ -63,7 +70,6 @@ private slots:
         release = true;
         QVERIFY(idle.wait(30'000));
         QCOMPARE(cancelled, 2);
-        Files::SetStepHookForTest({});
     }
 
     void otherGameDoesNotStopABackup() {
@@ -74,6 +80,10 @@ private slots:
         Common::FS::SetEdenPath(Common::FS::EdenPath::SaveDir, root / "nand");
         std::atomic_bool copying{false};
         std::atomic_bool release{false};
+        // Runs once the manager has waited for its workers.
+        SCOPE_EXIT {
+            Files::SetStepHookForTest({});
+        };
         SaveManager manager{nullptr};
         SCOPE_EXIT {
             release = true;
@@ -106,7 +116,6 @@ private slots:
         QVERIFY(idle.wait(30'000));
         QCOMPARE(made, std::size_t{1});
         manager.AbortPlay();
-        Files::SetStepHookForTest({});
     }
 };
 

@@ -664,16 +664,10 @@ Error ReadArchive(const fs::path& path, const Contents& expected, const fs::path
     return {};
 }
 
-/// Held to add, change or remove versions of one save. Take LockFolder first.
+/// Take LockFolder first.
 Error LockVersions(const Folders& folders, const SaveKey& key, Files::FileLock& out,
                    Cancel cancel = nullptr) {
-    const auto path =
-        folders.state / "locks" / fmt::format("{:016X}-{}.versions", key.title_id, key.owner);
-    const auto outcome = out.TryFor(path, true, std::chrono::seconds(30), cancel);
-    if (outcome == Files::FileLock::Outcome::Locked) {
-        return {};
-    }
-    return {IsCancelled(cancel) ? ErrorCode::Cancelled : ErrorCode::Busy, path};
+    return Files::LockVersions(folders.state, key, out, std::chrono::seconds(30), cancel);
 }
 
 /// Shared while something uses the backup folder, and exclusive to move it.
@@ -694,11 +688,9 @@ bool RemoveFiles(const Folders& folders, const SaveKey& key, const std::string& 
     return true;
 }
 
-/// Whether the disk has the folders down to the versions of a save.
+/// Whether the disk has the versions of a save and the backup folder itself.
 bool SyncVersions(const Folders& folders, const SaveKey& key) {
-    const auto versions = VersionsOf(folders, key);
-    return Files::Sync(versions, true) && Files::Sync(versions.parent_path(), true) &&
-           Files::Sync(folders.backups, true);
+    return Files::SyncFolders(VersionsOf(folders, key), 3);
 }
 
 /// Whether every file of a version can be read back. A readable list says nothing about the files.
@@ -1214,10 +1206,6 @@ Error Move(const Folders& folders, const fs::path& to, const std::function<void(
             result = WriteError(VersionsOf(target, key), SpareRoom);
         }
     });
-    // The folder itself may be new as well.
-    if (!result && !Files::Sync(to.parent_path(), true)) {
-        result = WriteError(to, SpareRoom);
-    }
     if (result) {
         return result;
     }
@@ -1273,8 +1261,7 @@ Error PlaySession::Begin(Options options, std::chrono::milliseconds wait,
             return error;
         }
         // Without locks there is no safe moment to copy, but the player can play.
-        LOG_ERROR(Frontend, "No save backups for {:016X}: its locks can't be made", title_id);
-        out->options.back_up = false;
+        out->TellUnprotected(title_id, error);
         return {};
     }
     if (lock.alone) {
@@ -1285,6 +1272,14 @@ Error PlaySession::Begin(Options options, std::chrono::milliseconds wait,
     }
     out->Start(title_id, std::move(lock));
     return {};
+}
+
+void PlaySession::TellUnprotected(u64 title_id, const Error& error) {
+    LOG_ERROR(Frontend, "{:016X} starts without a hold on its save, so it gets no backups",
+              title_id);
+    if (options.back_up && options.before && Files::IsGame(title_id)) {
+        options.before({.made = {}, .failed = {{Save{{title_id, {}}, {}}, error}}});
+    }
 }
 
 PlaySession::Launch& PlaySession::Start(u64 title_id, Files::GameLock lock) {
@@ -1405,8 +1400,9 @@ void PlaySession::AddTitle(u64 title_id) {
         }
     }
     Files::GameLock lock;
-    if (Files::TakeGameLock(options.folders.state, title_id, lock, std::chrono::seconds(30))) {
-        LOG_ERROR(Frontend, "{:016X} starts without a hold on its save", title_id);
+    if (const auto error =
+            Files::TakeGameLock(options.folders.state, title_id, lock, std::chrono::seconds(30))) {
+        TellUnprotected(title_id, error);
         return;
     }
     if (lock.alone && Files::RepairTitle(options.folders.state, title_id)) {
