@@ -212,6 +212,18 @@ std::optional<Journal> ReadJournal(const fs::path& path) {
     };
 }
 
+bool MarkChecked(const fs::path& path) {
+    Common::FS::IOFile file{path, Common::FS::FileAccessMode::Read,
+                            Common::FS::FileType::BinaryFile};
+    auto json = nlohmann::json::parse(file.ReadString(file.GetSize()), nullptr, false);
+    if (!json.is_object()) {
+        return false;
+    }
+    json["checked"] = true;
+    file.Close();
+    return WriteDurably(path, json.dump());
+}
+
 /// True once the save is whole and in its place, and nothing is left beside it.
 bool RepairOne(const fs::path& path, const Journal& journal) {
     std::error_code ec;
@@ -240,7 +252,8 @@ bool RepairOne(const fs::path& path, const Journal& journal) {
             has_live = Exists(journal.live);
         }
     }
-    const bool put_back = !has_live && has_old && !(journal.remove && in_backup);
+    // Only a checked delete goes on. Half of `old` may be gone by then.
+    const bool put_back = !has_live && has_old && !(journal.remove && journal.checked);
     if (put_back) {
         if (!Rename(journal.old, journal.live)) {
             return false;
@@ -259,6 +272,11 @@ bool RepairOne(const fs::path& path, const Journal& journal) {
         return false;
     }
     if (has_old && !put_back) {
+        // A stop from here on leaves a part of it, which is no longer what the backup holds.
+        if (!journal.checked && !MarkChecked(path)) {
+            return false;
+        }
+        ReachedStep("repair removes the old save");
         RemoveAll(journal.old);
     }
     RemoveAll(journal.staging);
