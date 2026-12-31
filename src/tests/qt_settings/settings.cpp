@@ -564,6 +564,100 @@ private slots:
         QCOMPARE(code(players.GetValue()[1].buttons[a]), int{Qt::Key_U});
     }
 
+    void NamedGameProfileApply_data() {
+        QTest::addColumn<bool>("handheld");
+        QTest::addColumn<bool>("select_profile");
+        QTest::newRow("handheld untouched") << true << false;
+        QTest::newRow("handheld selection") << true << true;
+        QTest::newRow("player one selection") << false << true;
+    }
+
+    void NamedGameProfileApply() {
+        QFETCH(bool, handheld);
+        QFETCH(bool, select_profile);
+        ProfileTestContext context;
+        QVERIFY(context.Initialize());
+        auto& players = Settings::values.players;
+        Core::System system;
+        QtConfig global;
+        InputProfiles profiles;
+        constexpr auto a = Settings::NativeButton::A;
+        const auto code = [&](std::size_t index) {
+            return Common::ParamPackage{players.GetValue(true)[index].buttons[a]}.Get("code", 0);
+        };
+        auto& first = players.GetValue(true)[0];
+        first.buttons[a] = InputCommon::GenerateKeyboardParam(Qt::Key_J);
+        QVERIFY(profiles.CreateProfile("Chosen", 0));
+        first.buttons[a] = InputCommon::GenerateKeyboardParam(Qt::Key_H);
+        QVERIFY(profiles.CreateProfile("Title", 0));
+        first.buttons[a] = InputCommon::GenerateKeyboardParam(Qt::Key_E);
+        first.connected = true;
+        first.controller_type = Settings::ControllerType::ProController;
+        auto& portable = players.GetValue(true)[8];
+        portable.connected = false;
+        portable.buttons[a] = InputCommon::GenerateKeyboardParam(Qt::Key_F);
+        global.SaveAllValues();
+        {
+            QtConfig game{"game", Config::ConfigType::PerGameConfig};
+            auto& live = players.GetValue()[0];
+            live.profile_name = "Title";
+            live.buttons[a] = InputCommon::GenerateKeyboardParam(Qt::Key_H);
+            if (handheld) {
+                live.controller_type = Settings::ControllerType::Handheld;
+                players.GetValue()[8] = live;
+            }
+            game.SaveAllValues();
+        }
+        system.HIDCore().ReloadInputDevices();
+        for (int visit = 0; visit < 2; ++visit) {
+            ConfigureInputPlayer page(nullptr, 0, nullptr, &context.input, &profiles,
+                                      system.HIDCore(), true);
+            auto* combo = page.findChild<QComboBox*>(QStringLiteral("comboProfiles"));
+            QVERIFY(combo);
+            QCOMPARE(combo->currentText(), select_profile && visit == 1 ? QStringLiteral("Chosen")
+                                                                       : QStringLiteral("Title"));
+            if (select_profile && visit == 0) {
+                const int chosen = combo->findText(QStringLiteral("Chosen"));
+                Spotlight::SettingsPage::SetComboIndex(combo, chosen);
+            }
+            page.ApplyConfiguration();
+            page.ApplyConfiguration();
+            global.SaveAllValues();
+            QCOMPARE(code(0), int(select_profile && !handheld ? Qt::Key_J : Qt::Key_E));
+            QCOMPARE(code(8), int(select_profile && handheld ? Qt::Key_J : Qt::Key_F));
+            if (!select_profile) {
+                QVERIFY(first.connected);
+                QVERIFY(!portable.connected);
+                QCOMPARE(first.controller_type, Settings::ControllerType::ProController);
+                if (visit == 1) {
+                    auto* type = page.findChild<QComboBox*>(QStringLiteral("comboControllerType"));
+                    QVERIFY(type);
+                    const int pro = type->findText(QStringLiteral("Pro Controller"));
+                    QVERIFY(pro >= 0);
+                    type->setCurrentIndex(pro);
+                    page.ApplyConfiguration();
+                    QVERIFY(first.connected);
+                    QVERIFY(!portable.connected);
+                    QCOMPARE(first.controller_type, Settings::ControllerType::ProController);
+                    page.ConnectPlayer(false);
+                    page.ApplyConfiguration();
+                    QVERIFY(!first.connected);
+                    QVERIFY(!portable.connected);
+                }
+            } else if (visit == 1) {
+                auto* save = page.findChild<QPushButton*>(QStringLiteral("buttonProfilesSave"));
+                QVERIFY(save);
+                save->click();
+                QVERIFY(profiles.LoadProfile("Title", 1));
+                const auto& saved = players.GetValue()[1].buttons[a];
+                QCOMPARE(Common::ParamPackage{saved}.Get("code", 0), int{Qt::Key_H});
+            }
+        }
+        Settings::RestoreGlobalState(false);
+        QtConfig game{"game", Config::ConfigType::PerGameConfig};
+        QCOMPARE(players.GetValue()[0].profile_name, std::string{"Title"});
+    }
+
     void SaveProfileKeepsCancelBaseline_data() {
         QTest::addColumn<bool>("handheld");
         QTest::newRow("player one") << false;
