@@ -30,6 +30,7 @@
 #include "common/nextendo_game_catalog.h"
 #include "common/settings_enums.h"
 #include "core/file_sys/nup_writer.h"
+#include "core/frontend/applets/controller.h"
 #include "frontend_common/content_manager.h"
 #include "input_common/drivers/tas_input.h"
 #include "qt_common/config/qt_config.h"
@@ -109,7 +110,6 @@ enum class SystemResultStatus : u32;
 
 namespace Core::Frontend {
 struct CabinetParameters;
-struct ControllerParameters;
 struct InlineAppearParameters;
 struct InlineTextParameters;
 struct KeyboardInitializeParameters;
@@ -270,7 +270,7 @@ public slots:
     void AmiiboSettingsRequestExit();
     void ControllerSelectorReconfigureControllers(
         const Core::Frontend::ControllerParameters& parameters,
-        const std::function<void(bool)>& callback);
+        const Core::Frontend::ControllerApplet::ReconfigureCallback& callback);
     void ControllerSelectorRequestExit();
     void SoftwareKeyboardInitialize(
         bool is_inline, Core::Frontend::KeyboardInitializeParameters initialize_parameters);
