@@ -897,6 +897,16 @@ bool HashFile(const fs::path& path, std::string& hash) {
 
 } // Anonymous namespace
 
+std::vector<SaveKey> Keys(const Folders& folders) {
+    std::vector<SaveKey> keys;
+    ForEachKey(folders, [&](const SaveKey& key) {
+        if (!Ids(folders, key).empty()) {
+            keys.push_back(key);
+        }
+    });
+    return keys;
+}
+
 std::vector<Version> List(const Folders& folders, const SaveKey& key) {
     std::vector<Version> versions;
     for (const auto& id : Ids(folders, key)) {
@@ -1316,15 +1326,16 @@ void PlaySession::Cancel() {
     cancelled = true;
 }
 
-void PlaySession::AddTitle(u64 title_id) {
-    const auto same = [title_id](const auto& entry) {
+bool PlaySession::Holds(u64 title_id) {
+    std::scoped_lock lk{mutex};
+    return std::ranges::any_of(locks, [title_id](const auto& entry) {
         return Files::BaseTitle(entry.first) == Files::BaseTitle(title_id);
-    };
-    {
-        std::scoped_lock lk{mutex};
-        if (std::ranges::any_of(locks, same)) {
-            return;
-        }
+    });
+}
+
+void PlaySession::AddTitle(u64 title_id) {
+    if (Holds(title_id)) {
+        return;
     }
     Files::GameLock lock;
     if (Files::TakeGameLock(options.folders.state, title_id, lock, std::chrono::seconds(30))) {

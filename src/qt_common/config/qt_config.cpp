@@ -116,6 +116,14 @@ void QtConfig::SaveAutomaticReportsNumbersTold() {
     WriteToIni();
 }
 
+void QtConfig::SaveFolders() {
+    BeginGroup(Settings::TranslateCategory(Settings::Category::Ui));
+    WriteSettingGeneric(&UISettings::values.save_backup_folder);
+    EndGroup();
+    SaveDataStorageValues();
+    WriteToIni();
+}
+
 void QtConfig::SaveShowFullscreenHint(bool show) {
     UISettings::values.show_fullscreen_hint = show;
     BeginGroup(Settings::TranslateCategory(Settings::Category::Ui));

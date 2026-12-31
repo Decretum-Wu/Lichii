@@ -58,7 +58,9 @@
 #include "lichii/nup_dialogs.h"
 #include "lichii/pc_trial.h"
 #include "lichii/recommended_settings_dialog.h"
+#include "lichii/game/console_badge.h"
 #include "lichii/save_manager.h"
+#include "lichii/saves_page.h"
 #include "lichii/save_recovery_dialog.h"
 #include "lichii/settings_transfer_dialog.h"
 #include "lichii/util/settings_archive.h"
@@ -1426,6 +1428,30 @@ void MainWindow::InitializeWidgets() {
                     save_warning = reason;
                 }
             });
+    save_manager->store_settings = [this] { config->SaveFolders(); };
+    save_manager->find_in_library = [this](u64 title_id) -> std::optional<SaveManager::Game> {
+        const auto game = FindInLibrary(title_id);
+        if (!game.isValid()) {
+            return std::nullopt;
+        }
+        auto name = game.data(GameListItemPath::TitleRole).toString();
+        if (name.isEmpty()) {
+            name = QFileInfo(game.data(GameListItemPath::FullPathRole).toString())
+                       .completeBaseName();
+        }
+        return SaveManager::Game{
+            .name = std::move(name),
+            .console = ConsoleBadge::Name(Lichii::PlatformOf(game)),
+            .icon = game.data(GameListItemPath::HasIconRole).toBool()
+                        ? game.data(Qt::DecorationRole).value<QPixmap>()
+                        : QPixmap{},
+            .in_library = true,
+        };
+    };
+    save_line_timer.setSingleShot(true);
+    save_line_timer.setInterval(150);
+    connect(&save_line_timer, &QTimer::timeout, this, &MainWindow::UpdateSaveLine);
+    connect(save_manager, &SaveManager::Changed, &save_line_timer, qOverload<>(&QTimer::start));
     connect(save_manager, &SaveManager::Idle, this, [this] {
         if (close_pending) {
             close();
@@ -1496,6 +1522,7 @@ void MainWindow::InitializeWidgets() {
                                         .grid = ui->action_Grid_View,
                                         .list = ui->action_Tree_View,
                                         .artwork_size = ui->menuGame_Icon_Size,
+                                        .saves = ui->action_Saves,
                                         .tools = ui->menu_Tools,
                                         .multiplayer = ui->menu_Multiplayer,
                                         .help = ui->menu_Help,
@@ -1507,6 +1534,12 @@ void MainWindow::InitializeWidgets() {
         launcher->SetSettingsDot(news->HasUnseen());
     }
     connect(launcher, &Spotlight::Launcher::RescanRequested, this, &MainWindow::OnGameListRefresh);
+    connect(game_list, &GameList::LibraryChanged, &save_line_timer, qOverload<>(&QTimer::start));
+    connect(launcher, &Spotlight::Launcher::SavesRequested, this, [this] {
+        const auto game = game_list->SelectedGame();
+        OpenGameSaves(game.data(GameListItemPath::ProgramIdRole).toULongLong(),
+                      game.data(GameListItemPath::FullPathRole).toString().toStdString());
+    });
     connect(launcher, &Spotlight::Launcher::BigPictureBootFinished, this, [this] {
         if (big_picture_active && !emulation_running && big_picture_nav != nullptr) {
             big_picture_nav->FocusInitial();
@@ -1612,6 +1645,7 @@ void MainWindow::InitializeWidgets() {
                     big_picture_nav->HandleAction(action);
                 });
     }
+    connect(game_list, &GameList::OpenGameSavesRequested, this, &MainWindow::OpenGameSaves);
     connect(game_list, &GameList::OpenGameModsRequested, this,
             [this](u64 title_id, const std::string& file_name) {
                 QSet<QString> store_toggled;
@@ -2835,6 +2869,8 @@ void MainWindow::ConnectMenuEvents() {
     connect_menu(ui->action_Firmware_From_ZIP, &MainWindow::OnInstallFirmwareFromZIP);
     connect_menu(ui->action_Install_Keys, &MainWindow::OnInstallDecryptionKeys);
     connect_menu(ui->action_Mod_Store, &MainWindow::OnOpenModStore);
+    connect_menu(ui->action_Saves,
+                 [this] { OpenGlobalConfiguration(false, false, false, SavesView::Games); });
 #ifdef ENABLE_UPDATE_CHECKER
     connect_menu(ui->action_Check_For_Updates, [this] { CheckForUpdates(true); });
 #else
@@ -3732,6 +3768,9 @@ void MainWindow::BootGame(const QString& filename, Service::AM::FrontendAppletPa
         }
     }
 
+    if (!CheckSaveFolder()) {
+        return;
+    }
     {
         std::string title = QtCommon::Game::ReadCustomTitle(title_id);
         std::string version;
@@ -5022,6 +5061,99 @@ void MainWindow::OnGameListShowList(bool show) {
     launcher->SetLibraryAvailable(show);
 }
 
+QModelIndex MainWindow::FindInLibrary(u64 title_id) const {
+    const auto* const library = game_list->GetModel();
+    // A save can have the id of another part of the game.
+    const u64 base = FrontendCommon::SaveFiles::BaseTitle(title_id);
+    for (const u64 id : {title_id, base, base | 1}) {
+        const auto games = library->match(library->index(0, 0), GameListItemPath::ProgramIdRole,
+                                          QVariant::fromValue(qulonglong(id)), 1,
+                                          Qt::MatchExactly | Qt::MatchRecursive);
+        if (!games.isEmpty()) {
+            return games.first();
+        }
+    }
+    return {};
+}
+
+void MainWindow::PlayFromSettings(quint64 title_id) {
+    // The settings close and are stored first.
+    QTimer::singleShot(0, this, [this, title_id] {
+        const auto game = FindInLibrary(title_id);
+        if (game.isValid() && !emulation_running) {
+            OnGameListLoadFile(game.data(GameListItemPath::FullPathRole).toString(),
+                               game.data(GameListItemPath::ProgramIdRole).toULongLong());
+        }
+    });
+}
+
+void MainWindow::OpenGameSaves(u64 title_id, const std::string& file) {
+    OpenPerGameConfiguration(title_id, file, true);
+}
+
+bool MainWindow::CheckSaveFolder() {
+    while (!Config::FindSaveDirectoryAgain()) {
+        const auto folder =
+            QDir::toNativeSeparators(QString::fromStdString(Config::MissingSaveDirectory()));
+        switch (AskAboutMissingSaves(this, folder)) {
+        case MissingSaves::LookAgain:
+            break;
+        case MissingSaves::ChooseFolder: {
+            const auto chosen = QtCommon::FilePicker::GetExistingDirectory(
+                this, tr("Choose the folder with your saves"));
+            if (!chosen.isEmpty()) {
+                Config::SetSaveDirectory(chosen.toStdString());
+                config->SaveFolders();
+            }
+            break;
+        }
+        case MissingSaves::PlayAnyway:
+            return true;
+        case MissingSaves::Cancel:
+            return false;
+        }
+    }
+    return true;
+}
+
+void MainWindow::UpdateSaveLine() {
+    const auto selected = game_list->SelectedGame();
+    const u64 title_id = selected.data(GameListItemPath::ProgramIdRole).toULongLong();
+    if (title_id != std::exchange(save_line_title, title_id)) {
+        launcher->SetSaveLine({}, {}, {});
+    }
+    if (title_id == 0) {
+        return;
+    }
+    const auto states = std::make_shared<std::vector<SaveState>>();
+    save_manager->Run(
+        [states, title_id, owner = CurrentSaveOwner(), folders = SaveManager::Folders(),
+         root = Common::FS::GetEdenPath(Common::FS::EdenPath::SaveDir)] {
+            *states = ReadSaves(folders, root, owner, title_id);
+        },
+        [this, states, title_id] {
+            if (title_id != save_line_title) {
+                return;
+            }
+            namespace Color = Spotlight::Color;
+            const auto found = std::ranges::max_element(
+                *states, {}, [](const SaveState& state) { return state.exists ? state.saved : -1; });
+            if (found == states->end() || !found->exists) {
+                launcher->SetSaveLine({}, {}, {});
+            } else if (!found->latest) {
+                launcher->SetSaveLine(tr("Save not backed up yet"),
+                                      QStringLiteral("warning-circle"), Color::Warning());
+            } else {
+                const auto when = SaveText::Within(found->latest->created);
+                launcher->SetSaveLine(
+                    found->backed_up ? tr("Save backed up %1", "today, 13:42").arg(when)
+                                     : tr("Save last backed up %1", "today, 13:42").arg(when),
+                    found->backed_up ? QStringLiteral("check-circle") : QStringLiteral("clock"),
+                    found->backed_up ? Color::Success() : Color::TextSoft());
+            }
+        });
+}
+
 void MainWindow::OnGameListOpenPerGameProperties(u64 title_id, const std::string& file) {
     {
         const auto v_file = Core::GetGameFileFromPath(QtCommon::vfs, file);
@@ -6284,7 +6416,8 @@ void MainWindow::OnConfigure() {
     OpenGlobalConfiguration(false);
 }
 
-void MainWindow::OpenGlobalConfiguration(bool profiles, bool get_started, bool bug_reports) {
+void MainWindow::OpenGlobalConfiguration(bool profiles, bool get_started, bool bug_reports,
+                                         SavesView saves) {
     if (PcTrial::SettingsLocked()) {
         return;
     }
@@ -6315,6 +6448,11 @@ void MainWindow::OpenGlobalConfiguration(bool profiles, bool get_started, bool b
     if (bug_reports) {
         configure_dialog.ShowBugReports();
     }
+    if (saves != SavesView::None) {
+        configure_dialog.ShowSaves(saves == SavesView::Folders);
+    }
+    connect(&configure_dialog, &ConfigureDialog::PlayRequested, this,
+            &MainWindow::PlayFromSettings);
     const auto selected = game_list->SelectedGame();
     if (emulation_running) {
         configure_dialog.SetGameScope(tr("Running game"), [this] {
@@ -6853,7 +6991,7 @@ bool MainWindow::OpenModStore(QWidget* parent, u64 initial_title_id, const std::
                  .library_games = std::move(library_games)});
 }
 
-void MainWindow::OpenPerGameConfiguration(u64 title_id, const std::string& file_name) {
+void MainWindow::OpenPerGameConfiguration(u64 title_id, const std::string& file_name, bool saves) {
     if (PcTrial::SettingsLocked()) {
         return;
     }
@@ -6869,6 +7007,14 @@ void MainWindow::OpenPerGameConfiguration(u64 title_id, const std::string& file_
     connect(&dialog, &ConfigurePerGame::OpenSaveDataRequested, this, [this, title_id, file_name] {
         OnGameListOpenFolder(title_id, GameListOpenTarget::SaveData, file_name);
     });
+    connect(&dialog, &ConfigurePerGame::SaveFoldersRequested, this, [this] {
+        QTimer::singleShot(
+            0, this, [this] { OpenGlobalConfiguration(false, false, false, SavesView::Folders); });
+    });
+    connect(&dialog, &ConfigurePerGame::PlayRequested, this, &MainWindow::PlayFromSettings);
+    if (saves) {
+        dialog.ShowSaves();
+    }
     connect(&dialog, &ConfigurePerGame::BrowseModsRequested, this, [&] {
         QSet<QString> store_toggled;
         const bool changed = OpenModStore(&dialog, title_id, file_name, store_toggled);
@@ -9579,6 +9725,7 @@ void MainWindow::UpdateMenuIcons() {
     for (const auto& [action, name] : icons) {
         action->setIcon(MenuIcon(name));
     }
+    ui->action_Saves->setIcon(Spotlight::Icon(u"floppy-disk", Spotlight::Color::MenuInk, 16));
     ui->action_Open_Mods_Page->setIcon(
         Spotlight::Icon(u"arrow-square-out", Spotlight::Color::MenuInk, 16));
 }

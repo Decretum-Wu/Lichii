@@ -3,10 +3,14 @@
 
 #pragma once
 
+#include <functional>
 #include <future>
+#include <map>
 #include <memory>
+#include <optional>
 
 #include <QObject>
+#include <QPixmap>
 #include <QString>
 #include <QThreadPool>
 
@@ -19,6 +23,14 @@ class SaveManager final : public QObject {
 public:
     explicit SaveManager(QObject* parent);
     ~SaveManager() override;
+
+    struct Game {
+        QString name;
+        /// "Switch 1" or "Switch 2"
+        QString console;
+        QPixmap icon;
+        bool in_library = false;
+    };
 
     static SaveManager* Instance();
     static QtCommon::SaveBackups::Folders Folders();
@@ -49,9 +61,20 @@ public:
     /// Gives up automatic backups that still run.
     void Cancel();
 
+    /// Whether a game runs whose save this is, or any game without a title.
+    bool IsPlaying(std::optional<u64> title_id = {}) const;
+    /// Also knows games that are no longer in the library.
+    Game FindGame(u64 title_id) const;
+    /// Uses another folder from now on, and remembers it at once.
+    void SetBackupFolder(const std::filesystem::path& folder);
+
+    std::function<std::optional<Game>(u64 title_id)> find_in_library;
+    std::function<void()> store_settings;
+
 signals:
     void PlayBackupFinished(const QtCommon::SaveBackups::PlayReport& report, bool before);
-    void VersionsChanged();
+    /// A save, its versions or the game that holds it changed.
+    void Changed();
     void Idle();
 
 private:
@@ -63,4 +86,6 @@ private:
     std::shared_future<void> last_copied;
     QThreadPool pool;
     int tasks = 0;
+    /// The games that are not in the library.
+    mutable std::map<u64, Game> others;
 };

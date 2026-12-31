@@ -108,6 +108,8 @@ public:
         return std::exchange(archive_icon, std::nullopt);
     }
 
+    void ShowSaves();
+
     /// The user asked to edit the title and icon stored in the game file.
     bool ArchiveEditRequested() const {
         return archive_edit_requested;
@@ -117,6 +119,8 @@ signals:
     void GlobalSettingsRequested(bool profiles);
     void BrowseModsRequested();
     void OpenSaveDataRequested();
+    void SaveFoldersRequested();
+    void PlayRequested(quint64 title_id);
 
     /// The custom artwork was saved or removed.
     void CustomArtworkChanged(u64 program_id);
@@ -195,6 +199,7 @@ private:
     Spotlight::SettingsPage* settings_page = nullptr;
     QString game_title;
     int artwork_category = -1;
+    int saves_category = -1;
     QLabel* artwork_image = nullptr;
     static constexpr QSize BannerPreviewSize{372, 120};
     QLabel* banner_image = nullptr;

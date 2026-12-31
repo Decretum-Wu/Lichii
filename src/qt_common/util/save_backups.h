@@ -74,6 +74,8 @@ struct Outcome {
     std::optional<Version> version;
 };
 
+/// The saves that have backups.
+std::vector<SaveKey> Keys(const Folders& folders);
 /// The newest version first.
 std::vector<Version> List(const Folders& folders, const SaveKey& key);
 std::optional<Version> Latest(const Folders& folders, const SaveKey& key);
@@ -133,6 +135,7 @@ public:
     bool WaitForCopy(std::chrono::milliseconds limit, std::stop_token stop = {});
     /// A program that starts inside the session, such as a game from the HOME Menu.
     void AddTitle(u64 title_id);
+    bool Holds(u64 title_id);
     /// Call this after the game has closed all its files. Takes as long as the backup, but the game
     /// can start again as soon as `copied_after` is called.
     PlayReport Finish(const std::function<void()>& copied_after = {});

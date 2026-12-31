@@ -195,6 +195,7 @@ signals:
                         const QtCommon::Game::ShortcutTarget target);
     void OpenPerGameGeneralRequested(u64 program_id, const std::string& file);
     void OpenGameModsRequested(u64 program_id, const std::string& file);
+    void OpenGameSavesRequested(u64 program_id, const std::string& file);
     void LinkToRyujinxRequested(const u64& program_id);
     void OpenDirectory(const QString& directory);
     void AddDirectory();

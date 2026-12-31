@@ -1,15 +1,22 @@
 // SPDX-FileCopyrightText: Copyright 2026 Lichii Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include <fmt/format.h>
+
 #include <QDir>
 #include <QPointer>
 
 #include "common/fs/fs.h"
 #include "common/fs/path_util.h"
 #include "common/logging.h"
+#include "core/core.h"
+#include "core/file_sys/control_metadata.h"
+#include "core/file_sys/patch_manager.h"
 #include "frontend_common/data_manager.h"
 #include "lichii/save_manager.h"
 #include "qt_common/config/uisettings.h"
+#include "qt_common/qt_common.h"
+#include "qt_common/util/game.h"
 
 namespace fs = std::filesystem;
 namespace Backups = QtCommon::SaveBackups;
@@ -155,6 +162,7 @@ QString SaveManager::BeginPlay(u64 title_id) {
         return Explain(error);
     }
     session = std::move(next);
+    emit Changed();
     return {};
 }
 
@@ -180,7 +188,10 @@ void SaveManager::EndPlay() {
             }
             ended.reset();
         },
-        [this, report] { Report(std::move(*report), false); });
+        [this, report] {
+            Report(std::move(*report), false);
+            emit Changed();
+        });
 }
 
 void SaveManager::AbortPlay() {
@@ -192,6 +203,51 @@ void SaveManager::Cancel() {
         if (const auto pending = ended.lock()) {
             pending->Cancel();
         }
+    }
+}
+
+bool SaveManager::IsPlaying(std::optional<u64> title_id) const {
+    return session && (!title_id || session->Holds(*title_id));
+}
+
+SaveManager::Game SaveManager::FindGame(u64 title_id) const {
+    if (find_in_library) {
+        if (auto game = find_in_library(title_id)) {
+            return *std::move(game);
+        }
+    }
+    const auto [entry, added] = others.try_emplace(title_id);
+    auto& game = entry->second;
+    if (added) {
+        game.console = title_id >> 56 == 4 ? tr("Switch 2") : tr("Switch 1");
+        const auto artwork = QtCommon::Game::ReadCustomArtwork(title_id);
+        game.icon.loadFromData(artwork.data(), static_cast<uint>(artwork.size()));
+        auto& name = game.name;
+        name = QString::fromStdString(QtCommon::Game::ReadCustomTitle(title_id));
+        if (name.isEmpty()) {
+            const FileSys::PatchManager patch{title_id,
+                                              QtCommon::system->GetFileSystemController(),
+                                              QtCommon::system->GetContentProvider()};
+            if (const auto control = patch.GetControlMetadata().first) {
+                name = QString::fromStdString(control->GetApplicationName());
+            }
+        }
+        if (name.isEmpty()) {
+            name = tr("Unknown game %1")
+                       .arg(QString::fromStdString(fmt::format("{:016X}", title_id)));
+        }
+    }
+    return game;
+}
+
+void SaveManager::SetBackupFolder(const fs::path& folder) {
+    std::error_code ec;
+    UISettings::values.save_backup_folder =
+        fs::equivalent(folder, DefaultBackupFolder(), ec)
+            ? std::string{}
+            : Common::FS::PathToUTF8String(folder);
+    if (store_settings) {
+        store_settings();
     }
 }
 
@@ -222,7 +278,7 @@ void SaveManager::Report(Backups::PlayReport report, bool before) {
                   Common::FS::PathToUTF8String(error.path));
     }
     emit PlayBackupFinished(report, before);
-    if (!report.made.empty()) {
-        emit VersionsChanged();
+    if (before && !report.made.empty()) {
+        emit Changed();
     }
 }
