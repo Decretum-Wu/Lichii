@@ -8727,8 +8727,10 @@ void MainWindow::UpdateStatusBar() {
     if (!fpsSuffix.isEmpty())
         fpsText = fpsText % QStringLiteral(" (%1)").arg(fpsSuffix);
 
-    QStringList status{fpsText, tr("Frame: %1 ms").arg(results.frametime * 1000.0, 0, 'f', 2),
+    const double frame_ms = results.frametime * 1000.0;
+    QStringList status{fpsText, Spotlight::InGameBar::FrameTimeDetail(frame_ms),
                        tr("Scale: %1×").arg(Settings::values.resolution_info.up_factor)};
+    status.removeAll(QString{});
     const bool limited = Settings::SpeedLimitEnabled();
     const auto speed_limit = Settings::SpeedLimit();
     if (!Settings::values.use_multi_core.GetValue()) {
@@ -8743,8 +8745,8 @@ void MainWindow::UpdateStatusBar() {
     session_status_text = status.join(QStringLiteral(" · "));
     const bool at_target = limited && std::abs(results.emulation_speed * 100.0 - speed_limit) < 3.0;
     UpdateSpeedStatus();
-    ingame_bar->SetStats(results.average_game_fps, frame_gen_fps, results.frametime * 1000.0,
-                         at_target, session_status_text);
+    ingame_bar->SetStats(results.average_game_fps, frame_gen_fps, frame_ms, at_target,
+                         session_status_text);
     UpdateInGameGraphicsSummary();
 }
 
