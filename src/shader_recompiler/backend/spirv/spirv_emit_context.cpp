@@ -2444,7 +2444,7 @@ void EmitContext::DefineInputs(const IR::Program& program) {
                                     runtime_info.quantize_frag_depth_d24};
     if (loads.AnyComponent(IR::Attribute::PositionX) ||
         info.passthrough.AnyComponent(IR::Attribute::PositionX) || noperspective_as_smooth ||
-        quantized_frag_depth) {
+        quantized_frag_depth || runtime_info.restore_signed_depth) {
         const bool is_fragment{stage == Stage::Fragment};
         if (!is_fragment && profile.has_broken_spirv_position_input) {
             need_input_position_indirect = true;
@@ -2888,7 +2888,7 @@ void EmitContext::DefineOutputs(const IR::Program& program) {
                 Name(frag_color[index], fmt::format("frag_color{}", index));
             }
         }
-        if (info.stores_frag_depth) {
+        if (info.stores_frag_depth || runtime_info.restore_signed_depth) {
             frag_depth = DefineOutput(*this, F32[1], std::nullopt);
             Decorate(frag_depth, spv::Decoration::BuiltIn, spv::BuiltIn::FragDepth);
         }

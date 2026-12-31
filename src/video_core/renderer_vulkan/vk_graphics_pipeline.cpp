@@ -2298,6 +2298,7 @@ KeptGraphicsStages GraphicsPipeline::TakeKeptStages() {
         .spirv = std::move(kept_spirv),
         .mesh_emulation = mesh_emulation,
         .mapped_pointers = mapped_pointers,
+        .restores_signed_depth = restores_signed_depth,
     };
     for (size_t stage = 0; stage < NUM_STAGES; ++stage) {
         if (!kept.spirv[stage].empty()) {

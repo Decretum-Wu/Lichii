@@ -38,6 +38,8 @@ struct DynamicFeatures {
     bool has_provoking_vertex_first_mode;
     bool has_provoking_vertex_last_mode;
     bool has_provoking_vertex_tf_preserve;
+    bool has_unrestricted_depth_range;
+    bool has_unorm_d24_bias;
 };
 
 struct FixedPipelineState {
@@ -238,6 +240,7 @@ struct FixedPipelineState {
         BitField<16, 1, u32> alpha_to_one_enabled;
         BitField<17, 3, Tegra::Engines::Maxwell3D::EngineHint> app_stage;
         BitField<20, 1, u32> viewport_relative_layer;
+        BitField<21, 1, u32> restore_signed_depth;
     };
     std::array<u8, Maxwell::NumRenderTargets> color_formats;
 

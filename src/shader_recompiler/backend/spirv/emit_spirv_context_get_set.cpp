@@ -368,13 +368,18 @@ Id EmitGetAttribute(EmitContext& ctx, IR::Attribute attr, Id vertex) {
     case IR::Attribute::PositionX:
     case IR::Attribute::PositionY:
     case IR::Attribute::PositionZ:
-    case IR::Attribute::PositionW:
-        return ctx.OpLoad(
+    case IR::Attribute::PositionW: {
+        const Id value = ctx.OpLoad(
             ctx.F32[1],
             ctx.need_input_position_indirect
                 ? AttrPointer(ctx, ctx.input_f32, vertex, ctx.input_position, ctx.u32_zero_value,
                               ctx.Const(element))
                 : AttrPointer(ctx, ctx.input_f32, vertex, ctx.input_position, ctx.Const(element)));
+        if (attr == IR::Attribute::PositionZ && ctx.runtime_info.restore_signed_depth) {
+            return ctx.OpFma(ctx.F32[1], value, ctx.Const(2.0f), ctx.Const(-1.0f));
+        }
+        return value;
+    }
     case IR::Attribute::InstanceId:
         if (ctx.profile.support_vertex_instance_id) {
             return ctx.OpBitcast(ctx.F32[1], ctx.OpLoad(ctx.U32[1], ctx.instance_id));
@@ -572,8 +577,7 @@ void EmitSetFragDepth(EmitContext& ctx, Id value) {
                                    ctx.OpSelect(f32, down, ctx.OpFNegate(f32, one),
                                                 ctx.f32_zero_value))};
         const Id rounded{ctx.OpFDiv(f32, ctx.OpFAdd(f32, guess, step), max_unorm)};
-        const Id frag_z{ctx.OpLoad(f32, ctx.OpAccessChain(ctx.input_f32, ctx.input_position,
-                                                          ctx.Const(2u)))};
+        const Id frag_z{EmitGetAttribute(ctx, IR::Attribute::PositionZ, ctx.u32_zero_value)};
         depth = ctx.OpSelect(f32, ctx.OpFOrdEqual(ctx.U1, depth, frag_z), depth, rounded);
     }
     ctx.OpStore(ctx.frag_depth, depth);

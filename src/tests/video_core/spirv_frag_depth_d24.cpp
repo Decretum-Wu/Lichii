@@ -1,10 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include <bit>
 #include <cstring>
 #include <string_view>
 #include <vector>
 
 #include <catch2/catch_test_macros.hpp>
+#include <spirv/unified1/GLSL.std.450.h>
+#include <spirv/unified1/spirv.hpp11>
 
 #include "shader_recompiler/backend/spirv/emit_spirv.h"
 #include "shader_recompiler/frontend/ir/ir_emitter.h"
@@ -75,5 +78,59 @@ TEST_CASE("SPIR-V FragDepth is rounded to D24 only when the host emulates D24",
         CHECK(CountRoundEven(EmitFragDepth(false, from_frag_coord)) == 0);
         // Without a FragCoord load of its own the shader still declares FragCoord to compare.
         CHECK(CountRoundEven(EmitFragDepth(true, from_frag_coord)) == 1);
+    }
+}
+
+TEST_CASE("A signed viewport restores raster depth even without guest FragCoord reads",
+          "[video_core][spirv][signed_viewport_depth]") {
+    for (const bool restore : {false, true}) {
+        CAPTURE(restore);
+        Shader::ObjectPool<IR::Inst> pool;
+        IR::Block block{pool};
+        IR::Program program;
+        program.stage = Shader::Stage::Fragment;
+        program.blocks = {&block};
+        program.post_order_blocks = {&block};
+        program.syntax_list = {{{.block = &block}, IR::AbstractSyntaxNode::Type::Block},
+                               {{}, IR::AbstractSyntaxNode::Type::Return}};
+        IR::IREmitter ir{block};
+        ir.Prologue();
+        Shader::Profile profile{};
+        profile.supported_spirv = 0x00010300;
+        Shader::RuntimeInfo runtime{};
+        runtime.restore_signed_depth = restore;
+        Shader::Backend::Bindings bindings;
+        const auto code = Shader::Backend::SPIRV::EmitSPIRV(profile, runtime, program, bindings);
+        bool replacing{}, remapped{}, stored{};
+        u32 two{}, minus_one{}, depth{};
+        for (size_t pos = 5; pos < code.size();) {
+            const u32 size = code[pos] >> 16;
+            REQUIRE(size > 0);
+            REQUIRE(pos + size <= code.size());
+            const auto op = static_cast<spv::Op>(code[pos] & 0xffff);
+            if (op == spv::Op::OpExecutionMode &&
+                code[pos + 2] == static_cast<u32>(spv::ExecutionMode::DepthReplacing)) {
+                replacing = true;
+            } else if (op == spv::Op::OpDecorate && size == 4 &&
+                       code[pos + 2] == static_cast<u32>(spv::Decoration::BuiltIn) &&
+                       code[pos + 3] == static_cast<u32>(spv::BuiltIn::FragDepth)) {
+                depth = code[pos + 1];
+            } else if (op == spv::Op::OpConstant && size == 4) {
+                const auto value = std::bit_cast<float>(code[pos + 3]);
+                if (value == 2.0f) {
+                    two = code[pos + 2];
+                } else if (value == -1.0f) {
+                    minus_one = code[pos + 2];
+                }
+            } else if (op == spv::Op::OpExtInst && size == 8 && code[pos + 4] == GLSLstd450Fma) {
+                remapped = code[pos + 6] == two && code[pos + 7] == minus_one;
+            } else if (op == spv::Op::OpStore && code[pos + 1] == depth) {
+                stored = true;
+            }
+            pos += size;
+        }
+        CHECK(replacing == restore);
+        CHECK(remapped == restore);
+        CHECK(stored == restore);
     }
 }

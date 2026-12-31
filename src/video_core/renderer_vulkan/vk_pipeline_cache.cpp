@@ -357,6 +357,10 @@ Shader::RuntimeInfo MakeRuntimeInfo(std::span<const Shader::IR::Program> program
         info.convert_depth_mode = gl_ndc;
         break;
     case Shader::Stage::Fragment: {
+        info.restore_signed_depth = key.state.restore_signed_depth != 0 &&
+                                    !info.previous_stage_stores[Shader::IR::Attribute::ViewportIndex] &&
+                                    !info.previous_stage_stores[Shader::IR::Attribute::ViewportMask] &&
+                                    !program.info.loads_indexed_attributes;
         info.alpha_test_func = MaxwellToCompareFunction(
             key.state.UnpackComparisonOp(key.state.alpha_test_func.Value()));
         info.alpha_test_reference = std::bit_cast<float>(key.state.alpha_test_ref);
@@ -1004,6 +1008,9 @@ PipelineCache::PipelineCache(Tegra::MaxwellDeviceMemoryManager& device_memory_,
     // Keys without the driver, so that a driver update keeps the recorded pipelines
     dynamic_features.driver_id = 0;
     dynamic_features.driver_version = 0;
+    dynamic_features.has_unrestricted_depth_range = device.IsExtDepthRangeUnrestrictedSupported();
+    dynamic_features.has_unorm_d24_bias =
+        device.SupportsD24DepthBuffer() || device.IsExtDepthBiasControlSupported();
 
     // User granularity enforced in vulkan_device.cpp switch statement:
     //   Level 0: Core Dynamic States only
@@ -1771,6 +1778,9 @@ void PipelineCache::LoadDiskResources(u64 title_id, std::stop_token stop_loading
 }
 
 bool PipelineCache::KeyFitsDevice(const GraphicsPipelineCacheKey& key) const {
+    if (key.state.restore_signed_depth && dynamic_features.has_unrestricted_depth_range) {
+        return false;
+    }
     if ((key.state.extended_dynamic_state != 0) != dynamic_features.has_extended_dynamic_state ||
         (key.state.extended_dynamic_state_2 != 0) !=
             dynamic_features.has_extended_dynamic_state_2 ||
@@ -3733,6 +3743,7 @@ std::unique_ptr<GraphicsPipeline> PipelineCache::RebuildGraphicsPipeline(KeptGra
         std::array<std::vector<u32>, Maxwell::MaxShaderStage>{}, infos, std::move(emit),
         std::move(kept.mesh_emulation));
     pipeline->SetMappedPointers(std::move(kept.mapped_pointers));
+    pipeline->SetRestoresSignedDepth(kept.restores_signed_depth);
     return pipeline;
 }
 
@@ -4288,6 +4299,7 @@ std::unique_ptr<GraphicsPipeline> PipelineCache::CreateGraphicsPipeline(
     std::array<std::shared_ptr<const StageCache::Translation>, Maxwell::MaxShaderStage>
         deferred_translations;
     size_t partial_reused_stages{};
+    bool restores_signed_depth{};
 
     const Shader::IR::Program* previous_stage{};
     Shader::Backend::Bindings binding;
@@ -4317,6 +4329,7 @@ std::unique_ptr<GraphicsPipeline> PipelineCache::CreateGraphicsPipeline(
         }
         if (from_cache) {
             const StageCache::Emitted& emitted{*reused[index]};
+            restores_signed_depth |= emitted.runtime_info.restore_signed_depth;
             binding = emitted.bindings_out;
             device.SaveShader(emitted.spirv);
             stage_spirv[stage_index] = emitted.spirv;
@@ -4333,6 +4346,7 @@ std::unique_ptr<GraphicsPipeline> PipelineCache::CreateGraphicsPipeline(
             Shader::Maxwell::TrimGeometryPassthrough(program, previous_stage->info.stores);
         }
         auto runtime_info{MakeRuntimeInfo(programs, key, program, previous_stage, device)};
+        restores_signed_depth |= runtime_info.restore_signed_depth;
         if (!verify && found[index]) {
             if (auto cached = stage_cache.FindEmitted(*found[index], runtime_info, binding)) {
                 program = cached->program;
@@ -4514,6 +4528,7 @@ std::unique_ptr<GraphicsPipeline> PipelineCache::CreateGraphicsPipeline(
         infos, std::move(emit_stages),
         std::move(mesh_emulation));
     pipeline->SetMappedPointers(std::move(mapped_pointers));
+    pipeline->SetRestoresSignedDepth(restores_signed_depth);
     return pipeline;
 
 } catch (const VideoCommon::MissingRecordedValue& exception) {

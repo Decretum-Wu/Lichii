@@ -411,7 +411,7 @@ void DefineEntryPoint(const IR::Program& program, EmitContext& ctx, Id main) {
         } else {
             ctx.AddExecutionMode(main, spv::ExecutionMode::OriginUpperLeft);
         }
-        if (program.info.stores_frag_depth) {
+        if (program.info.stores_frag_depth || ctx.runtime_info.restore_signed_depth) {
             ctx.AddExecutionMode(main, spv::ExecutionMode::DepthReplacing);
         }
         if (ctx.runtime_info.force_early_z) {

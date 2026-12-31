@@ -144,6 +144,12 @@ void AlphaTest(EmitContext& ctx) {
 } // Anonymous namespace
 
 void EmitPrologue(EmitContext& ctx) {
+    if (ctx.runtime_info.restore_signed_depth) {
+        const Id z = EmitGetAttribute(ctx, IR::Attribute::PositionZ, ctx.u32_zero_value);
+        const Id f32 = ctx.F32[1];
+        ctx.OpStore(ctx.frag_depth,
+                    ctx.OpNMin(f32, ctx.OpNMax(f32, z, ctx.f32_zero_value), ctx.Const(1.0f)));
+    }
     if (ctx.stage == Stage::Fragment && ctx.runtime_info.dual_source_blend) {
         // Initialize dual-source blending outputs - prevents MoltenVK crash.
         const Id zero{ctx.Const(0.0f)};

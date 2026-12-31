@@ -134,6 +134,7 @@ struct KeptGraphicsStages {
     std::array<std::unique_ptr<Shader::Info>, NUM_STAGES> infos;
     std::optional<MeshEmulationSetup> mesh_emulation;
     VideoCommon::EvictedPointerSlots::Slots mapped_pointers;
+    bool restores_signed_depth{};
 
     /// Memory it holds, roughly
     [[nodiscard]] u64 Bytes() const noexcept;
@@ -205,6 +206,14 @@ public:
     /// pipeline clamps depth.
     bool OnFarPlane() const noexcept {
         return on_far_plane;
+    }
+
+    bool RestoresSignedDepth() const noexcept {
+        return restores_signed_depth;
+    }
+
+    void SetRestoresSignedDepth(bool value) noexcept {
+        restores_signed_depth = value;
     }
 
     /// Color components of a render target the fragment shader writes, as VkColorComponentFlags
@@ -735,6 +744,7 @@ private:
     /// the texture cache cuts them (CutsAttachmentlessRenderArea).
     u32 bounding_scissors{};
     bool on_far_plane{};
+    bool restores_signed_depth{};
     u32 color_output_mask{};
     /// Generic attributes the vertex stage loads, and with static vertex input the vertex
     /// buffers they read.

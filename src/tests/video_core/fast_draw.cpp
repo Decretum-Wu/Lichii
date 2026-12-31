@@ -142,6 +142,58 @@ struct FastDrawFixture {
 
 } // namespace
 
+TEST_CASE("Signed viewport depth needs its own pipeline on restricted Vulkan devices",
+          "[video_core][vulkan][signed_viewport_depth]") {
+    FastDrawFixture f;
+    Vulkan::FixedPipelineState state{};
+    Vulkan::DynamicFeatures features{};
+    auto& regs = f.maxwell3d.regs;
+    regs.viewport_scale_offset_enabled = 1;
+    regs.zeta_enable = 1;
+    regs.depth_mode = Maxwell3D::Regs::DepthMode::MinusOneToOne;
+    const auto key = [&](float scale, float offset) {
+        regs.viewport_transform[0].scale_z = scale;
+        regs.viewport_transform[0].translate_z = offset;
+        state.Refresh(f.maxwell3d, features);
+        return state;
+    };
+    for (const auto format : {Tegra::DepthFormat::Z16_UNORM,
+                              Tegra::DepthFormat::Z24_UNORM_S8_UINT}) {
+        regs.zeta.format = format;
+        const auto normal = key(0.5f, 0.5f);
+        const auto signed_range = key(1.0f, 0.0f);
+        CHECK(signed_range != normal);
+        CHECK(signed_range.restore_signed_depth != 0);
+        CHECK(key(0.5f, 0.5f) == normal);
+        CHECK(key(-0.5f, 0.5f) == normal);
+        features.has_unrestricted_depth_range = true;
+        CHECK(key(1.0f, 0.0f) == normal);
+        features.has_unrestricted_depth_range = false;
+    }
+    regs.depth_mode = Maxwell3D::Regs::DepthMode::ZeroToOne;
+    const auto restore = [&] { return key(2.0f, -1.0f).restore_signed_depth != 0; };
+    CHECK(restore());
+    regs.mandated_early_z = 1;
+    CHECK_FALSE(restore());
+    regs.mandated_early_z = 0;
+    regs.anti_alias_samples_mode = Tegra::Texture::MsaaMode::Msaa2x1;
+    CHECK_FALSE(restore());
+    regs.anti_alias_samples_mode = Tegra::Texture::MsaaMode::Msaa1x1;
+    regs.polygon_offset_fill_enable = 1;
+    regs.depth_bias = 2.0f;
+    CHECK_FALSE(restore());
+    features.has_unorm_d24_bias = true;
+    CHECK(restore());
+    features.has_unorm_d24_bias = false;
+    regs.polygon_offset_fill_enable = 0;
+    CHECK(restore());
+    regs.zeta.format = Tegra::DepthFormat::Z32_FLOAT;
+    CHECK_FALSE(restore());
+    regs.zeta.format = Tegra::DepthFormat::Z16_UNORM;
+    regs.viewport_scale_offset_enabled = 0;
+    CHECK_FALSE(restore());
+}
+
 TEST_CASE("Maxwell alpha comparisons keep exact Switch 1 High thresholds",
           "[video_core][vulkan][alpha_reference]") {
     using Op = Maxwell3D::Regs::ComparisonOp;
