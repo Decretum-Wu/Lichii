@@ -1037,7 +1037,7 @@ void BufferCacheRuntime::ResolveDeferredUniforms(
                     }
                     continue;
                 }
-                if (slot.size == u.size &&
+                if (slot.size == u.size && slot.ref.alloc_size >= u.size &&
                     VideoCommon::uniform_reuse_detail::StreamUniformSlotAlive(
                         render_runtime, slot.ref, slot.tick) &&
                     VideoCommon::uniform_reuse_detail::SmallBytesEqual(slot.bytes.data(), src,

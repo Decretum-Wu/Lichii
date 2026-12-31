@@ -1636,6 +1636,7 @@ private:
             }
             keep.clean[stage] = clean;
             keep.deferred[stage] &= clean;
+            keep.tracked_at_save[stage] &= clean;
             keep.verified_tracked[stage] &= clean;
         }
         if (u32 c_clean = compute_uniform_keep.clean; c_clean != 0) {
@@ -1648,6 +1649,7 @@ private:
             }
             compute_uniform_keep.clean = c_clean;
             compute_uniform_keep.deferred &= c_clean;
+            compute_uniform_keep.tracked_at_save &= c_clean;
             compute_uniform_keep.verified_tracked &= c_clean;
         }
     }
@@ -1662,6 +1664,9 @@ private:
         std::array<u32, NUM_STAGES> clean{};
         /// Subset of `clean` whose kept bytes live in GPURender's deferred RenderUniformReuse.
         std::array<u32, NUM_STAGES> deferred{};
+        /// Subset of `clean` whose range was already tracked-clean and cached before bytes were
+        /// saved (required to survive a sync serial change).
+        std::array<u32, NUM_STAGES> tracked_at_save{};
         /// Subset of `clean` proven tracked-clean and cached at `(verified_ext_cpu_serial,
         /// verified_tracked_write_serial)`.
         std::array<u32, NUM_STAGES> verified_tracked{};
@@ -1683,6 +1688,7 @@ private:
     struct ComputeUniformKeep {
         u32 clean{};
         u32 deferred{};
+        u32 tracked_at_save{};
         u32 verified_tracked{};
         std::array<std::pair<DAddr, u32>, NUM_COMPUTE_UNIFORM_BUFFERS> ranges{};
         u64 deletions{};

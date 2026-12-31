@@ -1406,15 +1406,38 @@ bool KeplerCompute::BypassOotBaseNetwork() {
     const size_t cache_idx =
         static_cast<size_t>(((program >> 6) * 0x9E3779B97F4A7C15ULL) >> 55);
     OotBypassCacheEntry& cached = oot_bypass_cache[cache_idx];
-    if (cached.valid && cached.program == program && cached.host_serial == host_serial) [[likely]] {
-        return cached.matched_key != 0 ? BypassOotNetwork(program_id, cached.matched_key) : false;
+    u32 first_word = 0;
+    if (cached.host_ptr != nullptr && cached.program == program &&
+        cached.host_serial == host_serial) [[likely]] {
+        std::memcpy(&first_word, cached.host_ptr, sizeof(first_word));
+    } else {
+        if (!memory_manager.IsFullyMappedRange(program, sizeof(u32))) {
+            return false;
+        }
+        const u8* host_ptr = nullptr;
+        if ((program & 0xfff) <= 0x1000 - sizeof(u32)) {
+            host_ptr = memory_manager.GetPointer(program);
+        }
+        if (host_ptr != nullptr) {
+            std::memcpy(&first_word, host_ptr, sizeof(first_word));
+            cached = {program, host_serial, host_ptr};
+        } else {
+            first_word = memory_manager.Read<u32>(program);
+        }
     }
-    if (!memory_manager.IsFullyMappedRange(program, sizeof(u32))) {
+    static_assert([] {
+        for (const auto& candidate : BaseOutputPrograms) {
+            if ((candidate.first_word & 0xffffU) != 0x7919U) {
+                return false;
+            }
+        }
+        return true;
+    }());
+    if ((first_word & 0xffffU) != 0x7919U) [[likely]] {
         return false;
     }
-    const u32 first_word = memory_manager.Read<u32>(program);
-    u64 matched_key = 0;
-    // Several output programs start with the same instruction.
+    // Several output programs start with the same instruction; always validate the full program
+    // bytes so in-place shader rewrites cannot reuse a stale bypass decision.
     for (const auto& candidate : BaseOutputPrograms) {
         if (candidate.first_word != first_word ||
             !memory_manager.IsFullyMappedRange(program, candidate.size)) {
@@ -1424,12 +1447,10 @@ bool KeplerCompute::BypassOotBaseNetwork() {
                                                      sizeof(Shader::Ampere::Instruction));
         memory_manager.ReadBlock(program, code.data(), candidate.size);
         if (Shader::Ampere::NativeProgramKey(code) == candidate.key) {
-            matched_key = candidate.key;
-            break;
+            return BypassOotNetwork(program_id, candidate.key);
         }
     }
-    cached = {program, host_serial, first_word, matched_key, true};
-    return matched_key != 0 ? BypassOotNetwork(program_id, matched_key) : false;
+    return false;
 }
 
 /// Replace a known output pass with a copy of the latest tonemapped image, using scaling for the

@@ -672,6 +672,7 @@ private:
         u8 stage{};
         u8 slot{};
         bool single_page{};
+        bool tracked_at_capture{};
         GPUVAddr gpu_addr{};
         DAddr dev_addr{};
         u32 size{};

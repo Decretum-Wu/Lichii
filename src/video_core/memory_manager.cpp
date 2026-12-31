@@ -217,7 +217,7 @@ GPUVAddr MemoryManager::BigPageTableOp(GPUVAddr gpu_addr, DAddr dev_addr, size_t
     for (u64 offset{}; offset < size; offset += big_page_size) {
         const GPUVAddr current_gpu_addr = gpu_addr + offset;
         if (!overwritten && (GetEntry(current_gpu_addr, true) == EntryType::Mapped ||
-                             GetEntry(current_gpu_addr, false) == EntryType::Mapped)) {
+                             HasMappedSmallPages(current_gpu_addr))) {
             overwritten = true;
         }
         SetEntry(current_gpu_addr, entry_type, true);

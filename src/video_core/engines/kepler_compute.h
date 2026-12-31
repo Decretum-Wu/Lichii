@@ -341,9 +341,7 @@ private:
     struct OotBypassCacheEntry {
         GPUVAddr program{};
         u64 host_serial{};
-        u32 first_word{};
-        u64 matched_key{};
-        bool valid{};
+        const u8* host_ptr{};
     };
     std::array<OotBypassCacheEntry, 512> oot_bypass_cache{};
     void ProcessNativeReportSemaphore(u32 argument);

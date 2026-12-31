@@ -256,9 +256,11 @@ void BufferCache<P>::TickFrame() {
     if (new_skip_cache_size < channel_state->uniform_buffer_skip_cache_size) {
         uniform_keep.clean = {};
         uniform_keep.deferred = {};
+        uniform_keep.tracked_at_save = {};
         uniform_keep.verified_tracked = {};
         compute_uniform_keep.clean = 0;
         compute_uniform_keep.deferred = 0;
+        compute_uniform_keep.tracked_at_save = 0;
         compute_uniform_keep.verified_tracked = 0;
     }
     channel_state->uniform_buffer_skip_cache_size = new_skip_cache_size;
@@ -330,9 +332,11 @@ void BufferCache<P>::TickFrameLight() {
     if (new_skip_cache_size < channel_state->uniform_buffer_skip_cache_size) {
         uniform_keep.clean = {};
         uniform_keep.deferred = {};
+        uniform_keep.tracked_at_save = {};
         uniform_keep.verified_tracked = {};
         compute_uniform_keep.clean = 0;
         compute_uniform_keep.deferred = 0;
+        compute_uniform_keep.tracked_at_save = 0;
         compute_uniform_keep.verified_tracked = 0;
     }
     channel_state->uniform_buffer_skip_cache_size = new_skip_cache_size;
@@ -2443,14 +2447,27 @@ void BufferCache<P>::BeginGraphicsUniforms(const Nx2FastDraw::Delta* delta) {
     if (!same_context) {
         keep.clean = {};
         keep.deferred = {};
+        keep.tracked_at_save = {};
         keep.verified_tracked = {};
         return;
     }
+    const bool has_binds = (delta->binds[0] | delta->binds[1] | delta->binds[2] |
+                            delta->binds[3] | delta->binds[4]) != 0;
     const bool has_writes = delta->num_device_writes != 0;
-    if (sync_unchanged && !has_writes) [[likely]] {
+    if (sync_unchanged && !has_binds && !has_writes) [[likely]] {
         return;
     }
     if ((keep.clean[0] | keep.clean[1] | keep.clean[2] | keep.clean[3] | keep.clean[4]) == 0) {
+        return;
+    }
+    if (sync_unchanged && !has_writes) {
+        for (size_t stage = 0; stage < NUM_STAGES; ++stage) {
+            const u32 clean = keep.clean[stage] & ~delta->binds[stage];
+            keep.clean[stage] = clean;
+            keep.deferred[stage] &= clean;
+            keep.tracked_at_save[stage] &= clean;
+            keep.verified_tracked[stage] &= clean;
+        }
         return;
     }
     if (!sync_unchanged) {
@@ -2475,12 +2492,22 @@ void BufferCache<P>::BeginGraphicsUniforms(const Nx2FastDraw::Delta* delta) {
         }
     }
     for (size_t stage = 0; stage < NUM_STAGES; ++stage) {
-        u32 clean = keep.clean[stage];
+        u32 clean = keep.clean[stage] & ~delta->binds[stage];
+        if (!sync_unchanged) {
+            clean &= keep.tracked_at_save[stage];
+        }
         if (clean == 0) {
+            keep.clean[stage] = 0;
+            keep.deferred[stage] = 0;
+            keep.tracked_at_save[stage] = 0;
+            keep.verified_tracked[stage] = 0;
             continue;
         }
         u32 verified = keep.verified_tracked[stage] & clean;
         if (!has_writes && (clean & ~verified) == 0) [[likely]] {
+            keep.clean[stage] = clean;
+            keep.deferred[stage] &= clean;
+            keep.tracked_at_save[stage] &= clean;
             keep.verified_tracked[stage] = verified;
             continue;
         }
@@ -2514,6 +2541,7 @@ void BufferCache<P>::BeginGraphicsUniforms(const Nx2FastDraw::Delta* delta) {
         }
         keep.clean[stage] = clean;
         keep.deferred[stage] &= clean;
+        keep.tracked_at_save[stage] &= clean;
         keep.verified_tracked[stage] = verified & clean;
     }
 }
@@ -3616,6 +3644,7 @@ void BufferCache<P>::BindHostGraphicsUniformBuffers(size_t stage) {
             const bool reuse_enabled = VideoCommon::UniformStreamReuseEnabled();
             u32 deferred_mask = 0;
             u32 saved_deferred_mask = 0;
+            u32 saved_tracked_mask = 0;
             u32 cleared_mask = 0;
             u32 shots = 0;
             while (mask != 0) {
@@ -3678,6 +3707,10 @@ void BufferCache<P>::BindHostGraphicsUniformBuffers(size_t stage) {
                             if constexpr (requires { runtime.AllocRenderInline(size); }) {
                                 const auto [dst, ring_off] = runtime.AllocRenderInline(size);
                                 if (dst != nullptr) [[likely]] {
+                                    const bool was_tracked_clean =
+                                        can_keep &&
+                                        memory_tracker.IsRegionTrackedClean(device_addr, size) &&
+                                        device_memory.IsRangeCached(device_addr, size);
                                     const u8* direct = nullptr;
                                     if (single_page && gpu_memory != nullptr &&
                                         ubo_fast_memo.host_mem == gpu_memory &&
@@ -3716,6 +3749,9 @@ void BufferCache<P>::BindHostGraphicsUniformBuffers(size_t stage) {
                                         }
                                         uniform_keep.ranges[stage][index] = {device_addr, size};
                                         saved_deferred_mask |= 1u << index;
+                                        if (was_tracked_clean) {
+                                            saved_tracked_mask |= 1u << index;
+                                        }
                                         ++uniform_keep.streamed_binds;
                                     } else {
                                         cleared_mask |= 1u << index;
@@ -3768,11 +3804,15 @@ void BufferCache<P>::BindHostGraphicsUniformBuffers(size_t stage) {
             if (cleared_mask != 0) {
                 uniform_keep.clean[stage] &= ~cleared_mask;
                 uniform_keep.deferred[stage] &= ~cleared_mask;
+                uniform_keep.tracked_at_save[stage] &= ~cleared_mask;
                 uniform_keep.verified_tracked[stage] &= ~cleared_mask;
             }
             if (saved_deferred_mask != 0) {
                 uniform_keep.clean[stage] |= saved_deferred_mask;
                 uniform_keep.deferred[stage] |= saved_deferred_mask;
+                uniform_keep.tracked_at_save[stage] =
+                    (uniform_keep.tracked_at_save[stage] & ~saved_deferred_mask) |
+                    saved_tracked_mask;
                 uniform_keep.verified_tracked[stage] &= ~saved_deferred_mask;
             }
             if (deferred_mask != 0) [[likely]] {
@@ -3887,6 +3927,7 @@ void BufferCache<P>::BindHostGraphicsUniformBuffer(size_t stage, u32 index, u32 
         }
         uniform_keep.clean[stage] &= ~(1u << index);
         uniform_keep.deferred[stage] &= ~(1u << index);
+        uniform_keep.tracked_at_save[stage] &= ~(1u << index);
         uniform_keep.verified_tracked[stage] &= ~(1u << index);
     }
     // A kept range binds a stream allocation, not the buffer: the buffer is touched once it is
@@ -3919,6 +3960,9 @@ void BufferCache<P>::BindHostGraphicsUniformBuffer(size_t stage, u32 index, u32 
             // stream allocation again instead of allocating and copying (uniform_stream_reuse.h).
             // EDEN_NX2_UBOREUSE=0 turns it off.
             if (VideoCommon::UniformStreamReuseEnabled() && !range_owes()) {
+                const bool was_tracked_clean =
+                    memory_tracker.IsRegionTrackedClean(device_addr, size) &&
+                    device_memory.IsRangeCached(device_addr, size);
                 u32 kept_size = size;
                 const u64 host_serial =
                     gpu_memory != nullptr
@@ -3929,8 +3973,14 @@ void BufferCache<P>::BindHostGraphicsUniformBuffer(size_t stage, u32 index, u32 
                     ActiveUniformReuse(), runtime, device_memory, stage, index, binding_index,
                     device_addr, size, ubo_keep_verify, &kept_size, host_serial);
                 if (streamed) {
-                    uniform_keep.clean[stage] |= 1u << index;
-                    uniform_keep.verified_tracked[stage] &= ~(1u << index);
+                    const u32 bit = 1u << index;
+                    uniform_keep.clean[stage] |= bit;
+                    if (was_tracked_clean && kept_size == size) {
+                        uniform_keep.tracked_at_save[stage] |= bit;
+                    } else {
+                        uniform_keep.tracked_at_save[stage] &= ~bit;
+                    }
+                    uniform_keep.verified_tracked[stage] &= ~bit;
                     uniform_keep.ranges[stage][index] = {device_addr, kept_size};
                     ++uniform_keep.streamed_binds;
                 }
@@ -4482,6 +4532,7 @@ void BufferCache<P>::BindHostComputeUniformBuffers() {
     if (!ckeep_same_ctx) {
         ckeep.clean = 0;
         ckeep.deferred = 0;
+        ckeep.tracked_at_save = 0;
         ckeep.verified_tracked = 0;
     } else if (ckeep.clean != 0 && (!ckeep_sync_same || prev_cb_serial != cb_write_serial)) {
         if (!ckeep_sync_same) {
@@ -4495,8 +4546,11 @@ void BufferCache<P>::BindHostComputeUniformBuffers() {
             }
         }
         u32 clean = ckeep.clean;
+        if (!ckeep_sync_same) {
+            clean &= ckeep.tracked_at_save;
+        }
         u32 verified = ckeep.verified_tracked & clean;
-        if (prev_cb_serial != cb_write_serial || (clean & ~verified) != 0) {
+        if (clean != 0 && (prev_cb_serial != cb_write_serial || (clean & ~verified) != 0)) {
             for (u32 mask = clean; mask != 0; mask &= mask - 1) {
                 const u32 idx = static_cast<u32>(std::countr_zero(mask));
                 const u32 bit = 1u << idx;
@@ -4518,6 +4572,7 @@ void BufferCache<P>::BindHostComputeUniformBuffers() {
         }
         ckeep.clean = clean;
         ckeep.deferred &= clean;
+        ckeep.tracked_at_save &= clean;
         ckeep.verified_tracked = verified & clean;
     }
     const bool reuse_enabled = VideoCommon::UniformStreamReuseEnabled();
@@ -4537,6 +4592,7 @@ void BufferCache<P>::BindHostComputeUniformBuffers() {
         if (size && saved.size() >= size) [[unlikely]] {
             ckeep.clean &= ~(1u << index);
             ckeep.deferred &= ~(1u << index);
+            ckeep.tracked_at_save &= ~(1u << index);
             ckeep.verified_tracked &= ~(1u << index);
             auto dst = runtime.BindMappedUniformBuffer(0, binding_index, size);
             std::memcpy(dst.data(), saved.data(), size);
@@ -4608,6 +4664,10 @@ void BufferCache<P>::BindHostComputeUniformBuffers() {
                     }
                     const auto [dst, ring_off] = runtime.AllocRenderInline(size);
                     if (dst != nullptr) [[likely]] {
+                        const bool was_tracked_clean =
+                            can_keep &&
+                            memory_tracker.IsRegionTrackedClean(binding.device_addr, size) &&
+                            device_memory.IsRangeCached(binding.device_addr, size);
                         const u8* direct = nullptr;
                         if (single_page && gpu_memory != nullptr &&
                             ubo_fast_memo.host_mem == gpu_memory &&
@@ -4641,11 +4701,17 @@ void BufferCache<P>::BindHostComputeUniformBuffers() {
                             ckeep.ranges[index] = {binding.device_addr, size};
                             ckeep.clean |= 1u << index;
                             ckeep.deferred |= 1u << index;
+                            if (was_tracked_clean) {
+                                ckeep.tracked_at_save |= 1u << index;
+                            } else {
+                                ckeep.tracked_at_save &= ~(1u << index);
+                            }
                             ckeep.verified_tracked &= ~(1u << index);
                             ++uniform_keep.streamed_binds;
                         } else {
                             ckeep.clean &= ~(1u << index);
                             ckeep.deferred &= ~(1u << index);
+                            ckeep.tracked_at_save &= ~(1u << index);
                             ckeep.verified_tracked &= ~(1u << index);
                         }
                         const u16 entry_idx = runtime.ReserveDeferredUniformEntry();
@@ -4662,6 +4728,7 @@ void BufferCache<P>::BindHostComputeUniformBuffers() {
             }
             ckeep.clean &= ~(1u << index);
             ckeep.deferred &= ~(1u << index);
+            ckeep.tracked_at_save &= ~(1u << index);
             ckeep.verified_tracked &= ~(1u << index);
             shader_read_pages.Mark(binding.device_addr, size);
             const std::span<u8> span =
@@ -4681,6 +4748,7 @@ void BufferCache<P>::BindHostComputeUniformBuffers() {
 
         ckeep.clean &= ~(1u << index);
         ckeep.deferred &= ~(1u << index);
+        ckeep.tracked_at_save &= ~(1u << index);
         ckeep.verified_tracked &= ~(1u << index);
         BindMemo* const bind_memo =
             has_host_buffer ? &compute_uniform_bind_memo[index] : nullptr;
@@ -6080,6 +6148,7 @@ bool BufferCache<P>::UploadModifiedMemory(Buffer& buffer, DAddr device_addr, u32
                 }
                 uniform_keep.clean[stage] = clean;
                 uniform_keep.deferred[stage] &= clean;
+                uniform_keep.tracked_at_save[stage] &= clean;
                 uniform_keep.verified_tracked[stage] &= clean;
             }
             if (u32 c_clean = compute_uniform_keep.clean; c_clean != 0) {
@@ -6093,6 +6162,7 @@ bool BufferCache<P>::UploadModifiedMemory(Buffer& buffer, DAddr device_addr, u32
                 }
                 compute_uniform_keep.clean = c_clean;
                 compute_uniform_keep.deferred &= c_clean;
+                compute_uniform_keep.tracked_at_save &= c_clean;
                 compute_uniform_keep.verified_tracked &= c_clean;
             }
         }

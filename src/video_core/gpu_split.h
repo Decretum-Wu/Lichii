@@ -901,7 +901,10 @@ public:
         const u64 first_page = device_addr >> 12;
         const u64 last_page = (device_addr + (std::max)(size, u64{1}) - 1) >> 12;
         if (first_page == last_page && first_page == last_stamp_page &&
-            seq == last_stamp_seq && writer == last_stamp_writer) [[likely]] {
+            seq == last_stamp_seq && writer == last_stamp_writer &&
+            (writer == Writer::Gather ||
+             (max_pending_payload_pkt <= cached_played_pkt &&
+              max_large_deferred_pkt <= cached_played_pkt))) [[likely]] {
             return;
         }
         StampWriteSlow(device_addr, size, writer, seq, first_page, last_page);
