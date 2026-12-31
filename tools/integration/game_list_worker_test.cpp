@@ -749,6 +749,65 @@ void CheckFolderMadeDuringScan(const QString& root) {
     UISettings::values.game_dirs.clear();
 }
 
+void CheckActiveUpdateLabel(const QString& root) {
+    using Common::FS::EdenPath;
+    constexpr u64 Base = 0x0100123456780000ULL;
+    const QString library = root + QStringLiteral("/update_labels");
+    const QString games = library + QStringLiteral("/games");
+    const QString nand = library + QStringLiteral("/nand");
+    Check(QDir{}.mkpath(games));
+    Check(QDir{}.mkpath(nand));
+    Check(QFile::copy(QString::fromUtf8(LICHII_NX_FIXTURE_DIR "/native_embedded_update.nx"),
+                      games + QStringLiteral("/game.nx")));
+    const auto old_cache = Common::FS::GetEdenPath(EdenPath::CacheDir);
+    const auto old_nand = Common::FS::GetEdenPath(EdenPath::NANDDir);
+    Common::FS::SetEdenPath(EdenPath::CacheDir, QDir{library}.filesystemPath());
+    Common::FS::SetEdenPath(EdenPath::NANDDir, QDir{nand}.filesystemPath());
+    UISettings::values.cache_game_list.SetValue(true);
+    UISettings::values.game_dirs = {{.path = games.toStdString()}};
+
+    Core::System system{Service::Account::ProfileStorage::Scratch};
+    auto vfs = std::make_shared<RealVfsFilesystem>();
+    ManualContentProvider provider;
+    system.SetContentProvider(std::make_unique<ContentProviderUnion>());
+    system.RegisterContentProvider(ContentProviderUnionSlot::FrontendManual, &provider);
+    auto& fs = system.GetFileSystemController();
+    fs.CreateFactories(*vfs);
+    PlayTime::PlayTimeManager play_time;
+    GameListModel model{vfs, &provider, play_time, system};
+    model.SetFlat(true);
+    const auto check_row = [&](QStringView version, QStringView updates) {
+        Check(QThreadPool::globalInstance()->waitForDone(10000));
+        QCoreApplication::sendPostedEvents(&model, QEvent::MetaCall);
+        Check(!model.IsVerifying() && model.rowCount() == 1);
+        Check(model.item(0)->data(GameListItemPath::ProgramIdRole).toULongLong() == Base);
+        Check(model.item(0)->data(GameListItemPath::VersionRole).toString() == version);
+        Check(model.item(0, GameListModel::COLUMN_ADD_ONS)->text() == updates);
+    };
+    model.PopulateAsync(UISettings::values.game_dirs);
+    check_row(u"1.1", u"Update (1.1)");
+    const auto update = vfs->OpenFile(LICHII_NX_FIXTURE_DIR "/external_update.nsp", OpenMode::Read);
+    Check(update != nullptr);
+    fs.GetUserNANDContents()->InstallEntry(NSP{update});
+    Check(fs.GetUserNANDContents()->HasEntry(GetUpdateTitleID(Base), ContentRecordType::Program));
+    model.RefreshContent();
+    check_row(u"1.1", u"Update (1.1)\n[D] Update (NAND) (1.2)");
+    Settings::values.disabled_addons[Base] = {"Update@1"};
+    model.PopulateAsync(UISettings::values.game_dirs);
+    check_row(u"1.2", u"[D] Update (1.1)\nUpdate (NAND) (1.2)");
+    Settings::values.disabled_addons[Base].push_back("Update (NAND)");
+    model.PopulateAsync(UISettings::values.game_dirs);
+    check_row(u"1.0", u"[D] Update (1.1)\n[D] Update (NAND) (1.2)");
+    Settings::values.disabled_addons.erase(Base);
+    model.RefreshContent();
+    check_row(u"1.1", u"Update (1.1)\n[D] Update (NAND) (1.2)");
+
+    UISettings::values.game_dirs.clear();
+    UISettings::values.cache_game_list.SetValue(false);
+    Common::FS::SetEdenPath(EdenPath::NANDDir, old_nand);
+    Common::FS::SetEdenPath(EdenPath::CacheDir, old_cache);
+}
+
 void CheckReplacingEmptySnapshot(const QString& root) {
     const QString cache = root + QStringLiteral("/replace_snapshot");
     const QString empty = cache + QStringLiteral("/empty");
@@ -1109,6 +1168,7 @@ int main(int argc, char** argv) {
     CheckLibraryChangesNoticed(root.path(), false);
     CheckFolderMadeDuringScan(root.path());
     CheckReplacingEmptySnapshot(root.path());
+    CheckActiveUpdateLabel(root.path());
     Core::System system{Service::Account::ProfileStorage::Scratch};
     auto vfs = std::make_shared<RealVfsFilesystem>();
     ManualContentProvider provider;
