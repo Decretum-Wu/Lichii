@@ -64,6 +64,9 @@ NPad::NPad(Core::HID::HIDCore& hid_core_, KernelHelpers::ServiceContext& service
 
 NPad::~NPad() {
     hid_core.SetJoycon2GuestMouseActive(false);
+    for (auto& controller : controller_data.front()) {
+        controller.device->ClearJoyconSplit();
+    }
     for (std::size_t aruid = 0; aruid < AruidIndexMax; ++aruid) {
         for (std::size_t i = 0; i < controller_data[aruid].size(); ++i) {
             if (auto& controller = controller_data[aruid][i]; controller.device && controller.callback_key) {
@@ -182,7 +185,8 @@ void NPad::ControllerUpdate(Kernel::KernelCore& kernel, Core::HID::ControllerTri
             UpdateControllerAt(kernel, data->aruid, npad_type, npad_id, is_connected);
             break;
         case Core::HID::ControllerTriggerType::Battery: {
-            if (!controller.device->IsConnected()) {
+            if (!controller.device->IsConnected() || controller.device->GetSplitSource() ||
+                controller.device->GetSplitTarget()) {
                 continue;
             }
             if (auto* shared_memory = controller.shared_memory; shared_memory) {
@@ -208,8 +212,10 @@ void NPad::InitNewlyAddedController(Kernel::KernelCore& kernel, u64 aruid, Core:
     }
     LOG_DEBUG(Service_HID, "Npad connected {}", npad_id);
     const auto controller_type = controller.device->GetNpadStyleIndex();
-    const auto& body_colors = controller.device->GetColors();
-    const auto& battery_level = controller.device->GetBattery();
+    const auto* source = controller.device->GetSplitSource();
+    const auto* input = source ? source : controller.device;
+    const auto& body_colors = input->GetColors();
+    const auto& battery_level = input->GetBattery();
     auto* shared_memory = controller.shared_memory;
     if (!shared_memory) {
         LOG_WARNING(Service_HID, "shared_memory is null for npad_id={}", npad_id);
@@ -461,35 +467,62 @@ void NPad::RequestPadStateUpdate(Kernel::KernelCore& kernel, u64 aruid, Core::HI
 
     auto& pad_entry = controller.npad_pad_state;
     auto& trigger_entry = controller.npad_trigger_state;
-    const auto button_state = controller.device->GetNpadButtons();
-    const auto stick_state = controller.device->GetSticks();
+    const auto* source = controller.device->GetSplitSource();
+    const auto* input = source ? source : controller.device;
+    const auto button_state = input->GetNpadButtons();
+    const auto stick_state = input->GetSticks();
+    const bool dual = controller_type == Core::HID::NpadStyleIndex::JoyconDual;
+    const bool split = source || controller.device->GetSplitTarget();
+    const bool left = controller_type != Core::HID::NpadStyleIndex::JoyconRight &&
+                      (!split || !dual || controller.is_dual_left_connected);
+    const bool right = controller_type != Core::HID::NpadStyleIndex::JoyconLeft &&
+                       (!split || !dual || controller.is_dual_right_connected);
+    if (step_status && split) {
+        const auto battery = input->GetBattery();
+        auto& state = *controller.shared_memory;
+        if (left) {
+            state.battery_level_left = battery.left.battery_level;
+            state.system_properties.is_charging_joy_left.Assign(battery.left.is_charging);
+        }
+        if (right) {
+            state.battery_level_right = battery.right.battery_level;
+            state.system_properties.is_charging_joy_right.Assign(battery.right.is_charging);
+        }
+        if (dual) {
+            const auto& hand = left ? battery.left : battery.right;
+            state.battery_level_dual = hand.battery_level;
+            state.system_properties.is_charging_joy_dual.Assign(hand.is_charging);
+        }
+    }
 
     using btn = Core::HID::NpadButton;
     pad_entry.npad_buttons.raw = btn::None;
-    if (controller_type != Core::HID::NpadStyleIndex::JoyconLeft) {
+    if (right) {
         constexpr btn right_button_mask = btn::A | btn::B | btn::X | btn::Y | btn::StickR | btn::R |
                                           btn::ZR | btn::Plus | btn::StickRLeft | btn::StickRUp |
                                           btn::StickRRight | btn::StickRDown;
         pad_entry.npad_buttons.raw = button_state.raw & right_button_mask;
         pad_entry.r_stick = stick_state.right;
+    } else if (split) {
+        pad_entry.r_stick = {};
     }
 
-    if (controller_type != Core::HID::NpadStyleIndex::JoyconRight) {
+    if (left) {
         constexpr btn left_button_mask =
             btn::Left | btn::Up | btn::Right | btn::Down | btn::StickL | btn::L | btn::ZL |
             btn::Minus | btn::StickLLeft | btn::StickLUp | btn::StickLRight | btn::StickLDown;
         pad_entry.npad_buttons.raw |= button_state.raw & left_button_mask;
         pad_entry.l_stick = stick_state.left;
+    } else if (split) {
+        pad_entry.l_stick = {};
     }
 
-    if (controller_type == Core::HID::NpadStyleIndex::JoyconLeft ||
-        controller_type == Core::HID::NpadStyleIndex::JoyconDual) {
+    if (controller_type == Core::HID::NpadStyleIndex::JoyconLeft || (dual && left)) {
         pad_entry.npad_buttons.left_sl.Assign(button_state.left_sl);
         pad_entry.npad_buttons.left_sr.Assign(button_state.left_sr);
     }
 
-    if (controller_type == Core::HID::NpadStyleIndex::JoyconRight ||
-        controller_type == Core::HID::NpadStyleIndex::JoyconDual) {
+    if (controller_type == Core::HID::NpadStyleIndex::JoyconRight || (dual && right)) {
         pad_entry.npad_buttons.right_sl.Assign(button_state.right_sl);
         pad_entry.npad_buttons.right_sr.Assign(button_state.right_sr);
     }
@@ -818,16 +851,27 @@ bool NPad::SetNpadMode(Kernel::KernelCore& kernel, u64 aruid, Core::HID::NpadIdT
         return false;
     }
 
+    const auto disconnect_for_mode_change = [&] {
+        auto* source = controller.device->GetSplitSource();
+        auto* target = controller.device->GetSplitTarget();
+        DisconnectNpad(kernel, aruid, npad_id);
+        if (source) {
+            source->SplitJoyconsTo(*controller.device);
+        } else if (target) {
+            controller.device->SplitJoyconsTo(*target);
+        }
+    };
+
     if (assignment_mode == NpadJoyAssignmentMode::Dual) {
         if (controller.device->GetNpadStyleIndex() == Core::HID::NpadStyleIndex::JoyconLeft) {
-            DisconnectNpad(kernel, aruid, npad_id);
+            disconnect_for_mode_change();
             controller.is_dual_left_connected = true;
             controller.is_dual_right_connected = false;
             UpdateControllerAt(kernel, aruid, Core::HID::NpadStyleIndex::JoyconDual, npad_id, true);
             return false;
         }
         if (controller.device->GetNpadStyleIndex() == Core::HID::NpadStyleIndex::JoyconRight) {
-            DisconnectNpad(kernel, aruid, npad_id);
+            disconnect_for_mode_change();
             controller.is_dual_left_connected = false;
             controller.is_dual_right_connected = true;
             UpdateControllerAt(kernel, aruid, Core::HID::NpadStyleIndex::JoyconDual, npad_id, true);
@@ -844,12 +888,12 @@ bool NPad::SetNpadMode(Kernel::KernelCore& kernel, u64 aruid, Core::HID::NpadIdT
     }
 
     if (controller.is_dual_left_connected && !controller.is_dual_right_connected) {
-        DisconnectNpad(kernel, aruid, npad_id);
+        disconnect_for_mode_change();
         UpdateControllerAt(kernel, aruid, Core::HID::NpadStyleIndex::JoyconLeft, npad_id, true);
         return false;
     }
     if (!controller.is_dual_left_connected && controller.is_dual_right_connected) {
-        DisconnectNpad(kernel, aruid, npad_id);
+        disconnect_for_mode_change();
         UpdateControllerAt(kernel, aruid, Core::HID::NpadStyleIndex::JoyconRight, npad_id, true);
         return false;
     }
@@ -858,6 +902,9 @@ bool NPad::SetNpadMode(Kernel::KernelCore& kernel, u64 aruid, Core::HID::NpadIdT
     new_npad_id = hid_core.GetFirstDisconnectedNpadId();
     auto& controller_2 = GetControllerFromNpadIdType(aruid, new_npad_id);
     DisconnectNpad(kernel, aruid, npad_id);
+    if (!controller_2.device->IsConnected()) {
+        controller.device->SplitJoyconsTo(*controller_2.device);
+    }
     if (npad_device_type == NpadJoyDeviceType::Left) {
         UpdateControllerAt(kernel, aruid, Core::HID::NpadStyleIndex::JoyconLeft, npad_id, true);
         controller_2.is_dual_left_connected = false;
@@ -890,6 +937,9 @@ void NPad::UpdateControllerAt(Kernel::KernelCore& kernel, u64 aruid, Core::HID::
 
     controller.device->SetNpadStyleIndex(type);
     InitNewlyAddedController(kernel, aruid, npad_id);
+    if (!controller.device->IsConnected()) {
+        controller.device->ClearJoyconSplit();
+    }
 }
 
 Result NPad::DisconnectNpad(Kernel::KernelCore& kernel, u64 aruid, Core::HID::NpadIdType npad_id) {
@@ -1117,8 +1167,10 @@ Result NPad::SwapNpadAssignment(Kernel::KernelCore& kernel, u64 aruid, Core::HID
         npad_id_2 == Core::HID::NpadIdType::Other) {
         return ResultSuccess;
     }
-    const auto& controller_1 = GetControllerFromNpadIdType(aruid, npad_id_1).device;
-    const auto& controller_2 = GetControllerFromNpadIdType(aruid, npad_id_2).device;
+    auto& first = GetControllerFromNpadIdType(aruid, npad_id_1);
+    auto& second = GetControllerFromNpadIdType(aruid, npad_id_2);
+    const auto& controller_1 = first.device;
+    const auto& controller_2 = second.device;
     const auto type_index_1 = controller_1->GetNpadStyleIndex();
     const auto type_index_2 = controller_2->GetNpadStyleIndex();
     const auto is_connected_1 = controller_1->IsConnected();
@@ -1131,6 +1183,14 @@ Result NPad::SwapNpadAssignment(Kernel::KernelCore& kernel, u64 aruid, Core::HID
         return ResultNpadNotConnected;
     }
 
+    if (controller_1->GetSplitSource() == controller_2 ||
+        controller_1->GetSplitTarget() == controller_2) {
+        std::swap(first.is_dual_left_connected, second.is_dual_left_connected);
+        std::swap(first.is_dual_right_connected, second.is_dual_right_connected);
+    } else if (npad_id_1 != npad_id_2) {
+        controller_1->ClearJoyconSplit();
+        controller_2->ClearJoyconSplit();
+    }
     UpdateControllerAt(kernel, aruid, type_index_2, npad_id_1, is_connected_2);
     UpdateControllerAt(kernel, aruid, type_index_1, npad_id_2, is_connected_1);
     return ResultSuccess;

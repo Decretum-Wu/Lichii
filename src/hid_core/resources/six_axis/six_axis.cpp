@@ -59,7 +59,8 @@ void SixAxis::OnUpdate(const Core::Timing::CoreTiming& core_timing) {
                 continue;
             }
 
-            const auto& motion_state = controller.device->GetMotions();
+            const auto* source = controller.device->GetSplitSource();
+            const auto motion_state = (source ? source : controller.device)->GetMotions();
             auto& sixaxis_fullkey_state = controller.sixaxis_fullkey_state;
             auto& sixaxis_handheld_state = controller.sixaxis_handheld_state;
             auto& sixaxis_dual_left_state = controller.sixaxis_dual_left_state;
@@ -130,9 +131,14 @@ void SixAxis::OnUpdate(const Core::Timing::CoreTiming& core_timing) {
             case Core::HID::NpadStyleIndex::Handheld:
                 set_motion_state(sixaxis_handheld_state, motion_state[0]);
                 break;
-            case Core::HID::NpadStyleIndex::JoyconDual:
-                set_motion_state(sixaxis_dual_left_state, motion_state[0]);
-                set_motion_state(sixaxis_dual_right_state, motion_state[1]);
+            case Core::HID::NpadStyleIndex::JoyconDual: {
+                const bool split = source || controller.device->GetSplitTarget();
+                if (!split || shared_memory.internal_state.device_type.joycon_left) {
+                    set_motion_state(sixaxis_dual_left_state, motion_state[0]);
+                }
+                if (!split || shared_memory.internal_state.device_type.joycon_right) {
+                    set_motion_state(sixaxis_dual_right_state, motion_state[1]);
+                }
                 if (i == 0) {
                     const u8 placed = hid_core.GetJoycon2SensorsPlaced();
                     if (placed & 1) {
@@ -149,6 +155,7 @@ void SixAxis::OnUpdate(const Core::Timing::CoreTiming& core_timing) {
                     }
                 }
                 break;
+            }
             case Core::HID::NpadStyleIndex::JoyconLeft:
                 set_motion_state(sixaxis_left_lifo_state, motion_state[0]);
                 if (i == 0 && shared_memory.internal_state.style_tag.RequestsJoyLeft2() &&

@@ -218,6 +218,10 @@ public:
     /// Sets the NpadStyleIndex for this controller
     void SetNpadStyleIndex(NpadStyleIndex npad_type_);
     void CommitNpadStyleIndex(NpadStyleIndex style);
+    void SplitJoyconsTo(EmulatedController& other);
+    void ClearJoyconSplit();
+    EmulatedController* GetSplitSource() const;
+    EmulatedController* GetSplitTarget() const;
     void SetInputReconnectBlocked(bool blocked);
     /// Disconnects the controller on purpose for a JoyCon2Link Direct Join (P2 leaves the joined
     /// layout). While reconnects are blocked, a deferred supported-style reconnect replayed on
@@ -658,6 +662,9 @@ private:
     // Atomically synched values
     std::atomic<HID::NpadStyleIndex> npad_type{HID::NpadStyleIndex::None};
     std::atomic<HID::NpadStyleIndex> original_npad_type{HID::NpadStyleIndex::None};
+    std::atomic<bool> has_joycon_pair{};
+    std::atomic<EmulatedController*> split_source{};
+    std::atomic<EmulatedController*> split_target{};
     // Temporary values to avoid doing changes while the controller is in configuring mode
     std::atomic<HID::NpadStyleIndex> tmp_npad_type{HID::NpadStyleIndex::None};
     std::atomic<bool> tmp_is_connected{false};

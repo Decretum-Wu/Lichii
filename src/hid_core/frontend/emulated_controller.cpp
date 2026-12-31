@@ -120,7 +120,9 @@ std::unique_ptr<Common::Input::InputDevice> CreateButtonDevice(const Common::Par
 
 EmulatedController::EmulatedController(NpadIdType npad_id_type_) : npad_id_type(npad_id_type_) {}
 
-EmulatedController::~EmulatedController() = default;
+EmulatedController::~EmulatedController() {
+    ClearJoyconSplit();
+}
 
 NpadStyleIndex EmulatedController::MapSettingsTypeToNPad(Settings::ControllerType type) {
     switch (type) {
@@ -252,6 +254,12 @@ void EmulatedController::LoadDevices() {
     // TODO(german77): Use more buttons to detect the correct device
     const auto& left_joycon = button_params[Settings::NativeButton::DRight];
     const auto& right_joycon = button_params[Settings::NativeButton::A];
+    ClearJoyconSplit();
+    has_joycon_pair = left_joycon.Get("engine", "") == "joycon" &&
+                      right_joycon.Get("engine", "") == "joycon" &&
+                      left_joycon.Get("pad", 0) == 1 && right_joycon.Get("pad", 0) == 2 &&
+                      left_joycon.Has("port") && right_joycon.Has("port") &&
+                      left_joycon.Get("port", 0) == right_joycon.Get("port", 0);
 
     // Triggers for GC controllers
     trigger_params[LeftIndex] = button_params[Settings::NativeButton::ZL];
@@ -694,6 +702,8 @@ void EmulatedController::ReloadInputLocked() {
 
 void EmulatedController::UnloadInput() {
     std::scoped_lock load_lock{load_mutex};
+    ClearJoyconSplit();
+    has_joycon_pair = false;
     is_initialized = false;
     for (auto& button : button_devices) {
         button.reset();
@@ -1327,6 +1337,7 @@ void EmulatedController::SetBattery(const Common::Input::CallbackStatus& callbac
     SCOPE_EXIT {
         TriggerOnChange(ControllerTriggerType::Battery, !is_configuring);
     };
+    std::scoped_lock lock{input_mutex};
     controller.battery_values[index] = TransformToBattery(callback);
 
     if (is_configuring) {
@@ -1878,6 +1889,9 @@ void EmulatedController::ReconnectForSupportedStyles() {
     if (!is_connected) {
         return;
     }
+    if ((GetSplitSource() || GetSplitTarget()) && IsControllerSupported()) {
+        return;
+    }
 
     // Attempt to reconnect with the original type
     if (npad_type != original_npad_type) {
@@ -2020,7 +2034,40 @@ void EmulatedController::Disconnect() {
         trigger_guard.Cancel();
         return;
     }
+    ClearJoyconSplit();
     is_connected = false;
+}
+
+void EmulatedController::SplitJoyconsTo(EmulatedController& other) {
+    if (!has_joycon_pair || original_npad_type != NpadStyleIndex::JoyconDual || this == &other ||
+        other.GetNpadIdType() > NpadIdType::Player8) {
+        return;
+    }
+    ClearJoyconSplit();
+    other.ClearJoyconSplit();
+    split_target = &other;
+    other.split_source = this;
+}
+
+void EmulatedController::ClearJoyconSplit() {
+    auto* self = this;
+    if (auto* source = split_source.exchange(nullptr)) {
+        source->split_target.compare_exchange_strong(self, nullptr);
+    }
+    if (auto* target = split_target.exchange(nullptr)) {
+        self = this;
+        target->split_source.compare_exchange_strong(self, nullptr);
+    }
+}
+
+EmulatedController* EmulatedController::GetSplitSource() const {
+    auto* source = split_source.load();
+    return source && source->split_target == this ? source : nullptr;
+}
+
+EmulatedController* EmulatedController::GetSplitTarget() const {
+    auto* target = split_target.load();
+    return target && target->split_source == this ? target : nullptr;
 }
 
 bool EmulatedController::IsConnected(bool get_temporary_value) const {
@@ -2148,6 +2195,7 @@ ColorValues EmulatedController::GetColorsValues() const {
 }
 
 BatteryValues EmulatedController::GetBatteryValues() const {
+    std::scoped_lock lock{input_mutex};
     return controller.battery_values;
 }
 
@@ -2261,6 +2309,7 @@ ControllerColors EmulatedController::GetColors() const {
 }
 
 BatteryLevelState EmulatedController::GetBattery() const {
+    std::scoped_lock lock{input_mutex};
     return controller.battery_state;
 }
 

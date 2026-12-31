@@ -8,6 +8,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include "common/scope_exit.h"
+#include "common/settings.h"
 #include "core/core.h"
 #include "core/core_timing.h"
 #include "core/hle/kernel/k_thread.h"
@@ -19,6 +20,9 @@
 #include "hid_core/resources/applet_resource.h"
 #include "hid_core/resources/npad/npad.h"
 #include "hid_core/resources/shared_memory_format.h"
+#include "hid_core/resources/six_axis/six_axis.h"
+#include "input_common/input_engine.h"
+#include "input_common/input_poller.h"
 #include "tests/core/system_test_context.h"
 
 TEST_CASE("Newly added Joy-Cons replace the previous Npad assignment mode", "[hid][npad]") {
@@ -210,4 +214,174 @@ TEST_CASE("Newly added Joy-Cons populate their side's battery level", "[hid][npa
     CHECK(state.battery_level_dual == NpadBatteryLevel::Full);
     CHECK(state.battery_level_left == NpadBatteryLevel::Full);
     CHECK(state.battery_level_right == NpadBatteryLevel::Full);
+}
+
+TEST_CASE("A split Joy-Con pair keeps both hands' input", "[hid][npad][joycon_split]") {
+    using namespace Service::HID;
+    using Common::Input::BatteryLevel;
+    using Core::HID::NpadBatteryLevel;
+    using Core::HID::NpadIdType;
+    using Core::HID::NpadStyleSet;
+    struct Pair final : InputCommon::InputEngine {
+        Pair() : InputEngine{"joycon"} {}
+        using InputEngine::SetBattery;
+        using InputEngine::SetButton;
+        using InputEngine::SetMotion;
+    };
+
+    ScopedSystemTestContext environment;
+    auto pair = std::make_shared<Pair>();
+    Common::Input::RegisterInputFactory("joycon",
+                                        std::make_shared<InputCommon::InputFactory>(pair));
+    auto& players = Settings::values.players.GetValue();
+    const auto saved = players;
+    const bool motion_enabled = Settings::values.motion_enabled.GetValue();
+    SCOPE_EXIT {
+        players = saved;
+        Settings::values.motion_enabled = motion_enabled;
+        Common::Input::UnregisterInputFactory("joycon");
+    };
+    Settings::values.motion_enabled = true;
+    players[0] = {};
+    players[0].connected = true;
+    players[0].controller_type = Settings::ControllerType::DualJoyconDetached;
+    players[0].buttons[Settings::NativeButton::DRight] = "engine:joycon,port:0,pad:1,button:0";
+    players[0].buttons[Settings::NativeButton::A] = "engine:joycon,port:0,pad:2,button:1";
+    players[0].motions[0] = "engine:joycon,port:0,pad:1,motion:0";
+    players[0].motions[1] = "engine:joycon,port:0,pad:2,motion:1";
+    players[1] = {};
+    players[1].connected = false;
+
+    Core::System system;
+    REQUIRE(system.Initialize());
+    auto& kernel = system.Kernel();
+    Kernel::KThread bootstrap{kernel};
+    REQUIRE(Kernel::KThread::InitializeDummyThread(system, &bootstrap, nullptr).IsSuccess());
+    kernel.SetCurrentEmuThread(&bootstrap);
+    kernel.Initialize();
+    SCOPE_EXIT {
+        system.CoreTiming().ClearPendingEvents();
+        kernel.Shutdown();
+        kernel.SetCurrentEmuThread(nullptr);
+        kernel.UnregisterKernelObject(&bootstrap);
+    };
+    constexpr u64 aruid = 1;
+    constexpr auto p1 = NpadIdType::Player1;
+    constexpr auto p2 = NpadIdType::Player2;
+    auto& hid = system.HIDCore();
+    hid.GetEmulatedController(p1)->ReloadFromSettings();
+    hid.GetEmulatedController(p2)->ReloadFromSettings();
+    Service::KernelHelpers::ServiceContext context{system, "split-test"};
+    auto applets = std::make_shared<AppletResource>(system);
+    std::recursive_mutex mutex;
+    auto npad = std::make_shared<NPad>(hid, context);
+    npad->SetNpadExternals(applets, &mutex, std::make_shared<HandheldConfig>(), nullptr, nullptr,
+                           nullptr);
+    REQUIRE(applets->RegisterAppletResourceUserId(aruid, true).IsSuccess());
+    REQUIRE(applets->CreateAppletResource(aruid).IsSuccess());
+    REQUIRE(npad->RegisterAppletResourceUserId(aruid).IsSuccess());
+    REQUIRE(npad->ActivateNpadResource(aruid).IsSuccess());
+    REQUIRE(npad->Activate().IsSuccess());
+    REQUIRE(npad->Activate(aruid).IsSuccess());
+    applets->EnablePadInput(aruid, true);
+    SixAxis motion{hid, npad};
+    motion.SetAppletResource(applets, &mutex);
+    REQUIRE(motion.Activate().IsSuccess());
+    SharedMemoryFormat* shared{};
+    REQUIRE(applets->GetSharedMemoryFormat(&shared, aruid).IsSuccess());
+    const auto& first = shared->npad.npad_entry[0].internal_state;
+    const auto& second = shared->npad.npad_entry[1].internal_state;
+    const auto sample = [&] {
+        npad->OnUpdate(kernel);
+        motion.OnUpdate(system.CoreTiming());
+    };
+    constexpr auto lobby = NpadStyleSet::Handheld | NpadStyleSet::JoyDual;
+    constexpr auto singles = NpadStyleSet::JoyLeft | NpadStyleSet::JoyRight;
+    REQUIRE(npad->SetSupportedNpadStyleSet(kernel, aruid, lobby).IsSuccess());
+    REQUIRE(npad->SetNpadJoyHoldType(aruid, NpadJoyHoldType::Horizontal).IsSuccess());
+    const PadIdentifier left{.pad = 1};
+    const PadIdentifier right{.pad = 2};
+    pair->SetBattery(left, BatteryLevel::Low);
+    pair->SetBattery(right, BatteryLevel::Medium);
+    pair->SetMotion(left, 0, {.gyro_x = 0.25f, .delta_timestamp = 15000});
+    pair->SetMotion(right, 1, {.gyro_x = -0.75f, .delta_timestamp = 15000});
+    sample();
+    REQUIRE(first.joy_dual_lifo.ReadCurrentEntry().state.connection_status.raw == 0x15);
+    REQUIRE(first.battery_level_left == NpadBatteryLevel::Low);
+    REQUIRE(first.battery_level_right == NpadBatteryLevel::High);
+    REQUIRE(first.sixaxis_dual_left_lifo.lifo.ReadCurrentEntry().state.gyro[0] == 0.25f);
+    REQUIRE(first.sixaxis_dual_right_lifo.lifo.ReadCurrentEntry().state.gyro[0] == -0.75f);
+
+    REQUIRE(npad->SetSupportedNpadStyleSet(kernel, aruid, lobby | singles).IsSuccess());
+    NpadIdType other{};
+    REQUIRE(npad->SetNpadMode(kernel, aruid, other, p1, NpadJoyDeviceType::Left,
+                              NpadJoyAssignmentMode::Single));
+    REQUIRE(other == p2);
+    pair->SetButton(left, 0, true);
+    pair->SetButton(right, 1, true);
+    sample();
+    const auto& half = second.joy_dual_lifo.ReadCurrentEntry().state;
+    REQUIRE(half.connection_status.raw == 0x11);
+    CHECK(half.npad_buttons.raw == Core::HID::NpadButton::A);
+    CHECK(second.battery_level_right == NpadBatteryLevel::High);
+    CHECK(second.sixaxis_dual_right_lifo.lifo.ReadCurrentEntry().state.gyro[0] == -0.75f);
+    npad->SetNpadMode(kernel, aruid, other, p2, NpadJoyDeviceType::Left,
+                      NpadJoyAssignmentMode::Single);
+    REQUIRE(npad->SetSupportedNpadStyleSet(kernel, aruid, NpadStyleSet::Handheld | singles)
+                .IsSuccess());
+    const auto check = [&](const auto& l, const auto& r) {
+        sample();
+        REQUIRE(l.style_tag.raw == NpadStyleSet::JoyLeft);
+        REQUIRE(r.style_tag.raw == NpadStyleSet::JoyRight);
+        CHECK(l.assignment_mode == NpadJoyAssignmentMode::Single);
+        CHECK(r.assignment_mode == NpadJoyAssignmentMode::Single);
+        CHECK(l.joy_left_lifo.ReadCurrentEntry().state.npad_buttons.raw ==
+              Core::HID::NpadButton::Right);
+        CHECK(r.joy_right_lifo.ReadCurrentEntry().state.npad_buttons.raw ==
+              Core::HID::NpadButton::A);
+        CHECK(l.sixaxis_left_lifo.lifo.ReadCurrentEntry().state.gyro[0] == 0.25f);
+        CHECK(r.sixaxis_right_lifo.lifo.ReadCurrentEntry().state.gyro[0] == -0.75f);
+        CHECK(l.battery_level_left == NpadBatteryLevel::Low);
+        CHECK(r.battery_level_right == NpadBatteryLevel::High);
+    };
+    check(first, second);
+    REQUIRE(npad->SwapNpadAssignment(kernel, aruid, p1, p2).IsSuccess());
+    check(second, first);
+    pair->SetBattery(left, BatteryLevel::Critical);
+    pair->SetButton(left, 0, false);
+    pair->SetMotion(left, 0, {.gyro_x = -0.5f, .delta_timestamp = 15000});
+    sample();
+    CHECK(second.battery_level_left == NpadBatteryLevel::Critical);
+    CHECK(second.joy_left_lifo.ReadCurrentEntry().state.npad_buttons.raw ==
+          Core::HID::NpadButton::None);
+    CHECK(second.sixaxis_left_lifo.lifo.ReadCurrentEntry().state.gyro[0] == -0.5f);
+
+    REQUIRE(npad->SetSupportedNpadStyleSet(kernel, aruid, lobby | singles).IsSuccess());
+    REQUIRE(npad->MergeSingleJoyAsDualJoy(kernel, aruid, p1, p2).IsSuccess());
+    sample();
+    CHECK(first.style_tag.raw == NpadStyleSet::JoyDual);
+    CHECK(first.joy_dual_lifo.ReadCurrentEntry().state.connection_status.raw == 0x15);
+    CHECK(first.battery_level_left == NpadBatteryLevel::Critical);
+    CHECK(first.battery_level_right == NpadBatteryLevel::High);
+    CHECK(second.style_tag.raw == NpadStyleSet::None);
+    CHECK_FALSE(hid.GetEmulatedController(p2)->IsConnected());
+
+    REQUIRE(npad->SetNpadMode(kernel, aruid, other, p1, NpadJoyDeviceType::Right,
+                              NpadJoyAssignmentMode::Single));
+    REQUIRE(other == p2);
+    pair->SetButton(left, 0, true);
+    sample();
+    CHECK(second.joy_dual_lifo.ReadCurrentEntry().state.connection_status.raw == 0x05);
+    CHECK(second.joy_dual_lifo.ReadCurrentEntry().state.npad_buttons.raw ==
+          Core::HID::NpadButton::Right);
+    CHECK(second.sixaxis_dual_right_lifo.lifo.ReadCurrentEntry().state.attribute.is_connected == 0);
+    CHECK(second.battery_level_left == NpadBatteryLevel::Critical);
+    CHECK(second.battery_level_right == NpadBatteryLevel::Empty);
+    REQUIRE(npad->DisconnectNpad(kernel, aruid, p2).IsSuccess());
+    npad->AddNewControllerAt(kernel, aruid, Core::HID::NpadStyleIndex::JoyconLeft, p2);
+    sample();
+    CHECK(second.joy_left_lifo.ReadCurrentEntry().state.npad_buttons.raw ==
+          Core::HID::NpadButton::None);
+    CHECK(second.sixaxis_left_lifo.lifo.ReadCurrentEntry().state.gyro[0] == 0.0f);
+    CHECK(second.battery_level_left == NpadBatteryLevel::Full);
 }
