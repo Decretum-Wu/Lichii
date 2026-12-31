@@ -1299,9 +1299,10 @@ void ConfigureInputPlayer::ApplyConfiguration() {
     auto& active = players.GetValue()[player_index];
     const bool inherited = active.profile_name.empty();
     const bool selected = pending_profile && !pending_profile->name.empty();
+    const bool connection_changed = applied_connected != emulated_controller->IsConnected(true);
+    const bool style_changed = applied_style != emulated_controller->GetNpadStyleIndex(true);
     const bool apply_layout = inherited || selected ||
-                              applied_connected != emulated_controller->IsConnected(true) ||
-                              applied_style != emulated_controller->GetNpadStyleIndex(true);
+                              (player_index == 0 && (connection_changed || style_changed));
     const auto apply = [&](std::size_t index) {
         if (players.UsingGlobal()) {
             SaveControllerConfiguration(index);
@@ -1311,8 +1312,10 @@ void ConfigureInputPlayer::ApplyConfiguration() {
         const auto previous = live;
         SaveControllerConfiguration(index);
         auto& global = players.GetValue(true)[index];
-        if (apply_layout) {
+        if (apply_layout || connection_changed) {
             global.connected = live.connected;
+        }
+        if (apply_layout || style_changed) {
             global.controller_type = live.controller_type;
         }
         const bool replace = inherited || (selected && pending_profile->index == index);

@@ -658,6 +658,37 @@ private slots:
         QCOMPARE(players.GetValue()[0].profile_name, std::string{"Title"});
     }
 
+    void NamedPlayerTwoStyleDoesNotChangeGlobalConnection() {
+        ProfileTestContext context;
+        QVERIFY(context.Initialize());
+        auto& players = Settings::values.players;
+        Core::System system;
+        QtConfig global;
+        InputProfiles profiles;
+        auto& second = players.GetValue(true)[1];
+        second.connected = false;
+        second.controller_type = Settings::ControllerType::DualJoyconDetached;
+        QVERIFY(profiles.CreateProfile("Title", 1));
+        global.SaveAllValues();
+        QtConfig game{"game", Config::ConfigType::PerGameConfig};
+        auto& live = players.GetValue()[1];
+        live.profile_name = "Title";
+        live.connected = true;
+        system.HIDCore().ReloadInputDevices();
+        ConfigureInputPlayer page(nullptr, 1, nullptr, &context.input, &profiles,
+                                  system.HIDCore(), true);
+        auto* type = page.findChild<QComboBox*>(QStringLiteral("comboControllerType"));
+        QVERIFY(type);
+        const int pro = type->findText(QStringLiteral("Pro Controller"));
+        QVERIFY(pro >= 0);
+        type->setCurrentIndex(pro);
+        page.ApplyConfiguration();
+        global.SaveAllValues();
+        QCOMPARE(second.controller_type, Settings::ControllerType::ProController);
+        QVERIFY(live.connected);
+        QVERIFY(!second.connected);
+    }
+
     void SaveProfileKeepsCancelBaseline_data() {
         QTest::addColumn<bool>("handheld");
         QTest::newRow("player one") << false;
