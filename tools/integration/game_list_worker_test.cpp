@@ -6,13 +6,20 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
+#include <chrono>
+#include <condition_variable>
 #include <cstring>
 #include <filesystem>
 #include <initializer_list>
 #include <iostream>
+#include <map>
 #include <memory>
+#include <mutex>
 #include <source_location>
 #include <string>
+#include <string_view>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -1083,6 +1090,160 @@ void CheckLaunchRegistersBaseForUpdate(const QString& root) {
     Settings::values.ext_content_from_game_dirs.SetValue(previous);
 }
 
+struct ScanGate {
+    std::mutex mutex;
+    std::condition_variable cv;
+    std::thread::id main_thread;
+    bool hold = false;
+    bool entered = false;
+    bool active = false;
+    bool released = false;
+    bool destroyed = false;
+    bool violated = false;
+};
+
+class GateDirectory final : public VfsDirectory {
+public:
+    GateDirectory(VirtualDir inner_, std::shared_ptr<ScanGate> gate_)
+        : inner{std::move(inner_)}, gate{std::move(gate_)} {}
+
+    ~GateDirectory() override {
+        const auto state = gate;
+        std::scoped_lock lock{state->mutex};
+        if (state->active) {
+            state->destroyed = true;
+            state->cv.notify_all();
+        }
+    }
+
+    static VirtualDir Wrap(VirtualDir dir, std::shared_ptr<ScanGate> gate) {
+        if (dir == nullptr) {
+            return nullptr;
+        }
+        return std::make_shared<GateDirectory>(std::move(dir), std::move(gate));
+    }
+
+    std::vector<VirtualFile> GetFiles() const override {
+        return inner->GetFiles();
+    }
+    std::vector<VirtualDir> GetSubdirectories() const override {
+        return inner->GetSubdirectories();
+    }
+    bool IsWritable() const override {
+        return inner->IsWritable();
+    }
+    bool IsReadable() const override {
+        return inner->IsReadable();
+    }
+    std::string GetName() const override {
+        return inner->GetName();
+    }
+    VirtualDir GetParentDirectory() const override {
+        return Wrap(inner->GetParentDirectory(), gate);
+    }
+    VirtualDir CreateSubdirectory(std::string_view name) override {
+        return Wrap(inner->CreateSubdirectory(name), gate);
+    }
+    VirtualFile CreateFile(std::string_view name) override {
+        return inner->CreateFile(name);
+    }
+    bool DeleteSubdirectory(std::string_view name) override {
+        return inner->DeleteSubdirectory(name);
+    }
+    bool DeleteFile(std::string_view name) override {
+        return inner->DeleteFile(name);
+    }
+    bool Rename(std::string_view name) override {
+        return inner->Rename(name);
+    }
+    VirtualFile GetFileRelative(std::string_view path) const override {
+        const auto inner_copy = inner;
+        const auto state = gate;
+        HoldWorker(state);
+        return inner_copy->GetFileRelative(path);
+    }
+    VirtualDir GetDirectoryRelative(std::string_view path) const override {
+        const auto inner_copy = inner;
+        const auto state = gate;
+        HoldWorker(state);
+        return Wrap(inner_copy->GetDirectoryRelative(path), state);
+    }
+    VirtualFile GetFile(std::string_view name) const override {
+        return inner->GetFile(name);
+    }
+    VirtualDir GetSubdirectory(std::string_view name) const override {
+        return Wrap(inner->GetSubdirectory(name), gate);
+    }
+    VirtualFile CreateFileRelative(std::string_view path) override {
+        return inner->CreateFileRelative(path);
+    }
+    VirtualDir CreateDirectoryRelative(std::string_view path) override {
+        return Wrap(inner->CreateDirectoryRelative(path), gate);
+    }
+    bool DeleteSubdirectoryRecursive(std::string_view name) override {
+        return inner->DeleteSubdirectoryRecursive(name);
+    }
+    bool CleanSubdirectoryRecursive(std::string_view name) override {
+        return inner->CleanSubdirectoryRecursive(name);
+    }
+    FileTimeStampRaw GetFileTimeStamp(std::string_view path) const override {
+        return inner->GetFileTimeStamp(path);
+    }
+    Result DeleteFileWithResult(std::string_view name) override {
+        return inner->DeleteFileWithResult(name);
+    }
+    std::string GetFullPath() const override {
+        return inner->GetFullPath();
+    }
+    std::map<std::string, VfsEntryType, std::less<>> GetEntries() const override {
+        return inner->GetEntries();
+    }
+
+private:
+    static void HoldWorker(const std::shared_ptr<ScanGate>& state) {
+        if (std::this_thread::get_id() == state->main_thread) {
+            return;
+        }
+        std::unique_lock lock{state->mutex};
+        if (!state->hold || state->entered) {
+            return;
+        }
+        state->entered = true;
+        state->active = true;
+        state->cv.notify_all();
+        state->cv.wait(lock, [&] { return state->released; });
+        state->active = false;
+        if (state->destroyed) {
+            state->violated = true;
+        }
+    }
+
+    VirtualDir inner;
+    std::shared_ptr<ScanGate> gate;
+};
+
+class GateFilesystem final : public RealVfsFilesystem {
+public:
+    explicit GateFilesystem(std::shared_ptr<ScanGate> gate_) : gate{std::move(gate_)} {}
+
+    VirtualDir OpenDirectory(std::string_view path, OpenMode perms = OpenMode::Read) override {
+        return GateDirectory::Wrap(RealVfsFilesystem::OpenDirectory(path, perms), gate);
+    }
+    VirtualDir CreateDirectory(std::string_view path,
+                               OpenMode perms = OpenMode::ReadWrite) override {
+        return GateDirectory::Wrap(RealVfsFilesystem::CreateDirectory(path, perms), gate);
+    }
+    VirtualDir CopyDirectory(std::string_view old_path, std::string_view new_path) override {
+        return GateDirectory::Wrap(RealVfsFilesystem::CopyDirectory(old_path, new_path), gate);
+    }
+    VirtualDir MoveDirectory(std::string_view old_path, std::string_view new_path) override {
+        return GateDirectory::Wrap(RealVfsFilesystem::MoveDirectory(old_path, new_path), gate);
+    }
+
+private:
+    std::shared_ptr<ScanGate> gate;
+};
+
 // Installing keys or firmware replaces the content factories. A scan running at the same time
 // reads the old factories, so it must be stopped and waited for first, then started again.
 void CheckInstallPausesScan(const QString& root) {
@@ -1093,9 +1254,52 @@ void CheckInstallPausesScan(const QString& root) {
     const QString games = base + QStringLiteral("/games");
     const QString nand = base + QStringLiteral("/nand");
     const QString firmware = base + QStringLiteral("/firmware");
-    for (const auto& dir : {games, nand, firmware}) {
+    const QString keys = base + QStringLiteral("/keys");
+    const QString sdmc = base + QStringLiteral("/sdmc");
+    const QString load = base + QStringLiteral("/load");
+    const QString dump = base + QStringLiteral("/dump");
+    const QString cache = base + QStringLiteral("/cache");
+    const QString play_time_dir = base + QStringLiteral("/play_time");
+    const QString save = base + QStringLiteral("/save");
+    const QString log = base + QStringLiteral("/log");
+    for (const auto& dir :
+         {games, nand, firmware, keys, sdmc, load, dump, cache, play_time_dir, save, log}) {
         Check(QDir{}.mkpath(dir));
     }
+    const auto old_cache = Common::FS::GetEdenPath(EdenPath::CacheDir);
+    const auto old_nand = Common::FS::GetEdenPath(EdenPath::NANDDir);
+    const auto old_keys = Common::FS::GetEdenPath(EdenPath::KeysDir);
+    const auto old_sdmc = Common::FS::GetEdenPath(EdenPath::SDMCDir);
+    const auto old_load = Common::FS::GetEdenPath(EdenPath::LoadDir);
+    const auto old_dump = Common::FS::GetEdenPath(EdenPath::DumpDir);
+    const auto old_play_time = Common::FS::GetEdenPath(EdenPath::PlayTimeDir);
+    const auto old_save = Common::FS::GetEdenPath(EdenPath::SaveDir);
+    const auto old_log = Common::FS::GetEdenPath(EdenPath::LogDir);
+    Common::FS::SetEdenPath(EdenPath::CacheDir, QDir{cache}.filesystemPath());
+    Common::FS::SetEdenPath(EdenPath::NANDDir, QDir{nand}.filesystemPath());
+    Common::FS::SetEdenPath(EdenPath::KeysDir, QDir{keys}.filesystemPath());
+    Common::FS::SetEdenPath(EdenPath::SDMCDir, QDir{sdmc}.filesystemPath());
+    Common::FS::SetEdenPath(EdenPath::LoadDir, QDir{load}.filesystemPath());
+    Common::FS::SetEdenPath(EdenPath::DumpDir, QDir{dump}.filesystemPath());
+    Common::FS::SetEdenPath(EdenPath::PlayTimeDir, QDir{play_time_dir}.filesystemPath());
+    Common::FS::SetEdenPath(EdenPath::SaveDir, QDir{save}.filesystemPath());
+    Common::FS::SetEdenPath(EdenPath::LogDir, QDir{log}.filesystemPath());
+    const auto inside_temp = [&](const std::string& path) {
+        const QString temp = QFileInfo{root}.canonicalFilePath();
+        const QString dir = QFileInfo{QString::fromStdString(path)}.canonicalFilePath();
+        if (temp.isEmpty() || dir.isEmpty()) {
+            return false;
+        }
+        const QString rel = QDir{temp}.relativeFilePath(dir);
+        return rel != QStringLiteral("..") && !rel.startsWith(QStringLiteral("../")) &&
+               !rel.startsWith(QStringLiteral("..\\")) && !QDir::isAbsolutePath(rel);
+    };
+    for (const auto path : {EdenPath::CacheDir, EdenPath::NANDDir, EdenPath::KeysDir,
+                            EdenPath::SDMCDir, EdenPath::LoadDir, EdenPath::DumpDir,
+                            EdenPath::PlayTimeDir, EdenPath::SaveDir, EdenPath::LogDir}) {
+        Check(inside_temp(Common::FS::GetEdenPathString(path)));
+    }
+
     for (int i = 0; i < LibraryGames; ++i) {
         const u64 title_id = 0x0100000020000000ULL + (static_cast<u64>(i) << 16);
         WriteBytes(games + QStringLiteral("/game%1.nsp").arg(i),
@@ -1104,8 +1308,6 @@ void CheckInstallPausesScan(const QString& root) {
     const QString keys_source = base + QStringLiteral("/prod.keys");
     const std::string key_text = "master_key_00 = 00000000000000000000000000000000\n";
     WriteBytes(keys_source, std::vector<u8>(key_text.begin(), key_text.end()));
-    Check(QDir{}.mkpath(QString::fromStdString(
-        Common::FS::GetEdenPathString(EdenPath::KeysDir))));
     {
         CNMTHeader header{};
         header.title_id = 0x0100000000000001ULL;
@@ -1117,14 +1319,12 @@ void CheckInstallPausesScan(const QString& root) {
                            MakePfs0({{"title.cnmt", cnmt.Serialize()}})));
     }
 
-    const auto old_cache = Common::FS::GetEdenPath(EdenPath::CacheDir);
-    const auto old_nand = Common::FS::GetEdenPath(EdenPath::NANDDir);
-    Common::FS::SetEdenPath(EdenPath::CacheDir, QDir{base}.filesystemPath());
-    Common::FS::SetEdenPath(EdenPath::NANDDir, QDir{nand}.filesystemPath());
     UISettings::values.cache_game_list.SetValue(false);
     UISettings::values.game_dirs = {{.path = games.toStdString()}};
 
-    QtCommon::vfs = std::make_shared<RealVfsFilesystem>();
+    const auto gate = std::make_shared<ScanGate>();
+    gate->main_thread = std::this_thread::get_id();
+    QtCommon::vfs = std::make_shared<GateFilesystem>(gate);
     QtCommon::provider = std::make_unique<ManualContentProvider>();
     QtCommon::system = std::make_unique<Core::System>(Service::Account::ProfileStorage::Scratch);
     auto& system = *QtCommon::system;
@@ -1148,40 +1348,62 @@ void CheckInstallPausesScan(const QString& root) {
     model.SetFlat(true);
     QtCommon::Content::SetScanPause([&model] { return model.PauseScanAndWait(); });
     picked_open_file = keys_source;
-    const auto start_scan = [&] {
-        model.PopulateAsync(UISettings::values.game_dirs);
-        QElapsedTimer timer;
-        timer.start();
-        while ((!model.IsVerifying() || CountGames(model.invisibleRootItem()) == 0) &&
-               timer.elapsed() < 10000) {
-            QCoreApplication::processEvents(QEventLoop::AllEvents);
+    const auto start_held_scan = [&] {
+        {
+            std::scoped_lock lock{gate->mutex};
+            gate->hold = true;
+            gate->entered = false;
+            gate->active = false;
+            gate->released = false;
+            gate->destroyed = false;
+            gate->violated = false;
         }
-        Check(model.IsVerifying());
-        Check(CountGames(model.invisibleRootItem()) > 0);
+        model.PopulateAsync(UISettings::values.game_dirs);
+        std::unique_lock lock{gate->mutex};
+        Check(gate->cv.wait_for(lock, std::chrono::seconds(10), [&] { return gate->entered; }));
     };
-    const auto finish_scan = [&] {
+    const auto run_held_install = [&](const auto& install) {
+        std::thread releaser{[&] {
+            std::unique_lock lock{gate->mutex};
+            gate->cv.wait_for(lock, std::chrono::milliseconds(250),
+                              [&] { return gate->destroyed; });
+            gate->released = true;
+            gate->cv.notify_all();
+        }};
+        install();
+        releaser.join();
         Check(QThreadPool::globalInstance()->waitForDone(30000));
         QCoreApplication::sendPostedEvents(&model, QEvent::MetaCall);
+        bool violated{};
+        {
+            std::scoped_lock lock{gate->mutex};
+            violated = gate->violated;
+        }
+        Check(!violated);
         Check(!model.IsVerifying());
         Check(CountGames(model.invisibleRootItem()) == LibraryGames);
     };
 
-    start_scan();
-    Check(QtCommon::Content::InstallKeys());
-    finish_scan();
-
-    start_scan();
-    QtCommon::Content::InstallFirmware(firmware, false);
-    finish_scan();
+    start_held_scan();
+    run_held_install([&] { Check(QtCommon::Content::InstallKeys()); });
+    start_held_scan();
+    run_held_install([&] { QtCommon::Content::InstallFirmware(firmware, false); });
 
     QtCommon::Content::SetScanPause({});
     picked_open_file.clear();
     UISettings::values.game_dirs.clear();
-    Common::FS::SetEdenPath(EdenPath::NANDDir, old_nand);
-    Common::FS::SetEdenPath(EdenPath::CacheDir, old_cache);
     QtCommon::system.reset();
     QtCommon::provider.reset();
     QtCommon::vfs.reset();
+    Common::FS::SetEdenPath(EdenPath::LogDir, old_log);
+    Common::FS::SetEdenPath(EdenPath::SaveDir, old_save);
+    Common::FS::SetEdenPath(EdenPath::PlayTimeDir, old_play_time);
+    Common::FS::SetEdenPath(EdenPath::DumpDir, old_dump);
+    Common::FS::SetEdenPath(EdenPath::LoadDir, old_load);
+    Common::FS::SetEdenPath(EdenPath::SDMCDir, old_sdmc);
+    Common::FS::SetEdenPath(EdenPath::KeysDir, old_keys);
+    Common::FS::SetEdenPath(EdenPath::NANDDir, old_nand);
+    Common::FS::SetEdenPath(EdenPath::CacheDir, old_cache);
 }
 
 #ifdef Q_OS_WIN
