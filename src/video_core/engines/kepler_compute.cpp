@@ -1402,10 +1402,18 @@ bool KeplerCompute::BypassOotBaseNetwork() {
         return false;
     }
     const GPUVAddr program = regs.code_loc.Address() + launch_description.program_start;
+    const u64 host_serial = memory_manager.RemapHostSerial();
+    const size_t cache_idx =
+        static_cast<size_t>(((program >> 6) * 0x9E3779B97F4A7C15ULL) >> 55);
+    OotBypassCacheEntry& cached = oot_bypass_cache[cache_idx];
+    if (cached.valid && cached.program == program && cached.host_serial == host_serial) [[likely]] {
+        return cached.matched_key != 0 ? BypassOotNetwork(program_id, cached.matched_key) : false;
+    }
     if (!memory_manager.IsFullyMappedRange(program, sizeof(u32))) {
         return false;
     }
     const u32 first_word = memory_manager.Read<u32>(program);
+    u64 matched_key = 0;
     // Several output programs start with the same instruction.
     for (const auto& candidate : BaseOutputPrograms) {
         if (candidate.first_word != first_word ||
@@ -1416,10 +1424,12 @@ bool KeplerCompute::BypassOotBaseNetwork() {
                                                      sizeof(Shader::Ampere::Instruction));
         memory_manager.ReadBlock(program, code.data(), candidate.size);
         if (Shader::Ampere::NativeProgramKey(code) == candidate.key) {
-            return BypassOotNetwork(program_id, candidate.key);
+            matched_key = candidate.key;
+            break;
         }
     }
-    return false;
+    cached = {program, host_serial, first_word, matched_key, true};
+    return matched_key != 0 ? BypassOotNetwork(program_id, matched_key) : false;
 }
 
 /// Replace a known output pass with a copy of the latest tonemapped image, using scaling for the

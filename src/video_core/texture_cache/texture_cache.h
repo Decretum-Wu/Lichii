@@ -4968,6 +4968,11 @@ bool TextureCache<P>::IsRegionGpuModified(DAddr addr, size_t size) {
 }
 
 template <class P>
+bool TextureCache<P>::UsesHintedMaxwellGobForCurrentProgram() {
+    return UsesHintedMaxwellGob(Settings::GetCurrentProgramID());
+}
+
+template <class P>
 bool TextureCache<P>::UsesMaxwellGobLayoutAt(GPUVAddr gpu_addr, size_t size) {
     VideoCommon::GpuSplit::RenderOwned("TextureCache::UsesMaxwellGobLayoutAt");
     const u64 current_program_id = Settings::GetCurrentProgramID();

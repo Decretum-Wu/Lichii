@@ -1232,6 +1232,8 @@ void GraphicsPipeline::ConfigureBack(bool is_indexed, BackHalf& half,
     buffer_cache.SetUniformBuffersState(enabled_uniform_buffer_masks, &uniform_buffer_sizes);
     const u64 host_serial = gpu_memory->HostPointerSerial();
     const u64 map_serial = gpu_memory->MapSerial();
+    const u64 remap_serial = gpu_memory->RemapSerial();
+    const u64 remap_host_serial = gpu_memory->RemapHostSerial();
     const u64 deletions = buffer_cache.BufferDeletions();
     const u64 ext_cpu_serial = buffer_cache.ExternalCpuDirtySerial();
     const u64 tracked_write_serial = buffer_cache.TrackedWriteSerial();
@@ -1250,7 +1252,8 @@ void GraphicsPipeline::ConfigureBack(bool is_indexed, BackHalf& half,
         buffer_cache.LastGraphicsStoragePipeline() == this &&
         Settings::values.gpu_fence_behavior.GetValue() != Settings::GpuFenceBehavior::Accurate;
     const auto cbufs_unchanged = [&](const auto& saved_cbufs, u64 saved_gpu, u64 saved_tracked,
-                                     u64 saved_cb, u64 saved_draw_gen) -> bool {
+                                     u64 saved_cb, u64 saved_draw_gen,
+                                     bool sync_changed) -> bool {
         const bool gpu_changed = saved_gpu != gpu_serial;
         const bool no_cb_writes = saved_cb == cb_write_serial;
         const bool no_tracked_writes = saved_tracked == tracked_write_serial;
@@ -1267,6 +1270,9 @@ void GraphicsPipeline::ConfigureBack(bool is_indexed, BackHalf& half,
             if (cur_size != 0 && snap.watch_size != 0) {
                 if (!snap.single_page ||
                     !gpu_memory->IsDeviceRangeCached(snap.dev_addr, snap.watch_size)) {
+                    return false;
+                }
+                if (sync_changed && !buffer_cache.IsRegionTrackedClean(snap.dev_addr, snap.watch_size)) {
                     return false;
                 }
                 if (check_writes || gpu_changed) {
@@ -1309,21 +1315,23 @@ void GraphicsPipeline::ConfigureBack(bool is_indexed, BackHalf& half,
                    ssbo_back_cache.map_serial == map_serial &&
                    ssbo_back_cache.deletions == deletions &&
                    ssbo_back_cache.ext_cpu_serial == ext_cpu_serial &&
-                   ssbo_back_cache.sync_serial == sync_serial &&
+                   (!ssbo_has_indirect || ssbo_back_cache.sync_serial == sync_serial) &&
                    ssbo_back_cache.root_tables_serial == root_tables_serial &&
                    (!ssbo_has_indirect || !buffer_cache.Nx2HasOwed())) {
             const bool gpu_changed = ssbo_back_cache.gpu_serial != gpu_serial;
+            const bool sync_changed = ssbo_back_cache.sync_serial != sync_serial;
             if ((!ssbo_has_indirect || !gpu_changed) &&
                 cbufs_unchanged(ssbo_back_cache.cbufs, ssbo_back_cache.gpu_serial,
                                 ssbo_back_cache.tracked_write_serial,
                                 ssbo_back_cache.cb_write_serial,
-                                ssbo_back_cache.draw_generation)) {
+                                ssbo_back_cache.draw_generation, sync_changed)) {
                 if (!ssbo_has_indirect ||
                     buffer_cache.AllGraphicsStorageCleanSince(
                         ext_cpu_serial, ssbo_back_cache.tracked_write_serial,
                         ssbo_back_cache.cb_write_serial)) {
                     skip_storage_update = true;
                     ssbo_back_cache.gpu_serial = gpu_serial;
+                    ssbo_back_cache.sync_serial = sync_serial;
                     ssbo_back_cache.draw_generation = draw_gen;
                     ssbo_back_cache.tracked_write_serial = tracked_write_serial;
                     ssbo_back_cache.cb_write_serial = cb_write_serial;
@@ -1372,7 +1380,7 @@ void GraphicsPipeline::ConfigureBack(bool is_indexed, BackHalf& half,
                         } else if (watch_size <=
                                    Core::DEVICE_PAGESIZE - (w_addr & Core::DEVICE_PAGEMASK)) {
                             if (const auto dev_page = buffer_cache.LookupGpuPageDeviceFast(
-                                    w_addr & ~GPUVAddr{0xfff}, map_serial)) {
+                                    w_addr & ~GPUVAddr{0xfff}, remap_serial)) {
                                 single_page = true;
                                 dev_addr = *dev_page + (w_addr & Core::DEVICE_PAGEMASK);
                             }
@@ -1408,18 +1416,19 @@ void GraphicsPipeline::ConfigureBack(bool is_indexed, BackHalf& half,
     bool cache_hit = false;
     if (num_image_elements != 0 && back_cache.valid && back_cache.engine == maxwell3d &&
         back_cache.memory == gpu_memory && back_cache.channel_id == channel_id &&
-        back_cache.host_serial == host_serial && back_cache.map_serial == map_serial &&
+        back_cache.host_serial == remap_host_serial && back_cache.map_serial == remap_serial &&
         back_cache.deletions == deletions && back_cache.ext_cpu_serial == ext_cpu_serial &&
-        back_cache.sync_serial == sync_serial &&
+        (!back_has_indirect_reads || back_cache.sync_serial == sync_serial) &&
         back_cache.root_tables_serial == root_tables_serial &&
         (!back_has_indirect_reads || !buffer_cache.Nx2HasOwed())) {
         const bool gpu_changed = back_cache.gpu_serial != gpu_serial;
+        const bool sync_changed = back_cache.sync_serial != sync_serial;
         const bool can_check_indirect =
             !back_has_indirect_reads || (!gpu_changed && same_ssbo_pipeline);
         if (can_check_indirect &&
             cbufs_unchanged(back_cache.cbufs, back_cache.gpu_serial,
                             back_cache.tracked_write_serial, back_cache.cb_write_serial,
-                            back_cache.draw_generation)) {
+                            back_cache.draw_generation, sync_changed)) {
             cache_hit = true;
             if (back_has_indirect_reads &&
                 !buffer_cache.AllGraphicsStorageCleanSince(ext_cpu_serial,
@@ -1436,6 +1445,7 @@ void GraphicsPipeline::ConfigureBack(bool is_indexed, BackHalf& half,
                         num_image_elements * sizeof(u32));
         }
         back_cache.gpu_serial = gpu_serial;
+        back_cache.sync_serial = sync_serial;
         back_cache.draw_generation = draw_gen;
         back_cache.tracked_write_serial = tracked_write_serial;
         back_cache.cb_write_serial = cb_write_serial;
@@ -1491,7 +1501,7 @@ void GraphicsPipeline::ConfigureBack(bool is_indexed, BackHalf& half,
                         static_cast<u32>(slice_begin & Core::DEVICE_PAGEMASK);
                     if (watch_size <= Core::DEVICE_PAGESIZE - first_page_off) [[likely]] {
                         const auto dev_page = buffer_cache.LookupGpuPageDeviceFast(
-                            slice_begin & ~GPUVAddr{0xfff}, map_serial);
+                            slice_begin & ~GPUVAddr{0xfff}, remap_serial);
                         if (!dev_page) [[unlikely]] {
                             can_defer_handles = false;
                             break;
@@ -1533,7 +1543,7 @@ void GraphicsPipeline::ConfigureBack(bool is_indexed, BackHalf& half,
                             remaining, static_cast<u32>(Core::DEVICE_PAGESIZE - page_off));
                         const GPUVAddr page_addr = cur & ~GPUVAddr{0xfff};
                         const auto dev_page =
-                            buffer_cache.LookupGpuPageDeviceFast(page_addr, map_serial);
+                            buffer_cache.LookupGpuPageDeviceFast(page_addr, remap_serial);
                         if (!dev_page) {
                             can_defer_handles = false;
                             break;
@@ -1750,8 +1760,8 @@ void GraphicsPipeline::ConfigureBack(bool is_indexed, BackHalf& half,
         back_cache.engine = maxwell3d;
         back_cache.memory = gpu_memory;
         back_cache.channel_id = channel_id;
-        back_cache.host_serial = host_serial;
-        back_cache.map_serial = map_serial;
+        back_cache.host_serial = remap_host_serial;
+        back_cache.map_serial = remap_serial;
         back_cache.deletions = deletions;
         back_cache.ext_cpu_serial = ext_cpu_serial;
         back_cache.tracked_write_serial = tracked_write_serial;
@@ -1836,7 +1846,7 @@ bool GraphicsPipeline::ConfigureRender(BackHalf& half,
         resolve_tick = scheduler.CurrentTick();
         if (!half.stream_uniforms.empty()) {
             buffer_cache.runtime.ResolveDeferredUniforms(
-                half.channel_id, half.stream_uniforms, half.entries, uses_descriptor_buffer,
+                half.channel_id, half.stream_uniforms.Span(), half.entries, uses_descriptor_buffer,
                 buffer_cache.DeviceMemory(), buffer_cache.runtime.RenderInlineSpan());
         }
     };

@@ -338,6 +338,14 @@ private:
 
     bool DispatchNativeCompute(const NativeQmdScheduler::Descriptor& descriptor);
     bool BypassOotBaseNetwork();
+    struct OotBypassCacheEntry {
+        GPUVAddr program{};
+        u64 host_serial{};
+        u32 first_word{};
+        u64 matched_key{};
+        bool valid{};
+    };
+    std::array<OotBypassCacheEntry, 512> oot_bypass_cache{};
     void ProcessNativeReportSemaphore(u32 argument);
     void DescribeNativeResources(const NativeQmdScheduler::Descriptor& qmd);
     /// Texture descriptor that the handle at `offset` in constant buffer 0 selects.
