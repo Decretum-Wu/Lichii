@@ -59,6 +59,7 @@ TEST_CASE("A crash leaves a whole record", "[common][crash_record]") {
                                           std::tuple{"throw", "kind crash\n", Abort},
                                           std::tuple{"recovered", "kind crash\n", Abort},
                                           std::tuple{"bad_alloc_recovered", "kind crash\n", Abort},
+                                          std::tuple{"bad_alloc_recovered_terminate", "kind crash\n", Abort},
                                           std::tuple{"bad_alloc", "kind out_of_memory\n", Abort},
                                           std::tuple{"host_memory", "kind out_of_memory\n", Abort},
                                           std::tuple{"memory", "kind out_of_memory\n", Abort}}) {
@@ -97,6 +98,7 @@ TEST_CASE("A crash record has the memory numbers", "[common][crash_record]") {
           std::tuple{"guest_memory", "memory refused_pc 0x30000\n"},
           std::tuple{"bad_alloc", ""},
           std::tuple{"bad_alloc_recovered", ""},
+          std::tuple{"bad_alloc_recovered_terminate", ""},
 #ifdef __linux__
           std::tuple{"bad_alloc_nothing_left", ""},
           std::tuple{"nothing_left", ""},

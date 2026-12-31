@@ -6,6 +6,7 @@
 #include <csignal>
 #include <cstdio>
 #include <cstdlib>
+#include <exception>
 #include <filesystem>
 #include <limits>
 #include <new>
@@ -62,6 +63,13 @@ void Fail(std::string_view how) {
         } catch (const std::bad_alloc&) {
         }
         std::abort();
+    } else if (how == "bad_alloc_recovered_terminate") {
+        try {
+            void* volatile block = ::operator new(std::numeric_limits<size_t>::max());
+            static_cast<void>(block);
+        } catch (const std::bad_alloc&) {
+        }
+        std::terminate();
     } else if (how == "guest_memory") {
         Common::MemoryNumbers::NoteRefusedGuest(0x30000);
         std::abort();

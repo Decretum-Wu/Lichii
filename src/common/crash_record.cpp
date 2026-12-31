@@ -173,6 +173,169 @@ Module ModuleAt(const void* address) {
     return module;
 }
 
+#if defined(_WIN32) && defined(_MSC_VER)
+
+constexpr DWORD CppExceptionCode = 0xE06D7363;
+constexpr ULONG_PTR CppExceptionMagic = 0x19930520;
+constexpr u32 CatchableTypeStdBadAlloc = 0x10;
+
+struct WinThrowInfo {
+    u32 attributes;
+    u32 unwind;
+    u32 forward_compat;
+    u32 catchable_types;
+};
+static_assert(sizeof(WinThrowInfo) == 16);
+
+thread_local bool last_throw_bad_alloc{};
+thread_local std::array<void*, MaxFrames> last_throw_frames{};
+thread_local size_t last_throw_frame_count{};
+
+bool Readable(const void* address, size_t size) {
+    if (address == nullptr || size == 0) {
+        return false;
+    }
+    MEMORY_BASIC_INFORMATION info{};
+    if (VirtualQuery(address, &info, sizeof(info)) != sizeof(info) ||
+        info.State != MEM_COMMIT || (info.Protect & (PAGE_NOACCESS | PAGE_GUARD)) != 0) {
+        return false;
+    }
+    const uintptr_t start = reinterpret_cast<uintptr_t>(address);
+    const uintptr_t region = reinterpret_cast<uintptr_t>(info.BaseAddress);
+    return start >= region && size <= region + info.RegionSize - start;
+}
+
+bool ThrownTypeIsBadAlloc(const EXCEPTION_RECORD& record) {
+#if defined(_WIN64)
+    const uintptr_t image_base =
+        record.NumberParameters >= 4 ? static_cast<uintptr_t>(record.ExceptionInformation[3]) : 0;
+#else
+    const uintptr_t image_base = 0;
+#endif
+    const uintptr_t throw_info_address =
+        static_cast<uintptr_t>(record.ExceptionInformation[2]);
+    WinThrowInfo info{};
+    if (!Readable(reinterpret_cast<const void*>(throw_info_address), sizeof(info))) {
+        return false;
+    }
+    std::memcpy(&info, reinterpret_cast<const void*>(throw_info_address), sizeof(info));
+    if (info.catchable_types == 0) {
+        return false;
+    }
+    const uintptr_t array_address = image_base + static_cast<uintptr_t>(info.catchable_types);
+    s32 count{};
+    if (!Readable(reinterpret_cast<const void*>(array_address), sizeof(count))) {
+        return false;
+    }
+    std::memcpy(&count, reinterpret_cast<const void*>(array_address), sizeof(count));
+    if (count <= 0 || count > 64) {
+        return false;
+    }
+    for (s32 i = 0; i < count; ++i) {
+        const uintptr_t slot =
+            array_address + sizeof(s32) + static_cast<size_t>(i) * sizeof(u32);
+        u32 type_ref{};
+        if (!Readable(reinterpret_cast<const void*>(slot), sizeof(type_ref))) {
+            return false;
+        }
+        std::memcpy(&type_ref, reinterpret_cast<const void*>(slot), sizeof(type_ref));
+        if (type_ref == 0) {
+            continue;
+        }
+        const uintptr_t type_address = image_base + static_cast<uintptr_t>(type_ref);
+        u32 properties{};
+        if (Readable(reinterpret_cast<const void*>(type_address), sizeof(properties))) {
+            std::memcpy(&properties, reinterpret_cast<const void*>(type_address),
+                        sizeof(properties));
+            if ((properties & CatchableTypeStdBadAlloc) != 0) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+bool ContainsVcruntime(std::string_view name) {
+    constexpr std::string_view Needle = "vcruntime";
+    const auto lower = [](char c) {
+        return c >= 'A' && c <= 'Z' ? static_cast<char>(c - 'A' + 'a') : c;
+    };
+    for (size_t i = 0; i + Needle.size() <= name.size(); ++i) {
+        bool match = true;
+        for (size_t j = 0; j < Needle.size(); ++j) {
+            if (lower(name[i + j]) != Needle[j]) {
+                match = false;
+                break;
+            }
+        }
+        if (match) {
+            return true;
+        }
+    }
+    return false;
+}
+
+void CaptureThrowFrames() {
+    last_throw_frame_count = 0;
+    std::array<void*, MaxFrames> frames{};
+    const USHORT count = RtlCaptureStackBackTrace(0, static_cast<DWORD>(frames.size()),
+                                                  frames.data(), nullptr);
+    for (USHORT i = 0; i < count; ++i) {
+        if (frames[i] == nullptr) {
+            continue;
+        }
+        const Module module = ModuleAt(frames[i]);
+        if (ContainsVcruntime(std::string_view{module.path.data()})) {
+            last_throw_frames[last_throw_frame_count++] = frames[i];
+        }
+    }
+}
+
+LONG CALLBACK OnCppException(EXCEPTION_POINTERS* pointers) {
+    if (pointers == nullptr || pointers->ExceptionRecord == nullptr) {
+        return EXCEPTION_CONTINUE_SEARCH;
+    }
+    const EXCEPTION_RECORD& record = *pointers->ExceptionRecord;
+    if (record.ExceptionCode != CppExceptionCode || record.NumberParameters < 3 ||
+        record.ExceptionInformation[0] != CppExceptionMagic) {
+        return EXCEPTION_CONTINUE_SEARCH;
+    }
+    if (record.ExceptionInformation[2] == 0) {
+        // A rethrow keeps the type of the exception it rethrows.
+        return EXCEPTION_CONTINUE_SEARCH;
+    }
+    last_throw_bad_alloc = ThrownTypeIsBadAlloc(record);
+    last_throw_frame_count = 0;
+    if (last_throw_bad_alloc) {
+        CaptureThrowFrames();
+    }
+    return EXCEPTION_CONTINUE_SEARCH;
+}
+
+/// Whether a C++ throw is still being dispatched on this thread. Its runtime frame stays on the
+/// stack until the exception is caught or ends the thread; a later terminate has a different one.
+bool ThrowOnStack() {
+    if (last_throw_frame_count == 0) {
+        return false;
+    }
+    std::array<void*, MaxFrames> frames{};
+    const USHORT count = RtlCaptureStackBackTrace(0, static_cast<DWORD>(frames.size()),
+                                                  frames.data(), nullptr);
+    for (USHORT i = 0; i < count; ++i) {
+        if (frames[i] == nullptr) {
+            continue;
+        }
+        for (size_t j = 0; j < last_throw_frame_count; ++j) {
+            if (frames[i] == last_throw_frames[j]) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+#endif
+
 #if defined(__linux__) && defined(__GLIBC__)
 
 constexpr std::array<std::pair<int, const char*>, 6> Signals{{{SIGSEGV, "SIGSEGV"},
@@ -301,6 +464,11 @@ void NoteTerminatingException() noexcept {
     if (memory_error) {
         return;
     }
+#if defined(_WIN32) && defined(_MSC_VER)
+    if (last_throw_bad_alloc && ThrowOnStack()) {
+        memory_error = MemoryNumbers::Refused{};
+    }
+#else
     bool bad_alloc = false;
     try {
         if (const std::exception_ptr error = std::current_exception()) {
@@ -316,6 +484,7 @@ void NoteTerminatingException() noexcept {
     if (bad_alloc) {
         memory_error = MemoryNumbers::Refused{};
     }
+#endif
 }
 
 void InstallThreadHandler() {
@@ -326,6 +495,10 @@ void InstallThreadHandler() {
 
 void InstallHandlers() {
     std::set_terminate(OnTerminate);
+#if defined(_WIN32) && defined(_MSC_VER)
+    static std::once_flag once;
+    std::call_once(once, [] { AddVectoredExceptionHandler(1, OnCppException); });
+#endif
 #if defined(__linux__) && defined(__GLIBC__)
     static std::once_flag once;
     std::call_once(once, [] {
