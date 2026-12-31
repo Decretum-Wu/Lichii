@@ -640,9 +640,10 @@ private slots:
         fs::remove_all(world->saves / "user");
         synced.clear();
         QVERIFY(!Backups::Restore(folders, save, id, Keep).error);
-        for (auto folder = save.path.parent_path(); folder != root; folder = folder.parent_path()) {
-            QVERIFY2(before_change.contains(NativePath(folder, PathUsage::Tree)),
-                     folder.string().c_str());
+        const auto last = NativePath(root, PathUsage::Tree);
+        for (auto folder = NativePath(save.path, PathUsage::Tree).parent_path(); folder != last;
+             folder = folder.parent_path()) {
+            QVERIFY2(before_change.contains(folder), folder.string().c_str());
         }
     }
 
