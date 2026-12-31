@@ -5264,7 +5264,7 @@ void MainWindow::InstallFilesToNAND(u64 program_id) {
     install_progress->show();
 
     for (const QString& file : files) {
-        // An install removes the installed version of its title before it copies anything.
+        // An install keeps the installed copy until the replacement is complete.
         if (install_progress->wasCanceled()) {
             break;
         }
@@ -6301,7 +6301,6 @@ void MainWindow::OpenGlobalConfiguration(bool profiles, bool get_started, bool b
     const auto old_update_channel = UISettings::values.update_channel.GetValue();
 #endif
 
-    Settings::SetConfiguringGlobal(true);
     UISettings::values.fullscreen =
         next_start_fullscreen.value_or(ui->action_Fullscreen->isChecked());
     // The tone the stylesheet and palette were last resolved with; the dialog previews others.
@@ -6857,7 +6856,6 @@ void MainWindow::OpenPerGameConfiguration(u64 title_id, const std::string& file_
     if (PcTrial::SettingsLocked()) {
         return;
     }
-    Settings::SetConfiguringGlobal(false);
     ConfigurePerGame dialog(this, title_id, file_name, vk_device_records, *QtCommon::system);
     dialog.LoadFromFile(Core::GetGameFileFromPath(QtCommon::vfs, file_name));
     connect(&dialog, &ConfigurePerGame::GlobalSettingsRequested, this, [this](bool profiles) {
