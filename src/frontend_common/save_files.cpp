@@ -764,7 +764,7 @@ Error Replacement::Begin(const fs::path& state, const Save& save, const fs::path
     } else {
         const auto parent = live.parent_path();
         int missing = 0;
-        for (auto at = parent; !at.empty() && !Exists(at); at = at.parent_path()) {
+        for (auto at = parent; at.has_relative_path() && !Exists(at); at = at.parent_path()) {
             ++missing;
         }
         fs::create_directories(parent, ec);
