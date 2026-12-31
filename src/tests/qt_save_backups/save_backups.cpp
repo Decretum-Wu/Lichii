@@ -622,6 +622,27 @@ private slots:
         }
     }
 
+    void restoreToAMissingDriveFails() {
+        WriteOldSave(save.path);
+        const auto id = Backups::BackUp(world->folders, save, {}).version->id;
+#ifdef _WIN32
+        fs::path drive;
+        for (char letter = 'Z'; letter > 'C' && drive.empty(); --letter) {
+            const fs::path candidate{std::string{letter} + ":/"};
+            if (std::error_code ec; !fs::exists(candidate, ec)) {
+                drive = candidate;
+            }
+        }
+        QVERIFY(!drive.empty());
+#else
+        const fs::path drive{"/proc/no such drive"};
+#endif
+        const auto gone = Files::Save{save.key, Files::FindSave(drive / "nand", save.key)};
+        QVERIFY(Backups::Restore(world->folders, gone, id, Keep).error.code ==
+                ErrorCode::WriteFailed);
+        QCOMPARE(Leftovers(*world), QStringList{});
+    }
+
     void foldersThatCantBeSynced() {
         // As on some network drives. Backups work there all the same.
         Files::SetSyncHookForTest([](const fs::path&, bool folder) { return folder ? EINVAL : 0; });
