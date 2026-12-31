@@ -224,7 +224,7 @@
     },
     "mimalloc": {
         "bundled": true,
-        "hash": "c588f4c202a6e009258125f163b4964a435aa2c9abc0f158de2a7c8d2682e684",
+        "hash": "2f69e1fcffb01bb836d607d87f7c3e0277868ca537cd7609f71bdbfa9281c2cffb9d7680db7103ddb4f80972963b74fade95566f7cc8ce5cf3beca86d54acff5",
         "options": [
             "MI_BUILD_SHARED ON",
             "MI_BUILD_STATIC ON",
