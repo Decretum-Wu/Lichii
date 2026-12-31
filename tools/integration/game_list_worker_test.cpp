@@ -41,6 +41,7 @@
 #include "core/file_sys/romfs.h"
 #include "core/file_sys/submission_package.h"
 #include "core/file_sys/vfs/vfs_real.h"
+#include "core/file_sys/vfs/vfs_vector.h"
 #include "core/hle/service/acc/profile_manager.h"
 #include "core/hle/service/filesystem/filesystem.h"
 #include "frontend_common/play_time_manager.h"
@@ -176,6 +177,39 @@ std::vector<u8> MakeGame(u64 title_id, u8 id, bool solid, const Files& more = {}
     files.insert(files.end(), more.begin(), more.end());
     return MakePfs0(files);
 }
+
+std::vector<u8> MakeUpdate(u64 base_title_id, u8 id, u32 version) {
+    const u64 title_id = GetUpdateTitleID(base_title_id);
+    CNMTHeader header{};
+    header.title_id = title_id;
+    header.title_version = version;
+    header.type = TitleType::Update;
+    header.table_offset = sizeof(OptionalHeader);
+    header.number_content_entries = 1;
+    ContentRecord record{};
+    record.nca_id.fill(id);
+    record.type = ContentRecordType::Program;
+    const CNMT cnmt{header, {}, {record}, {}};
+    const auto program = MakeNca(title_id, NcaHeader::ContentType::Program,
+                                 MakePfs0({{"main", std::vector<u8>(0x400, id)},
+                                           {"main.npdm", std::vector<u8>(0x400, 1)}}));
+    std::string program_file;
+    const auto program_name = fmt::format("{:02x}", id);
+    for (int i = 0; i < 16; ++i) {
+        program_file += program_name;
+    }
+    std::string meta_file;
+    const auto meta_name = fmt::format("{:02x}", static_cast<u8>(id ^ 0x80));
+    for (int i = 0; i < 16; ++i) {
+        meta_file += meta_name;
+    }
+    return MakePfs0({{meta_file + ".cnmt.nca",
+                      MakeNca(title_id, NcaHeader::ContentType::Meta,
+                              MakePfs0({{"update.cnmt", cnmt.Serialize()}}))},
+                     {program_file + ".nca", program}});
+}
+
+QString picked_open_file;
 
 int CountGames(const QStandardItem* parent) {
     int games = 0;
@@ -1049,6 +1083,107 @@ void CheckLaunchRegistersBaseForUpdate(const QString& root) {
     Settings::values.ext_content_from_game_dirs.SetValue(previous);
 }
 
+// Installing keys or firmware replaces the content factories. A scan running at the same time
+// reads the old factories, so it must be stopped and waited for first, then started again.
+void CheckInstallPausesScan(const QString& root) {
+    using Common::FS::EdenPath;
+    constexpr int CacheTitles = 120;
+    constexpr int LibraryGames = 24;
+    const QString base = root + QStringLiteral("/install_scan");
+    const QString games = base + QStringLiteral("/games");
+    const QString nand = base + QStringLiteral("/nand");
+    const QString firmware = base + QStringLiteral("/firmware");
+    for (const auto& dir : {games, nand, firmware}) {
+        Check(QDir{}.mkpath(dir));
+    }
+    for (int i = 0; i < LibraryGames; ++i) {
+        const u64 title_id = 0x0100000020000000ULL + (static_cast<u64>(i) << 16);
+        WriteBytes(games + QStringLiteral("/game%1.nsp").arg(i),
+                   MakeGame(title_id, static_cast<u8>(i + 1), false));
+    }
+    const QString keys_source = base + QStringLiteral("/prod.keys");
+    const std::string key_text = "master_key_00 = 00000000000000000000000000000000\n";
+    WriteBytes(keys_source, std::vector<u8>(key_text.begin(), key_text.end()));
+    Check(QDir{}.mkpath(QString::fromStdString(
+        Common::FS::GetEdenPathString(EdenPath::KeysDir))));
+    {
+        CNMTHeader header{};
+        header.title_id = 0x0100000000000001ULL;
+        header.type = TitleType::SystemProgram;
+        header.table_offset = sizeof(OptionalHeader);
+        const CNMT cnmt{header, {}, {}, {}};
+        WriteBytes(firmware + QStringLiteral("/meta.cnmt.nca"),
+                   MakeNca(header.title_id, NcaHeader::ContentType::Meta,
+                           MakePfs0({{"title.cnmt", cnmt.Serialize()}})));
+    }
+
+    const auto old_cache = Common::FS::GetEdenPath(EdenPath::CacheDir);
+    const auto old_nand = Common::FS::GetEdenPath(EdenPath::NANDDir);
+    Common::FS::SetEdenPath(EdenPath::CacheDir, QDir{base}.filesystemPath());
+    Common::FS::SetEdenPath(EdenPath::NANDDir, QDir{nand}.filesystemPath());
+    UISettings::values.cache_game_list.SetValue(false);
+    UISettings::values.game_dirs = {{.path = games.toStdString()}};
+
+    QtCommon::vfs = std::make_shared<RealVfsFilesystem>();
+    QtCommon::provider = std::make_unique<ManualContentProvider>();
+    QtCommon::system = std::make_unique<Core::System>(Service::Account::ProfileStorage::Scratch);
+    auto& system = *QtCommon::system;
+    system.SetContentProvider(std::make_unique<ContentProviderUnion>());
+    system.RegisterContentProvider(ContentProviderUnionSlot::FrontendManual,
+                                   QtCommon::provider.get());
+    auto& fs = system.GetFileSystemController();
+    fs.CreateFactories(*QtCommon::vfs);
+    for (int i = 0; i < CacheTitles; ++i) {
+        const u64 base_title_id = 0x0100000030000000ULL + (static_cast<u64>(i) << 16);
+        const auto bytes = MakeUpdate(base_title_id, static_cast<u8>(i), 1);
+        const auto file =
+            std::make_shared<VectorVfsFile>(bytes, fmt::format("update{}.nsp", i));
+        fs.GetUserNANDContents()->InstallEntry(NSP{file});
+        Check(fs.GetUserNANDContents()->HasEntry(GetUpdateTitleID(base_title_id),
+                                                 ContentRecordType::Meta));
+    }
+
+    PlayTime::PlayTimeManager play_time;
+    GameListModel model{QtCommon::vfs, QtCommon::provider.get(), play_time, system};
+    model.SetFlat(true);
+    QtCommon::Content::SetScanPause([&model] { return model.PauseScanAndWait(); });
+    picked_open_file = keys_source;
+    const auto start_scan = [&] {
+        model.PopulateAsync(UISettings::values.game_dirs);
+        QElapsedTimer timer;
+        timer.start();
+        while ((!model.IsVerifying() || CountGames(model.invisibleRootItem()) == 0) &&
+               timer.elapsed() < 10000) {
+            QCoreApplication::processEvents(QEventLoop::AllEvents);
+        }
+        Check(model.IsVerifying());
+        Check(CountGames(model.invisibleRootItem()) > 0);
+    };
+    const auto finish_scan = [&] {
+        Check(QThreadPool::globalInstance()->waitForDone(30000));
+        QCoreApplication::sendPostedEvents(&model, QEvent::MetaCall);
+        Check(!model.IsVerifying());
+        Check(CountGames(model.invisibleRootItem()) == LibraryGames);
+    };
+
+    start_scan();
+    Check(QtCommon::Content::InstallKeys());
+    finish_scan();
+
+    start_scan();
+    QtCommon::Content::InstallFirmware(firmware, false);
+    finish_scan();
+
+    QtCommon::Content::SetScanPause({});
+    picked_open_file.clear();
+    UISettings::values.game_dirs.clear();
+    Common::FS::SetEdenPath(EdenPath::NANDDir, old_nand);
+    Common::FS::SetEdenPath(EdenPath::CacheDir, old_cache);
+    QtCommon::system.reset();
+    QtCommon::provider.reset();
+    QtCommon::vfs.reset();
+}
+
 #ifdef Q_OS_WIN
 void CheckShortcutIconAlpha(const QString& root) {
     QImage art{256, 256, QImage::Format_RGBA8888};
@@ -1131,6 +1266,29 @@ void CheckShortcutArtwork(const QString& root) {
 
 // The application's dialogs. Decline the fullscreen prompt when creating a shortcut.
 namespace QtCommon::Frontend {
+namespace {
+class TestProgressDialog final : public QtProgressDialog {
+public:
+    using QtProgressDialog::QtProgressDialog;
+    bool wasCanceled() const override {
+        return false;
+    }
+    void setWindowModality(Qt::WindowModality) override {}
+    void setMinimumDuration(int) override {}
+    void setAutoClose(bool) override {}
+    void setAutoReset(bool) override {}
+    void setTitle(QString) override {}
+    void setLabelText(QString) override {}
+    void setMinimum(int) override {}
+    void setMaximum(int) override {}
+    void setValue(int) override {}
+    bool close() override {
+        return true;
+    }
+    void show() override {}
+};
+} // namespace
+
 StandardButton ShowMessage(Icon, const QString&, const QString&, StandardButtons, QObject*) {
     return NoButton;
 }
@@ -1138,18 +1296,21 @@ bool ShowChoice(Icon, const QString&, const QString&, const QString&, const QStr
                 QObject*) {
     return false;
 }
-std::unique_ptr<QtProgressDialog> newProgressDialog(const QString&, const QString&, int, int,
-                                                    Qt::WindowFlags) {
-    return nullptr;
+std::unique_ptr<QtProgressDialog> newProgressDialog(const QString& label,
+                                                    const QString& cancel_button, int minimum,
+                                                    int maximum, Qt::WindowFlags flags) {
+    return std::make_unique<TestProgressDialog>(label, cancel_button, minimum, maximum, nullptr,
+                                                flags);
 }
-QtProgressDialog* newProgressDialogPtr(const QString&, const QString&, int, int, Qt::WindowFlags) {
-    return nullptr;
+QtProgressDialog* newProgressDialogPtr(const QString& label, const QString& cancel_button,
+                                       int minimum, int maximum, Qt::WindowFlags flags) {
+    return new TestProgressDialog(label, cancel_button, minimum, maximum, nullptr, flags);
 }
 } // namespace QtCommon::Frontend
 
 namespace QtCommon::FilePicker {
 QString ChooseOpenFile(QWidget*, const QString&, const QString&, const QString&, QString*) {
-    return {};
+    return picked_open_file;
 }
 QStringList GetOpenFileNames(QWidget*, const QString&, const QString&, const QString&, QString*) {
     return {};
@@ -1197,6 +1358,7 @@ int main(int argc, char** argv) {
     CheckFolderMadeDuringScan(root.path());
     CheckReplacingEmptySnapshot(root.path());
     CheckActiveUpdateLabel(root.path());
+    CheckInstallPausesScan(root.path());
     Core::System system{Service::Account::ProfileStorage::Scratch};
     auto vfs = std::make_shared<RealVfsFilesystem>();
     ManualContentProvider provider;
