@@ -651,11 +651,14 @@ private slots:
 
     void quickChangeIsNotMissed() {
         // The same size and the same date, as with two writes within one tick of the disk's clock.
-        WriteFile(save.path / "a.sav", "1");
-        const auto written = fs::last_write_time(save.path / "a.sav");
+        // The date is not before the copy, however long that takes to begin.
+        const auto file = save.path / "a.sav";
+        WriteFile(file, "1");
+        const auto written = fs::last_write_time(file) + std::chrono::minutes(1);
+        fs::last_write_time(file, written);
         QVERIFY(!Backups::BackUpChanged(world->folders, save, Keep).error);
-        WriteFile(save.path / "a.sav", "2");
-        fs::last_write_time(save.path / "a.sav", written);
+        WriteFile(file, "2");
+        fs::last_write_time(file, written);
         QVERIFY(Backups::BackUpChanged(world->folders, save, Keep).version.has_value());
     }
 
