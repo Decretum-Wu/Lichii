@@ -3976,6 +3976,7 @@ bool MainWindow::OnShutdownBegin() {
         status_bar_update_timer.stop();
         connect(QtCommon::emu_thread.get(), &QThread::finished, this,
                 &MainWindow::OnEmulationStopped, Qt::UniqueConnection);
+        emit EmulationStopping();
         return false;
     }
 

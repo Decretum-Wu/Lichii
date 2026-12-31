@@ -413,7 +413,7 @@ QtProfileSelector::QtProfileSelector(QWidget& parent, Core::System& system) {
     connect(this, &QtProfileSelector::SelectRequested, this,
             [this, &parent, &system](const Core::Frontend::ProfileSelectParameters& parameters,
                                     SelectProfileCallback callback) {
-                if (stopped) {
+                if (stopped || system.IsShuttingDown()) {
                     return;
                 }
                 QtProfileSelectionDialog dialog(system, &parent, parameters);

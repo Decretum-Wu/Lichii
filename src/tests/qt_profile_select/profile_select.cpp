@@ -42,6 +42,20 @@ private slots:
         QVERIFY(!selector());
         QVERIFY(replies.empty());
 
+        QtProfileSelector exiting(host, system);
+        exiting.SelectProfile(reply, {});
+        system.SetShuttingDown(true);
+        bool opened_during_shutdown = false;
+        QTimer::singleShot(0, &exiting, [&] {
+            opened_during_shutdown = selector() != nullptr;
+            exiting.Stop();
+        });
+        QCoreApplication::sendPostedEvents(&exiting, QEvent::MetaCall);
+        QVERIFY(!opened_during_shutdown);
+        QVERIFY(!selector());
+        QVERIFY(replies.empty());
+        system.SetShuttingDown(false);
+
         QtProfileSelector next(host, system);
         next.SelectProfile(reply, {});
         next.Close();
