@@ -2514,8 +2514,16 @@ inline LoweredProgram LowerToMaxwellWith(std::span<const Instruction> code, u32 
             // Bits 77-80 are the memory order, bit 90 the 64-bit register offset of the uniform form.
             if (size > 6 || (size == 5 && (dest & 1)) || (size == 6 && (dest & 3)) ||
                 (insn.words[2] & ~(0x1fe00U | (uniform ? 0x0c000000U : 0U))) != 0x00100100 ||
-                insn.Bits(uniform ? 38 : 32, uniform ? 2 : 8))
+                (uniform && insn.Bits(38, 2)))
                 return fail(index, "native generic load mode");
+            // The register form takes a signed 32-bit offset; the uniform form takes 24 bits.
+            u32 offset = insn.Bits(40, 24);
+            if (!uniform) {
+                const s32 native_offset = static_cast<s32>(insn.words[1]);
+                if (native_offset < -0x800000 || native_offset > 0x7fffff)
+                    return fail(index, "native generic load mode");
+                offset = static_cast<u32>(native_offset) & 0xffffff;
+            }
             const bool address_pair = !(address & 1) && address < 246;
             if (uniform) {
                 const u32 uniform_address = uniform_register(insn.Bits(32, 6));
@@ -2536,7 +2544,7 @@ inline LoweredProgram LowerToMaxwellWith(std::span<const Instruction> code, u32 
                 return fail(index, "native generic load register address pair");
             }
             emit(base(0xeed0000000000000ULL) | (u64{address} << 8) |
-                 (u64{insn.Bits(40, 24)} << 20) | (u64{1} << 45) |
+                 (u64{offset} << 20) | (u64{1} << 45) |
                  (u64{insn.Bits(77, 4) == 7} << 46) | (u64{size} << 48));
             break;
         }
