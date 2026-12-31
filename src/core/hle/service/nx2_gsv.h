@@ -78,6 +78,7 @@
 #include "video_core/nx2.h"
 #include "video_core/textures/decoders.h"
 #include "video_core/textures/texture.h"
+#include "core/hle/service/am/applet_manager.h"
 #include "core/hle/service/hle_ipc.h"
 #include "core/hle/service/ipc_helpers.h"
 #include "core/hle/service/kernel_helpers.h"
@@ -2320,6 +2321,11 @@ public:
         if (m_vsync_timer) {
             system.CoreTiming().UnscheduleEvent(m_vsync_timer);
         }
+        for (auto* event : m_native_events) {
+            if (event) {
+                system.GetAppletManager().SetOperationModeEvent(*event, false);
+            }
+        }
         for (auto* event : m_events) {
             m_context.CloseEvent(event);
         }
@@ -3513,14 +3519,12 @@ private:
     void GetBufferMaxResolution(HLERequestContext& ctx) {
         const auto* packet = ctx.CommandBuffer();
         const u64 name = u64{packet[2]} | (u64{packet[3]} << 32);
-        constexpr u64 DefaultDisplay = 0x00746c7561666564ULL; // "default"
         Result result = Kernel::ResultInvalidCombination;
         u64 mode{};
         if (packet[0] == 0x7a && packet[1] == 2) {
             result = Result{ErrorModule::VI, 7};
-            if (name == DefaultDisplay) {
-                static const char* forced = std::getenv("EDEN_VI2_MAX_RESOLUTION_MODE");
-                mode = forced ? std::strtoull(forced, nullptr, 0) : Settings::IsDockedMode() ? 4 : 2;
+            if (name == DefaultDisplayName) {
+                mode = m_forced_buffer_resolution.value_or(Settings::IsDockedMode() ? 4 : 2);
                 result = ResultSuccess;
             }
         }
@@ -3610,35 +3614,37 @@ private:
         ReplyNativeEvent(ctx, index);
     }
 
+    void BindNativeEventSource(u32 index, u32 command, u64 display) {
+        SetVsyncSlot(index, command == 261);
+        const u32 bit = 1U << index;
+        m_refresh_rate_slots = (m_refresh_rate_slots & ~bit) | (command == 263 ? bit : 0);
+        m_hdr_status_slots = (m_hdr_status_slots & ~bit) | (command == 265 ? bit : 0);
+        m_hdr_paper_white_slots = (m_hdr_paper_white_slots & ~bit) | (command == 267 ? bit : 0);
+        const bool follows_mode =
+            command == 269 && display == DefaultDisplayName && !m_forced_buffer_resolution;
+        system.GetAppletManager().SetOperationModeEvent(*m_native_events[index], follows_mode);
+    }
+
     // 261(u64 display name, u32 index): fire the slot on every vblank.
     void BindVsync(HLERequestContext& ctx) {
         const u32 index = ctx.CommandBuffer()[4];
         LOG_INFO(Service, "nx2:vi2 261 native event {} -> vsync", index);
         if (index < m_native_events.size() && m_native_events[index]) {
-            SetVsyncSlot(index, true);
-            m_refresh_rate_slots &= ~(1U << index);
-            m_hdr_status_slots &= ~(1U << index);
-            m_hdr_paper_white_slots &= ~(1U << index);
+            BindNativeEventSource(index, 261, 0);
         }
         TipcReplyWords(ctx, {});
     }
 
     // 263/265/267/269/271(u64 display name, u32 index): fire the slot when the display's refresh
     // rate, HDR status, HDR paper white, buffer max resolution or mode capability changes, so the
-    // game re-queries it. Fire once so the game reads the current state, then leave the slot
-    // quiet; HDR status and paper white fire again when the host monitor changes
-    // (NotifyHdrChange). Kirby Air Riders re-queried its HDR status on every present while this
-    // slot fired with vsync.
+    // game re-queries it. Fire once so the game reads the current state, then only on changes.
+    // Kirby Air Riders re-queried its HDR status on every present while this slot fired with vsync.
     void BindChange(HLERequestContext& ctx) {
         const u32 index = ctx.CommandBuffer()[4];
         LOG_INFO(Service, "nx2:vi2 {} native event {} -> change notification", ctx.GetCommand(), index);
         if (index < m_native_events.size() && m_native_events[index]) {
-            SetVsyncSlot(index, false);
-            const u32 command = ctx.GetCommand();
-            const u32 bit = 1U << index;
-            m_refresh_rate_slots = (m_refresh_rate_slots & ~bit) | (command == 263 ? bit : 0);
-            m_hdr_status_slots = (m_hdr_status_slots & ~bit) | (command == 265 ? bit : 0);
-            m_hdr_paper_white_slots = (m_hdr_paper_white_slots & ~bit) | (command == 267 ? bit : 0);
+            const auto* words = ctx.CommandBuffer();
+            BindNativeEventSource(index, ctx.GetCommand(), u64{words[2]} | (u64{words[3]} << 32));
             m_native_events[index]->Signal(system.Kernel());
         }
         TipcReplyWords(ctx, {});
@@ -3649,10 +3655,7 @@ private:
         const u32 index = ctx.CommandBuffer()[4];
         LOG_INFO(Service, "nx2:vi2 {} native event {} unbound", ctx.GetCommand(), index);
         if (index < m_native_events.size() && m_native_events[index]) {
-            SetVsyncSlot(index, false);
-            m_refresh_rate_slots &= ~(1U << index);
-            m_hdr_status_slots &= ~(1U << index);
-            m_hdr_paper_white_slots &= ~(1U << index);
+            BindNativeEventSource(index, 0, 0);
         }
         TipcReplyWords(ctx, {});
     }
@@ -3787,6 +3790,12 @@ private:
     u32 m_refresh_rate_slots{};
     u32 m_hdr_status_slots{};
     u32 m_hdr_paper_white_slots{};
+    const std::optional<u64> m_forced_buffer_resolution = []() -> std::optional<u64> {
+        if (const char* value = std::getenv("EDEN_VI2_MAX_RESOLUTION_MODE")) {
+            return std::strtoull(value, nullptr, 0);
+        }
+        return std::nullopt;
+    }();
     Nx2HdrNotifications m_hdr_notifications;
     std::shared_ptr<std::atomic<bool>> m_capture_pending = std::make_shared<std::atomic<bool>>(false);
 };
