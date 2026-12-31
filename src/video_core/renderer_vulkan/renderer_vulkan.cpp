@@ -11,6 +11,7 @@
 #include <array>
 #include <cstring>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <string>
 #include <vector>
@@ -349,6 +350,7 @@ RendererVulkan::~RendererVulkan() {
 #ifdef HAS_LSFG
     frame_gen.DrainSubmissions();
 #endif
+    std::scoped_lock lock{scheduler.submit_mutex};
     void(device.GetLogical().WaitIdle());
 }
 
