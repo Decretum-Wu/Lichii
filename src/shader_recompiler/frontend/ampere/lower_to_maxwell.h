@@ -1973,7 +1973,7 @@ inline LoweredProgram LowerToMaxwellWith(std::span<const Instruction> code, u32 
             const auto load_shift = [&] { if (constant) materialize(2, 0, 251, false, false); };
             const bool right = insn.Bits(76, 1) != 0, high_result = insn.Bits(80, 1) != 0;
             const u32 fast_mask = opcode == 0xc19 ? ~0x08000000U : ~0U;
-            if ((opcode == 0x219 || opcode == 0xc19) && shift_operand &&
+            if ((opcode == 0x219 || opcode == 0xc19) && shift_operand && shift != ~0U &&
                 (insn.words[2] & fast_mask & ~0xffU) == 0x00001200U) {
                 right_shift_u64_low(static_cast<u32>(dest), low, high, shift);
                 break;
