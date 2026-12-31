@@ -1199,6 +1199,141 @@ TEST_CASE("Normal update, same-version reinstall and DLC keep the same installed
     CheckNoTemporaryEntries(test.root);
 }
 
+TEST_CASE("A successful retry removes metadata left by an interrupted install",
+          "[core][file_sys][nand_install]") {
+    constexpr u64 Base = 0x0100ABCD00010000ULL;
+    constexpr u64 Update = Base | 0x800;
+    const auto old_title = MakeInstallTitle(Update, TitleType::Update, 0x10000, 'b', '2');
+    const auto new_title = MakeInstallTitle(Update, TitleType::Update, 0x20000, 'd', '4');
+    const auto old_meta_id = Common::HexStringToArray<16>(std::string(32, 'b'));
+    const auto old_content_id = Common::HexStringToArray<16>(std::string(32, '2'));
+    const auto new_meta_id = Common::HexStringToArray<16>(std::string(32, 'd'));
+    const auto new_content_id = Common::HexStringToArray<16>(std::string(32, '4'));
+    const auto new_meta_path = NcaRelativePath(new_meta_id, false, true, false);
+    const auto new_content_path = NcaRelativePath(new_content_id, false, true, false);
+    const auto new_container = std::make_shared<VectorVfsFile>(
+        MakePfs0WithFiles({{new_title.meta_name, new_title.meta_bytes},
+                           {new_title.content_name, new_title.content_bytes}}),
+        "update.nsp");
+
+    for (const bool flat : {false, true}) {
+        const auto layout_name = flat ? "old title stored flat"
+                                      : "old title stored in the two-digit directory";
+        DYNAMIC_SECTION(layout_name) {
+            const auto old_meta_path =
+                flat ? NcaRelativePath(old_meta_id, false, false, true)
+                     : NcaRelativePath(old_meta_id, false, true, false);
+            const auto old_content_path =
+                flat ? NcaRelativePath(old_content_id, false, false, false)
+                     : NcaRelativePath(old_content_id, false, true, false);
+            const Tests::TempDir temp{"lichii-registered-interrupted-update"};
+            TestCache test{temp};
+            WriteFile(test.root, old_meta_path, old_title.meta_bytes);
+            WriteFile(test.root, old_content_path, old_title.content_bytes);
+            test.cache.Refresh();
+            REQUIRE(test.cache.HasEntry(Update, ContentRecordType::Meta));
+            REQUIRE(test.cache.GetEntryVersion(Update) == 0x10000);
+
+            WriteFile(test.root, new_meta_path, new_title.meta_bytes);
+            test.cache.Refresh();
+            REQUIRE(test.cache.HasEntry(Update, ContentRecordType::Meta));
+            REQUIRE(test.cache.GetEntryVersion(Update) == 0x20000);
+            CHECK(test.cache.GetEntryRaw(Update, ContentRecordType::Program) == nullptr);
+            CHECK(test.root->GetFileRelative(old_meta_path) != nullptr);
+            CHECK(test.root->GetFileRelative(old_content_path) != nullptr);
+
+            SECTION("a successful retry leaves only the new metadata and content") {
+                CHECK(ContentManager::InstallContainer(test.cache, new_container, &VfsRawCopy) ==
+                      ContentManager::InstallResult::Overwrite);
+                test.cache.Refresh();
+                REQUIRE(test.cache.HasEntry(Update, ContentRecordType::Meta));
+                CHECK(test.cache.GetEntryVersion(Update) == 0x20000);
+                {
+                    const auto program =
+                        test.cache.GetEntryRaw(Update, ContentRecordType::Program);
+                    REQUIRE(program != nullptr);
+                    CHECK(program->ReadAllBytes() == new_title.content_bytes);
+                }
+                CHECK(test.root->GetFileRelative(old_meta_path) == nullptr);
+                CHECK(test.root->GetFileRelative(old_content_path) == nullptr);
+                {
+                    const auto installed_meta = test.root->GetFileRelative(new_meta_path);
+                    const auto installed_content = test.root->GetFileRelative(new_content_path);
+                    REQUIRE(installed_meta != nullptr);
+                    REQUIRE(installed_content != nullptr);
+                    CHECK(installed_meta->ReadAllBytes() == new_title.meta_bytes);
+                    CHECK(installed_content->ReadAllBytes() == new_title.content_bytes);
+                }
+                const auto files = SnapshotFiles(test.root);
+                REQUIRE(files.size() == 2);
+                CHECK(std::ranges::any_of(files, [&](const auto& file) {
+                    return file.first == new_meta_path && file.second == new_title.meta_bytes;
+                }));
+                CHECK(std::ranges::any_of(files, [&](const auto& file) {
+                    return file.first == new_content_path &&
+                           file.second == new_title.content_bytes;
+                }));
+                CheckNoTemporaryEntries(test.root);
+            }
+            SECTION("uninstall removes both metadata entries") {
+                CHECK(test.cache.RemoveExistingEntry(Update));
+                CHECK(test.root->GetFileRelative(old_meta_path) == nullptr);
+                CHECK(test.root->GetFileRelative(old_content_path) == nullptr);
+                CHECK(test.root->GetFileRelative(new_meta_path) == nullptr);
+                CHECK(test.root->GetFileRelative(new_content_path) == nullptr);
+                test.cache.Refresh();
+                CHECK_FALSE(test.cache.HasEntry(Update, ContentRecordType::Meta));
+                CHECK_FALSE(test.cache.GetEntryVersion(Update).has_value());
+                CheckNoTemporaryEntries(test.root);
+            }
+        }
+    }
+}
+
+TEST_CASE("A leftover metadata backup does not replace a later sub-patch sidecar",
+          "[core][file_sys][nand_install]") {
+    constexpr u64 Base = 0x0100ABCD00010000ULL;
+    constexpr u64 Update = Base | 0x800;
+    constexpr u64 SubTitle = Update + 1;
+    const auto old_update = MakeSubPatchUpdate(Update, SubTitle, 0x20000, 'e', '5', 0x11);
+    const auto new_update = MakeSubPatchUpdate(Update, SubTitle, 0x30000, 'f', '6', 0x22);
+    const auto old_id = Common::HexStringToArray<16>(std::string(32, '5'));
+    const auto new_id = Common::HexStringToArray<16>(std::string(32, '6'));
+    const auto old_path = NcaRelativePath(old_id, false, true, false);
+    const auto new_path = NcaRelativePath(new_id, false, true, false);
+
+    const Tests::TempDir temp{"lichii-registered-stale-meta-backup"};
+    TestCache test{temp};
+    REQUIRE(ContentManager::InstallContainer(test.cache, old_update.container, &VfsRawCopy) ==
+            ContentManager::InstallResult::Success);
+    const auto meta_dir = test.root->GetDirectoryRelative("yuzu_meta");
+    REQUIRE(meta_dir != nullptr);
+    std::vector<u8> old_record_bytes;
+    {
+        const auto old_record = meta_dir->GetFile(old_update.record_name);
+        REQUIRE(old_record != nullptr);
+        old_record_bytes = old_record->ReadAllBytes();
+    }
+    WriteFile(test.root, "/yuzu_meta/" + old_update.record_name + ".meta.bak",
+              old_record_bytes);
+
+    CHECK(ContentManager::InstallContainer(test.cache, new_update.container, &VfsRawCopy) ==
+          ContentManager::InstallResult::Overwrite);
+    const auto persisted = meta_dir->GetFile(new_update.record_name);
+    REQUIRE(persisted != nullptr);
+    const CNMT persisted_cnmt{persisted};
+    const auto records = persisted_cnmt.GetContentRecords();
+    REQUIRE(records.size() == 1);
+    CHECK(records[0].nca_id == new_id);
+    CHECK(records[0].type == ContentRecordType::Program);
+    const auto entry = test.cache.GetEntryRaw(SubTitle, ContentRecordType::Program);
+    REQUIRE(entry != nullptr);
+    CHECK(entry->ReadAllBytes() == new_update.sub_nca);
+    CHECK(test.root->GetFileRelative(old_path) == nullptr);
+    CHECK(test.root->GetFileRelative(new_path) != nullptr);
+    CheckNoTemporaryEntries(test.root);
+}
+
 TEST_CASE("Standalone NCA install replaces a folder NCA and keeps it when cancelled",
           "[core][file_sys][nand_install]") {
     constexpr u64 TitleId = 0x0100ABCD00010000ULL;

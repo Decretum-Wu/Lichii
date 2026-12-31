@@ -786,13 +786,23 @@ void RegisteredCache::ProcessFiles(const std::vector<NcaID>& ids) {
         }
 
         const auto section0 = nca->GetSubdirectories()[0];
+        const auto title_id = nca->GetTitleId();
 
         for (const auto& section0_file : section0->GetFiles()) {
             if (section0_file->GetExtension() != "cnmt")
                 continue;
 
-            meta.insert_or_assign(nca->GetTitleId(), CNMT(section0_file));
-            meta_id.insert_or_assign(nca->GetTitleId(), id);
+            const CNMT cnmt(section0_file);
+            auto& title_meta_ids = meta_ids[title_id];
+            if (std::ranges::find(title_meta_ids, id) == title_meta_ids.end()) {
+                title_meta_ids.push_back(id);
+            }
+            const auto existing = meta.find(title_id);
+            if (existing == meta.end() ||
+                existing->second.GetTitleVersion() <= cnmt.GetTitleVersion()) {
+                meta.insert_or_assign(title_id, cnmt);
+                meta_id.insert_or_assign(title_id, id);
+            }
             break;
         }
     }
@@ -818,6 +828,7 @@ void RegisteredCache::Refresh() {
     meta.clear();
     meta_id.clear();
     raw_meta.clear();
+    meta_ids.clear();
     if (dir == nullptr) {
         return;
     }
@@ -1177,6 +1188,20 @@ InstallResult RegisteredCache::InstallMeta(const NSP& nsp, const NCA& meta_nca,
         }
     }
 
+    if (const auto it = meta_ids.find(title_id); it != meta_ids.end()) {
+        for (const auto& id : it->second) {
+            if (id == meta_id_data || std::ranges::find(old_ids, id) != old_ids.end()) {
+                continue;
+            }
+            std::vector<NcaID> content_ids;
+            if (!CollectMetaContentIds(title_id, id, content_ids)) {
+                continue;
+            }
+            old_ids.push_back(id);
+            old_ids.insert(old_ids.end(), content_ids.begin(), content_ids.end());
+        }
+    }
+
     for (const auto& id : old_ids) {
         const bool replaced = std::ranges::any_of(installed, [&id](const InstalledNca& entry) {
             return entry.id == id;
@@ -1321,6 +1346,20 @@ bool RegisteredCache::RemoveExistingEntry(u64 title_id) const {
 
         removed_data |= (deleted_meta || deleted_program || deleted_data || deleted_control ||
                          deleted_html || deleted_legal);
+
+        if (const auto it = meta_ids.find(title_id); it != meta_ids.end()) {
+            for (const auto& id : it->second) {
+                if (id == meta_old_id) {
+                    continue;
+                }
+                std::vector<NcaID> content_ids;
+                CollectMetaContentIds(title_id, id, content_ids);
+                removed_data |= delete_nca(id);
+                for (const auto& content_id : content_ids) {
+                    removed_data |= delete_nca(content_id);
+                }
+            }
+        }
     }
 
     // If patch entries for any program exist in the yuzu_meta directory, remove them
@@ -1492,6 +1531,37 @@ InstallResult RegisteredCache::RawInstallNCA(const NCA& nca, const VfsCopyFuncti
     return InstallResult::Success;
 }
 
+bool RegisteredCache::CollectMetaContentIds(u64 title_id, const NcaID& id,
+                                            std::vector<NcaID>& out) const {
+    const auto file = GetFileAtID(id);
+    if (file == nullptr) {
+        return false;
+    }
+    const auto parsed = parser(file, id);
+    if (parsed == nullptr) {
+        return false;
+    }
+    const NCA nca{parsed};
+    if (nca.GetStatus() != Loader::ResultStatus::Success ||
+        nca.GetType() != NCAContentType::Meta || nca.GetSubdirectories().empty()) {
+        return false;
+    }
+    for (const auto& section0_file : nca.GetSubdirectories()[0]->GetFiles()) {
+        if (section0_file->GetExtension() != "cnmt") {
+            continue;
+        }
+        const CNMT cnmt(section0_file);
+        if (cnmt.GetTitleID() != title_id) {
+            return false;
+        }
+        for (const auto& record : cnmt.GetContentRecords()) {
+            out.push_back(record.nca_id);
+        }
+        return true;
+    }
+    return false;
+}
+
 bool RegisteredCache::RawInstallMeta(const CNMT& cnmt) {
     // Reasoning behind this method can be found in the comment for InstallEntry, NCA overload.
     const auto meta_dir = dir->CreateDirectoryRelative("yuzu_meta");
@@ -1504,8 +1574,12 @@ bool RegisteredCache::RawInstallMeta(const CNMT& cnmt) {
 
     if (meta_dir->GetFile(filename) == nullptr) {
         if (const auto stale_backup = meta_dir->GetFile(backup_name)) {
-            if (!stale_backup->Rename(filename)) {
-                LOG_ERROR(Loader, "Could not restore the metadata backup {}", backup_name);
+            if (meta_dir->GetFile(temp_name) != nullptr) {
+                if (!stale_backup->Rename(filename)) {
+                    LOG_ERROR(Loader, "Could not restore the metadata backup {}", backup_name);
+                }
+            } else if (!meta_dir->DeleteFile(backup_name)) {
+                LOG_WARNING(Loader, "Could not remove the stale metadata backup {}", backup_name);
             }
         }
     }
