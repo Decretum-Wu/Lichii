@@ -322,8 +322,10 @@ AutomaticReportView::AutomaticReportView(const nlohmann::json& report, const QSt
     const QString kind = Text(report, "kind");
     const QString code = Text(failure, "code");
     const QString thread = Text(failure, "thread");
-    QString problem = kind == QStringLiteral("device_lost")
-                          ? tr("The graphics driver stopped working")
+    const bool lost = kind == QStringLiteral("device_lost");
+    QString problem = lost && code == QStringLiteral("queries_missing")
+                          ? tr("Lichii timed out waiting for graphics query results")
+                      : lost ? tr("The graphics driver stopped working")
                       : kind == QStringLiteral("out_of_memory")
                           ? tr("The graphics driver ran out of memory")
                       : kind == QStringLiteral("launch_failed") ? tr("The game didn’t start (%1)").arg(code)

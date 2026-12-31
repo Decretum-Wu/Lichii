@@ -56,6 +56,7 @@
 #include "lichii/hotkeys.h"
 #include "lichii/multiplayer/host_room.h"
 #include "lichii/multiplayer/state.h"
+#include "lichii/sent_reports.h"
 #include "lichii/util/controller_navigation.h"
 #include "lichii/configuration/configure_audio.h"
 #include "lichii/configuration/configure_input_advanced.h"
@@ -1674,6 +1675,26 @@ private slots:
         QTRY_VERIFY((read = FindButton(page, QStringLiteral("Read"))));
         read->click();
         QVERIFY(shown(page));
+    }
+
+    void GraphicsQueryTimeout() {
+        const auto check = [](const char* where, const char* code, const QString& summary,
+                              const QString& problem) {
+            BugReports::SentReport report;
+            report.automatic = {{"kind", "device_lost"},
+                                {"failure", {{"where", where}, {"code", code}}}};
+            QCOMPARE(ReportText::What(report), summary);
+            AutomaticReportView view(report.automatic, {}, {}, nullptr);
+            QVERIFY(std::ranges::any_of(view.findChildren<QLabel*>(), [&](const auto* label) {
+                return label->text() == problem;
+            }));
+        };
+        for (const char* where : {"vk_present_manager.cpp", "vk_query_cache.cpp"}) {
+            check(where, "", QStringLiteral("Graphics driver stopped"),
+                  QStringLiteral("The graphics driver stopped working"));
+        }
+        check("vk_query_cache.cpp", "queries_missing", QStringLiteral("Graphics query timed out"),
+              QStringLiteral("Lichii timed out waiting for graphics query results"));
     }
 
     // A player who said yes earlier is told what reports have now, on the card or in Big Picture.
