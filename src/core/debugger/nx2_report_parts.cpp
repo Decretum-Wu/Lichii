@@ -18,6 +18,7 @@
 #include <fmt/format.h>
 
 #include "common/fs/fs_util.h"
+#include "common/host_memory.h"
 #include "common/memory_detect.h"
 #include "common/nx2_activity.h"
 #include "common/settings.h"
@@ -565,6 +566,7 @@ json HostMemoryReport() {
     return {
         {"process",
          {{"commit_mib", usage.commit >> 20},
+          {"guest_memory_committed_mib", Common::HostMemory::SharedGuestBytes() >> 20},
           {"resident_mib", usage.working_set >> 20},
           {"private_resident_mib", usage.private_working_set >> 20},
           {"page_faults", Common::GetProcessPageFaults()}}},

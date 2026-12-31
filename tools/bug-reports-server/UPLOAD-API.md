@@ -109,7 +109,7 @@ One request, at most 16 KiB, without a ZIP. The key works as in `POST /v1/report
   "hardware": { "cpu": "AMD Ryzen 5 5600", "memory_gib": 16, "gpu": "NVIDIA GeForce RTX 3060", "gpu_driver": "621.47.0.0", "gpu_api": "1.4.312" },
   "failure": { "code": "0xc0000005", "where": "", "thread": "GPU", "frames": [{ "module": "lichii.exe", "offset": "0x1c4e7a2" }] },
   "settings": { "use_vsync": 2, "mesh_shaders": false },
-  "memory": { "pc_limit_mib": 46080, "pc_left_mib": 430, "pc_lichii_mib": 26973, "graphics_used_mib": 7801, "graphics_available_mib": 8064, "refused_graphics_kib": 65536 }
+  "memory": { "pc_limit_mib": 46080, "pc_left_mib": 430, "pc_lichii_mib": 26973, "guest_memory_committed_mib": 10240, "graphics_used_mib": 7801, "graphics_available_mib": 8064, "refused_graphics_kib": 65536 }
 }
 ```
 
@@ -123,6 +123,7 @@ One request, at most 16 KiB, without a ZIP. The key works as in `POST /v1/report
   |---|---|
   | `pc_limit_mib`, `pc_left_mib` | PC memory in all and what was left of it, RAM and page file (swap) together. The limit is a multiple of 1024 |
   | `pc_lichii_mib` | PC memory that Lichii used, with the game's |
+  | `guest_memory_committed_mib` | Part of `pc_lichii_mib` that is the game's memory, committed in its shared section (Windows and Linux) |
   | `graphics_used_mib`, `graphics_available_mib` | Graphics memory that Lichii used, and all that it may use. The second is a multiple of 128 |
   | `refused_pc_kib`, `refused_graphics_kib` | The size of a request that was refused, by the memory it was for |
 

@@ -8,7 +8,7 @@ A small anonymized report that Lichii sends by itself when a game crashes or doe
 |---|---|---|---|---|
 | Crash | The crash handler | Yes | Yes, with glibc | No |
 | The graphics driver lost the device | `Device::ReportLoss` | Yes | Yes | Yes |
-| Memory request failed | An uncaught `vk::Exception` about memory | Yes | Yes, with glibc | No |
+| Memory request failed | An uncaught `std::bad_alloc` or `vk::Exception` about memory | Yes | Yes, with glibc | No |
 | The game didn't start, also because of an exception (`System::TryLoad`) | `MainWindow::LoadROM` | Yes | Yes | Yes |
 
 A lost device has the code `queries_missing` when no driver call returned the loss: the GPU passed the work that writes occlusion queries, but their results were still missing 1 s later (`SamplesQueryBank::Sync`).
@@ -24,6 +24,7 @@ Only published builds report (`BugReports::CanReportAutomatically`): the address
 A report has these when they are known (`Common::MemoryNumbers`):
 
 - **PC memory, RAM and page file together:** the limit, what is left, and what Lichii uses, with the game's memory. On macOS it is only RAM, because macOS makes swap as it needs it.
+- **Guest memory committed:** the part of what Lichii uses that is the game's memory, committed in its shared section on Windows and its blocks in use on Linux. Not known on macOS, where guest memory has no shared section.
 - **Graphics memory:** what is used and what Lichii may use, as the renderer last read them from the driver. Not known without `VK_EXT_memory_budget`.
 - **The refused request:** its size, and whether it was PC or graphics memory. On an integrated graphics chip it counts as PC memory. The size of an ordinary `new` or `malloc` that failed isn't known. The report viewer and sent list name the type of memory only when exactly one type of refusal was recorded.
 - **Graphics that don't start:** the name of the `VkResult` and the number of graphics cards.

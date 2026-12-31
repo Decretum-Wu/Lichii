@@ -5,9 +5,12 @@
 #include <array>
 #include <atomic>
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
+#include <exception>
 #include <memory>
 #include <mutex>
+#include <new>
 #include <string_view>
 #include <utility>
 #include <vector>
@@ -282,9 +285,30 @@ void OnSignal(int number, siginfo_t* info, void* raw_context) {
 
 #endif
 
+/// Runs when an exception leaves a thread uncaught. std::bad_alloc is a failed request for host
+/// memory, so the record and the next start's report say so. Rethrowing the exception_ptr allocates
+/// nothing.
+void OnTerminate() {
+    try {
+        if (const std::exception_ptr error = std::current_exception()) {
+            try {
+                std::rethrow_exception(error);
+            } catch (const std::bad_alloc&) {
+                if (!memory_error) {
+                    memory_error = MemoryNumbers::Refused{};
+                }
+            } catch (...) {
+            }
+        }
+    } catch (...) {
+    }
+    std::abort();
+}
+
 } // Anonymous namespace
 
 void InstallHandlers() {
+    std::set_terminate(OnTerminate);
 #if defined(__linux__) && defined(__GLIBC__)
     static std::once_flag once;
     std::call_once(once, [] {

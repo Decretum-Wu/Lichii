@@ -7,6 +7,8 @@
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
+#include <limits>
+#include <new>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -46,10 +48,29 @@ void Fail(std::string_view how) {
         throw std::runtime_error{"C:\\Users\\Name in an exception"};
     } else if (how == "memory") {
         throw MemoryError{};
+    } else if (how == "host_memory") {
+        Common::CrashRecord::SetOutOfMemory(Common::MemoryNumbers::Refused{
+            .memory = Common::MemoryNumbers::Refused::Memory::Pc, .bytes = 0x30000});
+        std::abort();
+    } else if (how == "bad_alloc") {
+        void* volatile block = ::operator new(std::numeric_limits<size_t>::max());
+        static_cast<void>(block);
+    } else if (how == "bad_alloc_recovered") {
+        try {
+            void* volatile block = ::operator new(std::numeric_limits<size_t>::max());
+            static_cast<void>(block);
+        } catch (const std::bad_alloc&) {
+        }
+        std::abort();
     } else if (how == "guest_memory") {
         Common::MemoryNumbers::NoteRefusedGuest(0x30000);
         std::abort();
 #ifdef __linux__
+    } else if (how == "bad_alloc_nothing_left") {
+        const rlimit none{};
+        setrlimit(RLIMIT_AS, &none);
+        void* volatile block = ::operator new(std::numeric_limits<size_t>::max());
+        static_cast<void>(block);
     } else if (how == "nothing_left") {
         // Nothing more can be allocated, also in the crash handler.
         const rlimit none{};

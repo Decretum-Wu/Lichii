@@ -18,6 +18,7 @@
 #include <fmt/format.h>
 
 #include "common/code_module.h"
+#include "common/host_memory.h"
 #include "common/nx2_activity.h"
 #include "common/nx2_sampler.h"
 #include "common/scope_exit.h"
@@ -762,6 +763,13 @@ TEST_CASE("A bug bundle records the graphics path without log messages",
     CHECK(forced.at("vtx_hle_requested") == true);
     CHECK_FALSE(forced.contains("vtx_hle_fallback"));
 #endif
+}
+
+TEST_CASE("memory.json has the guest memory committed in the process", "[core][nx2_report]") {
+    const auto memory = Core::Nx2Debug::HostMemoryReport();
+    REQUIRE(memory.contains("process"));
+    CHECK(memory["process"]["guest_memory_committed_mib"] ==
+          Common::HostMemory::SharedGuestBytes() >> 20);
 }
 
 TEST_CASE("A bug report works with no game running", "[core][nx2_report]") {
