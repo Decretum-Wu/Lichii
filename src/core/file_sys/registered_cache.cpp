@@ -1066,10 +1066,37 @@ InstallResult RegisteredCache::InstallMeta(const NSP& nsp, const NCA& meta_nca,
             // Create fake cnmt for patch to multiprogram application
             const bool preexisting = FindExistingNca(dir, record.nca_id).has_value();
             const auto sub_meta_name = GetCNMTName(cnmt.GetType(), nca->GetTitleId());
+            std::vector<u8> old_sub_meta;
+            bool had_old_sub_meta = false;
+            if (const auto meta_dir = dir->GetDirectoryRelative("yuzu_meta")) {
+                if (const auto file = meta_dir->GetFile(sub_meta_name)) {
+                    old_sub_meta = file->ReadAllBytes();
+                    had_old_sub_meta = true;
+                    const CNMT old_sub_cnmt{file};
+                    for (const auto& old_record : old_sub_cnmt.GetContentRecords()) {
+                        old_ids.push_back(old_record.nca_id);
+                    }
+                }
+                if (had_old_sub_meta) {
+                    meta_dir->DeleteFile(sub_meta_name);
+                }
+            }
             const auto sub_nca_result =
                 InstallEntry(*nca, cnmt.GetHeader(), record, overwrite_if_exists, copy);
             if (sub_nca_result != InstallResult::Success) {
                 rollback_new();
+                const auto meta_dir = dir->CreateDirectoryRelative("yuzu_meta");
+                if (meta_dir->GetFile(sub_meta_name) != nullptr) {
+                    meta_dir->DeleteFile(sub_meta_name);
+                }
+                if (had_old_sub_meta) {
+                    if (const auto out = meta_dir->CreateFile(sub_meta_name)) {
+                        out->Resize(old_sub_meta.size());
+                        out->Write(old_sub_meta.data(), old_sub_meta.size(), 0);
+                        out->Flush();
+                    }
+                }
+                Refresh();
                 return sub_nca_result;
             }
             installed.push_back({record.nca_id, preexisting});

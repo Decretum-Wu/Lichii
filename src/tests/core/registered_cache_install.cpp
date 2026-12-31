@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <array>
 #include <cstring>
+#include <memory>
 #include <string>
 #include <utility>
 #include <vector>
@@ -138,6 +139,43 @@ InstallTitle MakeInstallTitle(u64 title_id, TitleType type, u32 version, char me
         MakeDiscoveryNca(title_id, NcaHeader::ContentType::Meta,
                          MakePfs0WithFiles({{"title.cnmt", cnmt.Serialize()}})),
         MakeDiscoveryNca(title_id, content_type, MakePfs0WithFiles({{"main", {0}}})),
+    };
+}
+
+struct SubPatchUpdate {
+    std::shared_ptr<VectorVfsFile> container;
+    std::vector<u8> sub_nca;
+    std::string record_name;
+};
+
+SubPatchUpdate MakeSubPatchUpdate(u64 update_id, u64 sub_title_id, u32 version, char meta_digit,
+                                  char content_digit, u8 marker) {
+    auto sub_nca = MakeDiscoveryNca(sub_title_id, NcaHeader::ContentType::Program,
+                                    MakePfs0WithFiles({{"main", {marker}}}));
+    NcaFsHeader fs{};
+    std::memcpy(&fs, sub_nca.data() + NcaHeader::Size, sizeof(fs));
+    fs.encryption_type = NcaFsHeader::EncryptionType::AesCtrEx;
+    Put(sub_nca, NcaHeader::Size, fs);
+    CNMTHeader header{};
+    header.title_id = update_id;
+    header.title_version = version;
+    header.type = TitleType::Update;
+    header.table_offset = sizeof(OptionalHeader);
+    header.number_content_entries = 1;
+    ContentRecord record{};
+    record.nca_id = Common::HexStringToArray<16>(std::string(32, content_digit));
+    record.type = ContentRecordType::Program;
+    const CNMT cnmt{header, {}, {record}, {}};
+    const auto meta_bytes =
+        MakeDiscoveryNca(update_id, NcaHeader::ContentType::Meta,
+                         MakePfs0WithFiles({{"title.cnmt", cnmt.Serialize()}}));
+    return {
+        std::make_shared<VectorVfsFile>(
+            MakePfs0WithFiles({{std::string(32, meta_digit) + ".cnmt.nca", meta_bytes},
+                               {std::string(32, content_digit) + ".nca", sub_nca}}),
+            "update.nsp"),
+        sub_nca,
+        fmt::format("Patch_{:016x}.cnmt", sub_title_id),
     };
 }
 
@@ -521,52 +559,97 @@ TEST_CASE("Reinstalling a multiprogram update keeps its sub-patch yuzu_meta reco
     constexpr u64 Update = Base | 0x800;
     constexpr u64 SubTitle = Update + 1;
 
-    auto sub_nca = MakeDiscoveryNca(SubTitle, NcaHeader::ContentType::Program,
-                                    MakePfs0WithFiles({{"main", {0x55}}}));
-    NcaFsHeader fs{};
-    std::memcpy(&fs, sub_nca.data() + NcaHeader::Size, sizeof(fs));
-    fs.encryption_type = NcaFsHeader::EncryptionType::AesCtrEx;
-    Put(sub_nca, NcaHeader::Size, fs);
-
-    CNMTHeader header{};
-    header.title_id = Update;
-    header.title_version = 0x20000;
-    header.type = TitleType::Update;
-    header.table_offset = sizeof(OptionalHeader);
-    header.number_content_entries = 1;
-    ContentRecord record{};
-    record.nca_id = Common::HexStringToArray<16>(std::string(32, '5'));
-    record.type = ContentRecordType::Program;
-    const CNMT cnmt{header, {}, {record}, {}};
-    const auto meta_bytes =
-        MakeDiscoveryNca(Update, NcaHeader::ContentType::Meta,
-                         MakePfs0WithFiles({{"title.cnmt", cnmt.Serialize()}}));
-    const auto container = std::make_shared<VectorVfsFile>(
-        MakePfs0WithFiles({{std::string(32, 'e') + ".cnmt.nca", meta_bytes},
-                           {std::string(32, '5') + ".nca", sub_nca}}),
-        "update.nsp");
+    const auto update = MakeSubPatchUpdate(Update, SubTitle, 0x20000, 'e', '5', 0x55);
+    const auto sub_id = Common::HexStringToArray<16>(std::string(32, '5'));
 
     const Tests::TempDir temp{"lichii-registered-subpatch"};
     TestCache test{temp};
-    CHECK(ContentManager::InstallContainer(test.cache, container, &VfsRawCopy) ==
+    CHECK(ContentManager::InstallContainer(test.cache, update.container, &VfsRawCopy) ==
           ContentManager::InstallResult::Success);
     const auto meta_dir = test.root->GetDirectoryRelative("yuzu_meta");
     REQUIRE(meta_dir != nullptr);
-    const auto record_name = fmt::format("Patch_{:016x}.cnmt", SubTitle);
-    REQUIRE(meta_dir->GetFile(record_name) != nullptr);
+    REQUIRE(meta_dir->GetFile(update.record_name) != nullptr);
 
-    CHECK(ContentManager::InstallContainer(test.cache, container, &VfsRawCopy) ==
+    CHECK(ContentManager::InstallContainer(test.cache, update.container, &VfsRawCopy) ==
           ContentManager::InstallResult::Overwrite);
-    const auto persisted = meta_dir->GetFile(record_name);
+    const auto persisted = meta_dir->GetFile(update.record_name);
     REQUIRE(persisted != nullptr);
     const CNMT persisted_cnmt{persisted};
     const auto records = persisted_cnmt.GetContentRecords();
-    CHECK(std::ranges::any_of(records, [&record](const ContentRecord& rec) {
-        return rec.nca_id == record.nca_id && rec.type == ContentRecordType::Program;
-    }));
+    REQUIRE(records.size() == 1);
+    CHECK(records[0].nca_id == sub_id);
+    CHECK(records[0].type == ContentRecordType::Program);
     const auto entry = test.cache.GetEntryRaw(SubTitle, ContentRecordType::Program);
     REQUIRE(entry != nullptr);
-    CHECK(entry->ReadAllBytes() == sub_nca);
+    CHECK(entry->ReadAllBytes() == update.sub_nca);
+}
+
+TEST_CASE("Multiprogram update upgrade replaces the sub-patch record and restores it on failure",
+          "[core][file_sys][nand_install]") {
+    constexpr u64 Base = 0x0100ABCD00010000ULL;
+    constexpr u64 Update = Base | 0x800;
+    constexpr u64 SubTitle = Update + 1;
+    const auto old_update = MakeSubPatchUpdate(Update, SubTitle, 0x20000, 'e', '5', 0x11);
+    const auto new_update = MakeSubPatchUpdate(Update, SubTitle, 0x30000, 'f', '6', 0x22);
+    const auto old_id = Common::HexStringToArray<16>(std::string(32, '5'));
+    const auto new_id = Common::HexStringToArray<16>(std::string(32, '6'));
+    const auto old_path = NcaRelativePath(old_id, false, true, false);
+    const auto new_path = NcaRelativePath(new_id, false, true, false);
+
+    const Tests::TempDir temp{"lichii-registered-subpatch-upgrade"};
+    TestCache test{temp};
+    REQUIRE(ContentManager::InstallContainer(test.cache, old_update.container, &VfsRawCopy) ==
+            ContentManager::InstallResult::Success);
+    REQUIRE(test.cache.GetEntryRaw(SubTitle, ContentRecordType::Program) != nullptr);
+
+    SECTION("upgrade replaces the record and removes the old sub-patch NCA") {
+        CHECK(ContentManager::InstallContainer(test.cache, new_update.container, &VfsRawCopy) ==
+              ContentManager::InstallResult::Overwrite);
+        const auto entry = test.cache.GetEntryRaw(SubTitle, ContentRecordType::Program);
+        REQUIRE(entry != nullptr);
+        CHECK(entry->ReadAllBytes() == new_update.sub_nca);
+        CHECK(test.root->GetFileRelative(old_path) == nullptr);
+        CHECK(test.root->GetFileRelative(new_path) != nullptr);
+        const auto meta_dir = test.root->GetDirectoryRelative("yuzu_meta");
+        REQUIRE(meta_dir != nullptr);
+        const auto persisted = meta_dir->GetFile(new_update.record_name);
+        REQUIRE(persisted != nullptr);
+        const CNMT persisted_cnmt{persisted};
+        const auto records = persisted_cnmt.GetContentRecords();
+        REQUIRE(records.size() == 1);
+        CHECK(records[0].nca_id == new_id);
+    }
+    SECTION("failed upgrade restores the old record and keeps the old NCA") {
+        int copies = 0;
+        const auto fail_second_copy = [&copies](const VirtualFile& src, const VirtualFile& dest,
+                                               std::size_t block_size) {
+            if (++copies == 1) {
+                return VfsRawCopy(src, dest, block_size);
+            }
+            if (!dest->Resize(src->GetSize())) {
+                return false;
+            }
+            std::vector<u8> partial(std::min<std::size_t>(src->GetSize(), 16), 0xEE);
+            dest->Write(partial.data(), partial.size(), 0);
+            return false;
+        };
+        CHECK(ContentManager::InstallContainer(test.cache, new_update.container,
+                                               VfsCopyFunction{fail_second_copy}) ==
+              ContentManager::InstallResult::Failure);
+        const auto entry = test.cache.GetEntryRaw(SubTitle, ContentRecordType::Program);
+        REQUIRE(entry != nullptr);
+        CHECK(entry->ReadAllBytes() == old_update.sub_nca);
+        CHECK(test.root->GetFileRelative(old_path) != nullptr);
+        CHECK(test.root->GetFileRelative(new_path) == nullptr);
+        const auto meta_dir = test.root->GetDirectoryRelative("yuzu_meta");
+        REQUIRE(meta_dir != nullptr);
+        const auto persisted = meta_dir->GetFile(old_update.record_name);
+        REQUIRE(persisted != nullptr);
+        const CNMT persisted_cnmt{persisted};
+        const auto records = persisted_cnmt.GetContentRecords();
+        REQUIRE(records.size() == 1);
+        CHECK(records[0].nca_id == old_id);
+    }
 }
 
 TEST_CASE("Standalone NCA install replaces a folder NCA and keeps it when cancelled",
