@@ -2869,8 +2869,12 @@ void MainWindow::ConnectMenuEvents() {
     connect_menu(ui->action_Firmware_From_ZIP, &MainWindow::OnInstallFirmwareFromZIP);
     connect_menu(ui->action_Install_Keys, &MainWindow::OnInstallDecryptionKeys);
     connect_menu(ui->action_Mod_Store, &MainWindow::OnOpenModStore);
-    connect_menu(ui->action_Saves,
-                 [this] { OpenGlobalConfiguration(false, false, false, SavesView::Games); });
+    connect_menu(ui->action_Saves, [this] {
+        // Once the menu is done with its key: Big Picture ignores the keyboard until then.
+        QTimer::singleShot(0, this, [this] {
+            OpenGlobalConfiguration(false, false, false, SavesView::Games);
+        });
+    });
 #ifdef ENABLE_UPDATE_CHECKER
     connect_menu(ui->action_Check_For_Updates, [this] { CheckForUpdates(true); });
 #else

@@ -1046,7 +1046,7 @@ void SavesList::Rebuild() {
             })) {
             total += state.size;
             const s64 played = LastPlayed(state.save.key.title_id);
-            shown.push_back({&state, std::move(game), std::max(played, state.saved)});
+            shown.push_back({&state, std::move(game), played > 0 ? played : state.saved});
         }
     }
     std::ranges::stable_sort(shown, [this](const Shown& a, const Shown& b) {
