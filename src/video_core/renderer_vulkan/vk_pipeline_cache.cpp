@@ -4963,7 +4963,6 @@ PipelineCache::AsyncSubmitResult PipelineCache::StartAsyncGraphicsPipeline(
         return AsyncSubmitResult::DeferredQueueFull;
     }
     const auto& tex_header = maxwell3d->regs.tex_header;
-    const u64 incoming_pool_bytes = VideoCommon::TexturePoolBytes(tex_header.limit);
     const std::optional<u64> pool_last =
         VideoCommon::TexturePoolLastAddress(tex_header.Address(), tex_header.limit);
     if (!VideoCommon::CanFlushTexturePool(tex_header.limit) || !pool_last ||
