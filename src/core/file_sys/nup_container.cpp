@@ -1123,19 +1123,50 @@ void NupContainer::ResolveSiblingRomFS() {
             package.romfs_dir != NoDir || is_embedded_update(package)) {
             continue;
         }
-        for (u32 parent = 0; parent < dirs.size(); ++parent) {
-            const auto siblings =
-                std::span{children}.subspan(dirs[parent].first_child, dirs[parent].child_count);
-            if (std::ranges::find(siblings, package.exefs_dir) == siblings.end()) {
+        std::optional<u32> resolved;
+        bool ambiguous = false;
+        bool found_parent = false;
+        std::vector<u8> visited(dirs.size(), 0);
+        std::vector<u32> stack{package.root_dir};
+        while (!stack.empty()) {
+            const u32 parent = stack.back();
+            stack.pop_back();
+            if (visited[parent]) {
                 continue;
             }
+            visited[parent] = 1;
+            const auto siblings =
+                std::span{children}.subspan(dirs[parent].first_child, dirs[parent].child_count);
+            bool holds_exefs = false;
+            for (const u32 child : siblings) {
+                if (child >= dirs.size()) {
+                    continue;
+                }
+                if (child == package.exefs_dir) {
+                    holds_exefs = true;
+                } else {
+                    stack.push_back(child);
+                }
+            }
+            if (!holds_exefs) {
+                continue;
+            }
+            found_parent = true;
             const auto romfs = std::ranges::find_if(siblings, [this](u32 child) {
                 return child < dirs.size() && Common::ToLower(dirs[child].name) == "romfs";
             });
-            if (romfs != siblings.end()) {
-                package.romfs_dir = *romfs;
+            if (romfs == siblings.end()) {
+                ambiguous = true;
+                continue;
             }
-            break;
+            if (!resolved) {
+                resolved = *romfs;
+            } else if (*resolved != *romfs) {
+                ambiguous = true;
+            }
+        }
+        if (found_parent && !ambiguous && resolved) {
+            package.romfs_dir = *resolved;
         }
     }
 }
