@@ -146,6 +146,7 @@ private:
 
     /// Load configuration settings.
     void LoadConfiguration();
+    void SaveControllerConfiguration();
 
     /// Called when the button was pressed.
     void HandleClick(QPushButton* button, std::size_t button_id,
@@ -233,6 +234,7 @@ private:
     InputCommon::InputSubsystem* input_subsystem;
 
     InputProfiles* profiles;
+    std::optional<std::string> pending_profile;
 
     std::unique_ptr<QTimer> timeout_timer;
     std::unique_ptr<QTimer> poll_timer;

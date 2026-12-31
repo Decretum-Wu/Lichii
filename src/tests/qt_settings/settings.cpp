@@ -59,6 +59,7 @@
 #include "lichii/util/controller_navigation.h"
 #include "lichii/configuration/configure_audio.h"
 #include "lichii/configuration/configure_input_advanced.h"
+#include "lichii/configuration/configure_input_per_game.h"
 #include "lichii/configuration/configure_input_player.h"
 #include "lichii/configuration/configure_touch_from_button.h"
 #include "lichii/configuration/input_profiles.h"
@@ -356,6 +357,113 @@ private slots:
         QCOMPARE(label("buttonA"), QStringLiteral("C"));
         QCOMPARE(label("buttonHome"), QStringLiteral("[not set]"));
         QCOMPARE(label("buttonScreenshot"), QStringLiteral("[not set]"));
+    }
+
+    void ControlsRemembersSelectedProfile_data() {
+        QTest::addColumn<bool>("running");
+        QTest::newRow("stopped") << false;
+        QTest::newRow("running") << true;
+    }
+
+    void ControlsRemembersSelectedProfile() {
+        QFETCH(bool, running);
+        using namespace Common::FS;
+        QTemporaryDir temp;
+        QVERIFY(temp.isValid());
+        const auto root = QDir(temp.path()).filesystemPath();
+        const auto eden = GetEdenPath(EdenPath::EdenDir);
+        const auto config = GetEdenPath(EdenPath::ConfigDir);
+        auto& players = Settings::values.players;
+        const auto saved = players;
+        const bool configuring_global = Settings::IsConfiguringGlobal();
+        SCOPE_EXIT {
+            Settings::SetConfiguringGlobal(configuring_global);
+            Settings::RestoreGlobalState(false);
+            players = saved;
+            SetEdenPath(EdenPath::EdenDir, eden);
+            SetEdenPath(EdenPath::ConfigDir, config);
+        };
+        QVERIFY(std::filesystem::create_directories(root / "config"));
+        SetEdenPath(EdenPath::EdenDir, root);
+        SetEdenPath(EdenPath::ConfigDir, root / "config");
+        ProfileMigration::MarkFresh(FrontendCommon::ProfileImportStateDirectory());
+        Settings::SetConfiguringGlobal(true);
+        InputCommon::InputSubsystem input;
+        input.Initialize();
+        SCOPE_EXIT {
+            input.Shutdown();
+        };
+        Core::System system;
+        QtConfig global;
+        InputProfiles profiles;
+        auto& button = players.GetValue(true)[0].buttons[Settings::NativeButton::A];
+        button = InputCommon::GenerateKeyboardParam(Qt::Key_C);
+        QVERIFY(profiles.CreateProfile("Custom", 0));
+        button = InputCommon::GenerateKeyboardParam(Qt::Key_D);
+        QVERIFY(profiles.CreateProfile("Other", 0));
+        global.SaveAllValues();
+        if (running) {
+            QtConfig game{"game", Config::ConfigType::PerGameConfig};
+            QVERIFY(!players.UsingGlobal());
+        }
+        system.HIDCore().ReloadInputDevices();
+        {
+            ConfigureInputPlayer page(nullptr, 0, nullptr, &input, &profiles, system.HIDCore(),
+                                      running);
+            auto* combo = page.findChild<QComboBox*>(QStringLiteral("comboProfiles"));
+            QVERIFY(combo);
+            QCOMPARE(combo->currentIndex(), -1);
+            Spotlight::SettingsPage::SetComboIndex(combo, 0);
+            QCOMPARE(combo->currentText(), QStringLiteral("Custom"));
+            page.UpdateInputProfiles();
+            QCOMPARE(combo->currentText(), QStringLiteral("Custom"));
+            QVERIFY(players.GetValue(true)[0].profile_name.empty());
+            players.SetGlobal(true);
+            page.ApplyConfiguration();
+            players.SetGlobal(!running);
+            global.SaveAllValues();
+        }
+        players.GetValue()[0] = {};
+        QtConfig reloaded;
+        QCOMPARE(Common::ParamPackage{button}.Get("code", 0), int{Qt::Key_C});
+        system.HIDCore().ReloadInputDevices();
+        {
+            ConfigureInputPlayer reopened(nullptr, 0, nullptr, &input, &profiles, system.HIDCore(),
+                                          running);
+            auto* combo = reopened.findChild<QComboBox*>(QStringLiteral("comboProfiles"));
+            QVERIFY(combo);
+            QCOMPARE(combo->currentText(), QStringLiteral("Custom"));
+            Spotlight::SettingsPage::SetComboIndex(combo, 1);
+            QCOMPARE(combo->currentText(), QStringLiteral("Other"));
+            reopened.RestoreConfiguration();
+            QCOMPARE(players.GetValue()[0].profile_name, std::string{"Custom"});
+            QCOMPARE(Common::ParamPackage{button}.Get("code", 0), int{Qt::Key_C});
+        }
+
+        Settings::SetConfiguringGlobal(false);
+        {
+            QtConfig game{"game", Config::ConfigType::PerGameConfig};
+            ConfigureInputPerGame page(system, &game);
+            auto* combo = page.ProfileComboBoxes()[0];
+            QCOMPARE(combo->currentIndex(), 0);
+            Spotlight::SettingsPage::SetComboIndex(combo, combo->findText(QStringLiteral("Other")));
+            page.ApplyConfiguration();
+            game.SaveAllValues();
+        }
+        Settings::RestoreGlobalState(running);
+        system.HIDCore().ReloadInputDevices();
+        auto* controller = system.HIDCore().GetEmulatedControllerByIndex(0);
+        QCOMPARE(controller->GetButtonParam(Settings::NativeButton::A).Get("code", 0),
+                 int(running ? Qt::Key_D : Qt::Key_C));
+        QCOMPARE(players.GetValue(true)[0].profile_name, std::string{"Custom"});
+        {
+            QtConfig game{"game", Config::ConfigType::PerGameConfig};
+            ConfigureInputPerGame reopened(system, &game);
+            QCOMPARE(reopened.ProfileComboBoxes()[0]->currentText(), QStringLiteral("Other"));
+        }
+        Settings::RestoreGlobalState(running);
+        QCOMPARE(controller->GetButtonParam(Settings::NativeButton::A).Get("code", 0),
+                 int(running ? Qt::Key_D : Qt::Key_C));
     }
 
     void MousePanningUsesPendingMouseMode_data() {

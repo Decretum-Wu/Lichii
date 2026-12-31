@@ -22,6 +22,7 @@
 #include <QVBoxLayout>
 #include "common/assert.h"
 #include "common/param_package.h"
+#include "common/scope_exit.h"
 #include "common/settings.h"
 #include "hid_core/frontend/emulated_controller.h"
 #include "hid_core/hid_core.h"
@@ -1276,6 +1277,13 @@ ConfigureInputPlayer::~ConfigureInputPlayer() {
 }
 
 void ConfigureInputPlayer::ApplyConfiguration() {
+    SaveControllerConfiguration();
+    if (pending_profile) {
+        Settings::values.players.GetValue(true)[player_index].profile_name = *pending_profile;
+    }
+}
+
+void ConfigureInputPlayer::SaveControllerConfiguration() {
     if (player_index == 0) {
         auto* emulated_controller_p1 =
             hid_core.GetEmulatedController(Core::HID::NpadIdType::Player1);
@@ -2552,7 +2560,7 @@ void ConfigureInputPlayer::CreateProfile() {
         return;
     }
 
-    ApplyConfiguration();
+    SaveControllerConfiguration();
 
     if (!profiles->CreateProfile(profile_name.toStdString(), player_index)) {
         QMessageBox::critical(this, tr("Create Input Profile"),
@@ -2564,6 +2572,7 @@ void ConfigureInputPlayer::CreateProfile() {
 
     emit RefreshInputProfiles(player_index);
 
+    pending_profile = profile_name.toStdString();
     ui->comboProfiles->addItem(profile_name);
     ui->comboProfiles->setCurrentIndex(ui->comboProfiles->count() - 1);
 }
@@ -2585,6 +2594,7 @@ void ConfigureInputPlayer::DeleteProfile() {
 
     emit RefreshInputProfiles(player_index);
 
+    pending_profile = std::string{};
     ui->comboProfiles->removeItem(ui->comboProfiles->currentIndex());
     ui->comboProfiles->setCurrentIndex(-1);
 }
@@ -2596,7 +2606,12 @@ void ConfigureInputPlayer::LoadProfile() {
         return;
     }
 
-    ApplyConfiguration();
+    auto& player = Settings::values.players.GetValue()[player_index];
+    auto saved = player;
+    SCOPE_EXIT {
+        player = std::move(saved);
+    };
+    SaveControllerConfiguration();
 
     if (!profiles->LoadProfile(profile_name.toStdString(), player_index)) {
         QMessageBox::critical(this, tr("Load Input Profile"),
@@ -2606,6 +2621,7 @@ void ConfigureInputPlayer::LoadProfile() {
         return;
     }
 
+    pending_profile = profile_name.toStdString();
     LoadConfiguration();
 }
 
@@ -2617,7 +2633,7 @@ void ConfigureInputPlayer::SaveProfile() {
         return;
     }
 
-    ApplyConfiguration();
+    SaveControllerConfiguration();
 
     // When we're in handheld mode, only the handheld emulated controller bindings are updated
     const bool is_handheld = player_index == 0 && emulated_controller->GetNpadIdType() ==
@@ -2640,7 +2656,11 @@ void ConfigureInputPlayer::UpdateInputProfiles() {
     int profile_index = -1;
 
     // Add every available profile and search the player profile to set it as current one
-    auto& current_profile = Settings::values.players.GetValue()[player_index].profile_name;
+    auto& players = Settings::values.players;
+    const auto& active = players.GetValue()[player_index].profile_name;
+    const auto current_profile =
+        pending_profile.value_or(active.empty() ? players.GetValue(true)[player_index].profile_name
+                                                : active);
     std::vector<std::string> profile_names = profiles->GetInputProfileNames();
     std::string profile_name;
     for (size_t i = 0; i < profile_names.size(); i++) {
@@ -2653,4 +2673,7 @@ void ConfigureInputPlayer::UpdateInputProfiles() {
 
     LOG_DEBUG(Frontend, "Setting the current input profile to index {}", profile_index);
     ui->comboProfiles->setCurrentIndex(profile_index);
+    if (profile_index == -1 && pending_profile) {
+        pending_profile = std::string{};
+    }
 }
