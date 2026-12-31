@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include <array>
+#include <cstdio>
 #include <cstdlib>
 #include <fstream>
 #include <functional>
@@ -25,6 +26,7 @@
 #include <unistd.h>
 #endif
 
+#include "common/fs/host_path.h"
 #include "common/fs/path_util.h"
 #include "common/fs/symlink.h"
 #include "qt_common/util/save_backups.h"
@@ -34,6 +36,8 @@ namespace Files = FrontendCommon::SaveFiles;
 namespace Backups = QtCommon::SaveBackups;
 using Backups::ErrorCode;
 using Backups::Kind;
+using Common::FS::NativePath;
+using Common::FS::PathUsage;
 
 namespace {
 
@@ -46,17 +50,18 @@ const std::string Everyone(32, '0');
 using Snapshot = std::map<std::string, std::string>;
 
 std::string ReadFile(const fs::path& path) {
-    std::ifstream file(path, std::ios::binary);
+    std::ifstream file(NativePath(path), std::ios::binary);
     return {std::istreambuf_iterator<char>(file), {}};
 }
 
 void WriteFile(const fs::path& path, std::string_view data) {
-    fs::create_directories(path.parent_path());
-    std::ofstream file(path, std::ios::binary);
+    fs::create_directories(NativePath(path.parent_path(), PathUsage::Tree));
+    std::ofstream file(NativePath(path), std::ios::binary);
     file.write(data.data(), static_cast<std::streamsize>(data.size()));
 }
 
-Snapshot Read(const fs::path& root) {
+Snapshot Read(const fs::path& folder) {
+    const auto root = NativePath(folder, PathUsage::Tree);
     Snapshot snapshot;
     if (!fs::exists(root)) {
         return {{"missing", ""}};
@@ -1021,6 +1026,8 @@ private:
 };
 
 int main(int argc, char** argv) {
+    // A test that ends the process still shows what came before it.
+    std::setvbuf(stdout, nullptr, _IONBF, 0);
     QCoreApplication app(argc, argv);
     const auto arguments = QCoreApplication::arguments();
     if (arguments.size() == 5 && arguments[1] == QStringLiteral("--stop-at")) {
