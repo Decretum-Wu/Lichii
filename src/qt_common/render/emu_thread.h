@@ -32,13 +32,13 @@ public:
      */
     void run() override;
 
-    /**
-     * Sets what has to finish before the first instruction of the game. Call this before start().
-     */
     std::stop_token StopToken() const {
         return m_stop_source.get_token();
     }
 
+    /**
+     * Sets what has to finish before the first instruction of the game. Call this before start().
+     */
     void SetBeforeGame(std::function<void(std::stop_token)> callback) {
         before_game = std::move(callback);
     }
