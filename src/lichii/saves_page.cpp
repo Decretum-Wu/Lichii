@@ -707,10 +707,13 @@ void RestoreFocus(QWidget* page, const QString& key) {
         return;
     }
     QWidget* fallback = nullptr;
+    // A widget that was just made counts as hidden until Qt has shown it.
+    const auto hidden = [](const QWidget* widget) {
+        return widget->isHidden() && widget->testAttribute(Qt::WA_WState_ExplicitShowHide);
+    };
     for (auto* const button : page->findChildren<QAbstractButton*>()) {
         const auto found = button->property("focusKey").toString();
-        if (button->isHidden() || !button->isEnabled() || found.isEmpty() ||
-            button->parentWidget()->isHidden()) {
+        if (hidden(button) || !button->isEnabled() || found.isEmpty()) {
             continue;
         }
         if (found == key) {
@@ -983,7 +986,9 @@ void SavesList::Load() {
 }
 
 void SavesList::Rebuild() {
-    const auto focused = FocusKeyIn(body->parentWidget());
+    const bool returned = loaded && isVisible() && !next_focus.isEmpty();
+    const auto focused =
+        returned ? std::exchange(next_focus, {}) : FocusKeyIn(body->parentWidget());
     Clear(body);
     scale = PictureScale(window());
     const auto px = [this](int size) { return qRound(size * scale); };
@@ -1081,8 +1086,11 @@ void SavesList::Rebuild() {
                             .arg(key.title_id, 16, 16, QLatin1Char('0'))
                             .arg(QString::fromStdString(key.owner));
         row->setProperty("focusKey", id);
-        connect(row, &QAbstractButton::clicked, this,
-                [this, key, name = entry.game.name] { emit OpenRequested(key, name); });
+        connect(row, &QAbstractButton::clicked, this, [this, row, key, id, name = entry.game.name] {
+            const bool keyboard = Spotlight::HasKeyboardFocus(row);
+            next_focus = keyboard ? id : QString{};
+            emit OpenRequested(key, name, keyboard);
+        });
         rows->addWidget(row);
     }
     body->addWidget(group);
@@ -1219,6 +1227,10 @@ void SaveDetails::showEvent(QShowEvent* event) {
     }
 }
 
+void SaveDetails::FocusWhenLoaded() {
+    next_focus = QStringLiteral("backup");
+}
+
 void SaveDetails::resizeEvent(QResizeEvent* event) {
     QWidget::resizeEvent(event);
     if (loaded && narrow != (width() < qRound(NarrowRow * PictureScale(window())))) {
@@ -1265,7 +1277,8 @@ void SaveDetails::Load() {
 }
 
 void SaveDetails::Rebuild() {
-    const auto focused = FocusKeyIn(this);
+    const auto focused =
+        loaded && !next_focus.isEmpty() ? std::exchange(next_focus, {}) : FocusKeyIn(this);
     Clear(column);
     scale = PictureScale(window());
     narrow = width() < qRound(NarrowRow * scale);

@@ -68,7 +68,8 @@ public:
     QString SearchText() const;
 
 signals:
-    void OpenRequested(const QtCommon::SaveBackups::SaveKey& key, const QString& name);
+    void OpenRequested(const QtCommon::SaveBackups::SaveKey& key, const QString& name,
+                       bool keyboard);
     void FoldersRequested();
     void Loaded();
 
@@ -101,6 +102,8 @@ private:
     bool working = false;
     QString result;
     bool result_good = true;
+    /// The save that was opened with the keyboard, to go back to.
+    QString next_focus;
 
     GameListSearchField* search;
     QWidget* tools;
@@ -120,6 +123,7 @@ public:
 
     /// Opens the place for a save that the game has not made yet.
     std::function<void()> open_new_folder;
+    void FocusWhenLoaded();
 
 signals:
     void FoldersRequested();
@@ -162,6 +166,7 @@ private:
     std::string contents;
     /// What runs now, such as "Restoring…".
     QString progress;
+    QString next_focus;
     int request = 0;
     bool loaded = false;
     bool expanded = false;

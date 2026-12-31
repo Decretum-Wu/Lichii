@@ -627,7 +627,7 @@ void ConfigureDialog::BuildSaves() {
             [list] { list->setProperty("searchText", list->SearchText()); });
     connect(list, &SavesList::FoldersRequested, this, [this] { ShowSaves(true); });
     connect(list, &SavesList::OpenRequested, this,
-            [this](const QtCommon::SaveBackups::SaveKey& key, const QString& name) {
+            [this](const QtCommon::SaveBackups::SaveKey& key, const QString& name, bool keyboard) {
                 auto* const holder = save_page_holder;
                 while (auto* const old = holder->findChild<SaveDetails*>()) {
                     delete old;
@@ -641,6 +641,9 @@ void ConfigureDialog::BuildSaves() {
                 });
                 settings_page->SetTitle(save_page, name);
                 settings_page->SetCategory(save_page);
+                if (keyboard) {
+                    details->FocusWhenLoaded();
+                }
             });
     settings_page->AddToTab(saves_category, tr("Games"), list);
 
