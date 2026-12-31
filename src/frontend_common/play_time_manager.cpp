@@ -134,7 +134,18 @@ PlayTimeManager::~PlayTimeManager() {
 }
 
 void PlayTimeManager::SetProgramId(u64 program_id) {
+    if (running_program_id == program_id) {
+        return;
+    }
+
+    const bool was_running = play_time_thread.joinable();
+    if (was_running) {
+        Stop();
+    }
     running_program_id = program_id;
+    if (was_running) {
+        Start();
+    }
 }
 
 void PlayTimeManager::Start() {
