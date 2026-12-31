@@ -92,4 +92,35 @@ size_t IntegrityVerificationStorage::GetSize() const {
     return m_data_storage->GetSize();
 }
 
+IStorage::ReadPastEnd IntegrityVerificationStorage::DescribeReadPastEnd(size_t offset,
+                                                                         size_t length) const {
+    ReadPastEnd plan;
+    if (length == 0) {
+        return plan;
+    }
+    if (!m_data_storage->DescribeReadPastEnd(0, 1).chunkable) {
+        plan.chunkable = false;
+    }
+    const size_t data_size = GetSize();
+    const size_t block_size = static_cast<size_t>(GetBlockSize());
+    if (offset > data_size || block_size == 0) {
+        plan.action = ReadPastEnd::Action::NoWrite;
+        plan.count = 0;
+        return plan;
+    }
+    const size_t aligned_size = Common::AlignUp(data_size, block_size);
+    if (offset > aligned_size || length > aligned_size - offset) {
+        plan.action = ReadPastEnd::Action::NoWrite;
+        plan.count = 0;
+        return plan;
+    }
+    if (length > data_size - offset) {
+        plan.action = ReadPastEnd::Action::ReadAndZero;
+        plan.read_size = data_size - offset;
+        plan.zero_end = length;
+        plan.count = 0;
+    }
+    return plan;
+}
+
 } // namespace FileSys

@@ -92,6 +92,11 @@ public:
 
         return m_storage->GetSize();
     }
+
+    virtual ReadPastEnd DescribeReadPastEnd(size_t offset, size_t length) const override {
+        ASSERT(m_storage != nullptr);
+        return m_storage->DescribeReadPastEnd(offset, length);
+    }
 };
 
 inline s64 GetFsOffset(const NcaReader& reader, s32 fs_index) {

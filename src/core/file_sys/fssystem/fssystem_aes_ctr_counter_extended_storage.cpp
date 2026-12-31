@@ -154,6 +154,31 @@ Result AesCtrCounterExtendedStorage::GetEntryList(Entry* out_entries, s32* out_e
     R_SUCCEED();
 }
 
+IStorage::ReadPastEnd AesCtrCounterExtendedStorage::DescribeReadPastEnd(size_t offset,
+                                                                        size_t length) const {
+    ReadPastEnd plan;
+    if (length == 0) {
+        return plan;
+    }
+    plan.chunkable = m_data_storage->DescribeReadPastEnd(0, 1).chunkable;
+    plan.zero_all_on_failure = true;
+    plan.failure_zero_end = length;
+    const size_t data_size = m_data_storage->GetSize();
+    if (offset > data_size || length > data_size - offset) {
+        plan.action = ReadPastEnd::Action::ZeroRange;
+        plan.zero_begin = 0;
+        plan.zero_end = length;
+        plan.count = 0;
+        return plan;
+    }
+    const size_t size = GetSize();
+    if (offset > size || length > size - offset) {
+        plan.action = ReadPastEnd::Action::NoWrite;
+        plan.count = 0;
+    }
+    return plan;
+}
+
 size_t AesCtrCounterExtendedStorage::Read(u8* buffer, size_t size, size_t offset) const {
     // Validate preconditions.
     ASSERT(this->IsInitialized());

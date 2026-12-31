@@ -111,6 +111,20 @@ void IndirectStorage::ReportMissingOriginal(s64 offset, s64 size) {
               size, offset);
 }
 
+IStorage::ReadPastEnd IndirectStorage::DescribeReadPastEnd(size_t offset, size_t length) const {
+    ReadPastEnd plan;
+    plan.chunkable = false;
+    if (length == 0) {
+        return plan;
+    }
+    const size_t size = GetSize();
+    if (offset > size || length > size - offset) {
+        plan.action = ReadPastEnd::Action::NoWrite;
+        plan.count = length;
+    }
+    return plan;
+}
+
 size_t IndirectStorage::Read(u8* buffer, size_t size, size_t offset) const {
     // Validate pre-conditions.
     ASSERT(this->IsInitialized());

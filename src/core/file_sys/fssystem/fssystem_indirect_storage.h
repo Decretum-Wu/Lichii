@@ -109,6 +109,7 @@ public:
     }
 
     virtual size_t Read(u8* buffer, size_t size, size_t offset) const override;
+    virtual ReadPastEnd DescribeReadPastEnd(size_t offset, size_t length) const override;
 
 public:
     static constexpr s64 QueryHeaderStorageSize() {
@@ -125,6 +126,10 @@ public:
 
 protected:
     BucketTree& GetEntryTable() {
+        return m_table;
+    }
+
+    const BucketTree& GetEntryTable() const {
         return m_table;
     }
 

@@ -26,7 +26,7 @@ private:
     std::chrono::steady_clock::time_point next_read_tick{};
 
     Result Read(
-        OutBuffer<BufferAttr_HipcMapAlias | BufferAttr_HipcMapTransferAllowsNonSecure> out_bytes,
+        GuestOutBuffer out_bytes,
         s64 offset, s64 length);
     Result GetSize(Out<u64> out_size);
 };

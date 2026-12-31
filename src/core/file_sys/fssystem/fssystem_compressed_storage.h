@@ -997,6 +997,29 @@ public:
         }
     }
 
+    virtual ReadPastEnd DescribeReadPastEnd(size_t offset, size_t length) const override {
+        ReadPastEnd plan;
+        if (length == 0) {
+            return plan;
+        }
+        if (!m_core.GetDataStorage()->DescribeReadPastEnd(0, 1).chunkable) {
+            plan.chunkable = false;
+        }
+        const size_t storage_size = GetSize();
+        if (offset >= storage_size) {
+            plan.action = ReadPastEnd::Action::NoWrite;
+            plan.count = 0;
+            return plan;
+        }
+        plan.zero_count_on_empty_read = true;
+        if (length > storage_size - offset) {
+            plan.action = ReadPastEnd::Action::ReadThenStop;
+            plan.read_size = storage_size - offset;
+            plan.count_read_prefix = true;
+        }
+        return plan;
+    }
+
 private:
     mutable CompressedStorageCore m_core;
     mutable CacheManager m_cache_manager;
