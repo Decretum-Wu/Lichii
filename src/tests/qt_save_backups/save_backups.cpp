@@ -831,6 +831,20 @@ private slots:
         QCOMPARE(Files::OwnerOf({0x8899AABBCCDDEEFF, 0x0011223344556677}), Mila);
     }
 
+    void findsBackupsOfSavesThatAreGone() {
+        const auto shared = world->SaveOf(Everyone, 0x0100000000020000);
+        WriteOldSave(save.path);
+        WriteOldSave(shared.path);
+        QVERIFY(!Backups::BackUpChanged(world->folders, shared, Keep).error);
+        QVERIFY(!Backups::Delete(world->folders, save, Keep).error);
+        fs::create_directories(world->folders.backups / "not a title" / Mila);
+        auto keys = Backups::Keys(world->folders);
+        std::ranges::sort(keys, {}, &Files::SaveKey::title_id);
+        QCOMPARE(keys.size(), std::size_t{2});
+        QVERIFY(keys[0] == shared.key);
+        QVERIFY(keys[1] == save.key);
+    }
+
     void emptySavesAreNoProgress() {
         WriteFile(save.path / ".yuzu_save_size", std::string(16, '\0'));
         Files::Tree tree;

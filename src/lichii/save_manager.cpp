@@ -103,9 +103,8 @@ QString SaveManager::Explain(const Backups::Error& error) {
         return tr("The save has a link or a file name that Lichii can't back up: %1")
             .arg(PathText(error.path));
     case Damaged:
-        return error.second == 0 ? tr("This backup is damaged.")
-                                 : tr("This backup is damaged. %1 of its %2 files don't match what "
-                                      "Lichii stored.")
+        return error.second == 0 ? tr("The backup can't be read back.")
+                                 : tr("%1 of %2 files in the backup changed since Lichii made it.")
                                        .arg(error.first)
                                        .arg(error.second);
     case NoSuchVersion:

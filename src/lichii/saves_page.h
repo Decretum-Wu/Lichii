@@ -5,6 +5,7 @@
 
 #include <functional>
 #include <optional>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -163,6 +164,8 @@ private:
     const QString name;
     SaveState state;
     std::vector<Version> versions;
+    /// Versions that turned out to be damaged when they were read.
+    std::set<std::string> damaged;
     std::string contents;
     /// What runs now, such as "Restoring…".
     QString progress;

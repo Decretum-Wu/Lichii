@@ -443,6 +443,12 @@ QString SizeAndFiles(u64 size, u32 files) {
         .arg(SaveText::Size(size));
 }
 
+bool IsBackedUp(const SaveState& state) {
+    return state.exists && !state.error && state.latest && !state.latest->damaged &&
+           state.latest->saved == state.saved && state.latest->size == state.size &&
+           state.latest->files == state.files;
+}
+
 SaveState ReadState(const Backups::Folders& folders, Backups::Save save, bool on_disk) {
     SaveState state{.save = std::move(save)};
     state.latest = Backups::Latest(folders, state.save.key);
@@ -455,9 +461,7 @@ SaveState ReadState(const Backups::Folders& folders, Backups::Save save, bool on
     state.size = tree.size;
     state.files = static_cast<u32>(tree.files.size());
     state.saved = tree.modified / 1'000'000;
-    state.backed_up = !state.error && state.latest && !state.latest->damaged &&
-                      state.latest->saved == state.saved && state.latest->size == state.size &&
-                      state.latest->files == state.files;
+    state.backed_up = IsBackedUp(state);
     return state;
 }
 
@@ -1271,6 +1275,15 @@ void SaveDetails::Load() {
             self->state = std::move(read->state);
             self->versions = std::move(read->versions);
             self->contents = std::move(read->contents);
+            for (auto& version : self->versions) {
+                version.damaged |= self->damaged.contains(version.id);
+            }
+            if (self->state.latest && self->damaged.contains(self->state.latest->id)) {
+                const auto good = std::ranges::find(self->versions, false, &Version::damaged);
+                self->state.latest =
+                    good == self->versions.end() ? std::nullopt : std::optional{*good};
+                self->state.backed_up = IsBackedUp(self->state);
+            }
             self->loaded = true;
             self->Rebuild();
         });
@@ -1861,6 +1874,17 @@ void SaveDetails::ShowProblem(const Backups::Error& error, std::function<void()>
         question.icon = QStringLiteral("shield");
         question.tint = Color::Destructive();
         question.title = tr("This backup is damaged");
+        damaged.insert(Common::FS::PathToUTF8String(error.path.stem()));
+        if (const auto other =
+                std::ranges::find_if(versions,
+                                     [this](const Version& version) {
+                                         return !version.damaged && !damaged.contains(version.id) &&
+                                                (contents.empty() || version.contents != contents);
+                                     });
+            other != versions.end()) {
+            offer(tr("Use the one from %1", "a day and time").arg(SaveText::Within(other->saved)),
+                  [this, version = *other] { Restore(version); });
+        }
         break;
     case ErrorCode::LastCopy:
         question.icon = QStringLiteral("shield-check");
