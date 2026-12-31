@@ -983,6 +983,7 @@ MainWindow::MainWindow(bool has_broken_vulkan)
 }
 
 MainWindow::~MainWindow() {
+    QtCommon::Content::SetScanPause({});
     // closeEvent stops the game first, but the event loop can also end without it, such as by an
     // exception. The game's threads use the render window and the input engines until they stop.
     if (QtCommon::emu_thread != nullptr) {
@@ -1503,6 +1504,7 @@ void MainWindow::InitializeWidgets() {
 
     game_list = new GameList(QtCommon::vfs, QtCommon::provider.get(), *play_time_manager,
                              *QtCommon::system, this);
+    QtCommon::Content::SetScanPause([this] { return game_list->PauseScanAndWait(); });
     game_list_placeholder = new GameListPlaceholder(this);
     ui->menu_View->removeAction(ui->action_Show_Filter_Bar);
     ui->action_Show_Filter_Bar->setCheckable(false);
@@ -3932,11 +3934,12 @@ void MainWindow::BootGame(const QString& filename, Service::AM::FrontendAppletPa
     });
 
     QtCommon::system->RegisterApplicationChangedCallback(
-        [this, weak_saves = std::weak_ptr{save_manager->Session()}](u64 changed_program_id) {
+        [this, weak_saves = std::weak_ptr{save_manager->Session()},
+         stop = QtCommon::emu_thread->StopToken()](u64 changed_program_id) {
             if (QtCommon::emu_thread)
                 QtCommon::emu_thread->RequestDiskShaderCacheReload(changed_program_id);
             if (const auto saves = weak_saves.lock(); saves && changed_program_id != 0) {
-                saves->AddTitle(changed_program_id);
+                saves->AddTitle(changed_program_id, stop);
             }
 
             QMetaObject::invokeMethod(

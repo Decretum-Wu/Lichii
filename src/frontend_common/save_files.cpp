@@ -566,6 +566,11 @@ bool Sync(const fs::path& path, bool folder) {
 }
 
 bool SyncFolders(fs::path folder, int above) {
+    std::error_code ec;
+    folder = fs::absolute(folder, ec);
+    if (ec) {
+        return false;
+    }
     for (; above >= 0; --above) {
         if (!Sync(folder, true)) {
             return false;
@@ -667,10 +672,10 @@ void FileLock::Unlock() {
 }
 
 Error TakeGameLock(const fs::path& state, u64 title_id, GameLock& out,
-                   std::chrono::milliseconds wait) {
+                   std::chrono::milliseconds wait, const std::atomic_bool* cancel) {
     const auto working = LockPath(state, title_id, "working");
     const auto running = LockPath(state, title_id, "running");
-    if (const auto outcome = out.working.TryFor(working, true, wait);
+    if (const auto outcome = out.working.TryFor(working, true, wait, cancel);
         outcome != FileLock::Outcome::Locked) {
         return LockError(outcome, ErrorCode::Busy, working);
     }

@@ -1395,7 +1395,7 @@ bool PlaySession::Includes(u64 title_id) {
            });
 }
 
-void PlaySession::AddTitle(u64 title_id) {
+void PlaySession::AddTitle(u64 title_id, std::stop_token stop, std::chrono::milliseconds limit) {
     if (Files::BaseTitle(title_id) == Files::BaseTitle(options.title_id)) {
         return;
     }
@@ -1409,17 +1409,24 @@ void PlaySession::AddTitle(u64 title_id) {
             }
         }
     }
+    const auto until = std::chrono::steady_clock::now() + limit;
+    std::atomic_bool stopped{false};
+    const std::stop_callback on_stop{stop, [&stopped] { stopped = true; }};
     Files::GameLock lock;
     if (const auto error =
-            Files::TakeGameLock(options.folders.state, title_id, lock, std::chrono::seconds(30))) {
-        TellUnprotected(title_id, error);
+            Files::TakeGameLock(options.folders.state, title_id, lock, limit, &stopped)) {
+        if (!stopped) {
+            TellUnprotected(title_id, error);
+        }
         return;
     }
     if (lock.alone && Files::RepairTitle(options.folders.state, title_id)) {
         LOG_ERROR(Frontend, "The save of {:016X} is still not in its place", title_id);
     }
     auto& launch = Start(title_id, std::move(lock));
-    if (!WaitFor(launch, std::chrono::seconds(10), {})) {
+    const auto left = std::chrono::duration_cast<std::chrono::milliseconds>(
+        until - std::chrono::steady_clock::now());
+    if (!WaitFor(launch, std::max(left, std::chrono::milliseconds{0}), std::move(stop))) {
         LOG_WARNING(Frontend, "{:016X} starts without a save backup: the copy took too long",
                     title_id);
     }
