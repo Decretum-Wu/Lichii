@@ -609,7 +609,8 @@ bool SaveIconToFile(const std::filesystem::path& icon_path, const QImage& image)
     };
 #pragma pack(pop)
 
-    const QImage source_image = image.convertToFormat(QImage::Format_RGB32);
+    const auto format = image.hasAlphaChannel() ? QImage::Format_ARGB32 : QImage::Format_RGB32;
+    const QImage source_image = image.convertToFormat(format);
     constexpr std::array<int, 7> scale_sizes{256, 128, 64, 48, 32, 24, 16};
     constexpr int bytes_per_pixel = 4;
 
@@ -649,8 +650,10 @@ bool SaveIconToFile(const std::filesystem::path& icon_path, const QImage& image)
     }
 
     for (std::size_t i = 0; i < scale_sizes.size(); i++) {
-        const QImage scaled_image = source_image.scaled(
-            scale_sizes[i], scale_sizes[i], Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
+        const QImage scaled_image =
+            source_image.scaled(scale_sizes[i], scale_sizes[i], Qt::IgnoreAspectRatio,
+                                Qt::SmoothTransformation)
+                .convertToFormat(format);
         const BITMAPINFOHEADER info_header{
             .biSize = sizeof(BITMAPINFOHEADER),
             .biWidth = scaled_image.width(),

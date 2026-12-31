@@ -21,9 +21,11 @@
 #include <QElapsedTimer>
 #include <QEventLoop>
 #include <QFile>
+#include <QPainter>
 #include <QTemporaryDir>
 #include <QThread>
 #include <QTimer>
+#include <QtEndian>
 
 #include <fmt/format.h>
 #include <zstd.h>
@@ -899,7 +901,38 @@ void CheckLaunchRegistersBaseForUpdate(const QString& root) {
     Settings::values.ext_content_from_game_dirs.SetValue(previous);
 }
 
-#ifdef Q_OS_LINUX
+#ifdef Q_OS_WIN
+void CheckShortcutIconAlpha(const QString& root) {
+    QImage art{256, 256, QImage::Format_RGBA8888};
+    art.fill(Qt::transparent);
+    {
+        QPainter painter{&art};
+        painter.fillRect(64, 0, 128, 256, QColor{255, 0, 0, 128});
+        painter.fillRect(192, 0, 64, 256, Qt::blue);
+    }
+
+    QFile file{root + QStringLiteral("/shortcut.ico")};
+    Check(QtCommon::Game::SaveIconToFile(file.filesystemFileName(), art));
+    Check(file.open(QIODevice::ReadOnly));
+    const auto ico = file.readAll();
+    constexpr std::array Sizes{256, 128, 64, 48, 32, 24, 16};
+    constexpr int DirectorySize = 6;
+    constexpr int EntrySize = 16;
+    constexpr int BitmapHeaderSize = 40;
+    Check(ico.size() >= DirectorySize + EntrySize * std::ssize(Sizes));
+    Check(qFromLittleEndian<u16>(ico.constData() + 4) == Sizes.size());
+    for (std::size_t i = 0; i < Sizes.size(); ++i) {
+        const auto* entry = ico.constData() + DirectorySize + EntrySize * i;
+        const qsizetype offset = qFromLittleEndian<u32>(entry + 12);
+        const int side = Sizes[i];
+        Check(offset + BitmapHeaderSize + side * side * 4 <= ico.size());
+        const auto* pixels = ico.constData() + offset + BitmapHeaderSize;
+        Check(qAlpha(qFromLittleEndian<u32>(pixels)) == 0);
+        Check(qFromLittleEndian<u32>(pixels + (side / 2) * 4) == qRgba(255, 0, 0, 128));
+        Check(qFromLittleEndian<u32>(pixels + (side - 1) * 4) == qRgb(0, 0, 255));
+    }
+}
+#elif defined(Q_OS_LINUX)
 void CheckShortcutArtwork(const QString& root) {
     using namespace QtCommon::Game;
     const QString applications = root + QStringLiteral("/applications");
@@ -1066,7 +1099,9 @@ int main(int argc, char** argv) {
     Check(QDir{}.mkpath(deep));
     CheckLaunchRegistersBaseForUpdate(deep);
     CheckNonBootableNcaFoldersHidden(deep);
-#ifdef Q_OS_LINUX
+#ifdef Q_OS_WIN
+    CheckShortcutIconAlpha(root.path());
+#elif defined(Q_OS_LINUX)
     CheckShortcutArtwork(root.path());
 #endif
     return 0;
