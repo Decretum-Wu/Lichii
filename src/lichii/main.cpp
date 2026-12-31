@@ -15,6 +15,7 @@
 #include "common/driver_shader_cache.h"
 #include "common/fs/fs_paths.h"
 #include "common/fs/path_util.h"
+#include "common/host_allocator.h"
 #include "common/net/broken_pipe.h"
 #include "core/launch_params.h"
 #include "frontend_common/settings_transfer.h"
@@ -218,6 +219,7 @@ static void ShowRecoveryFailure(int argc, char* argv[]) {
 }
 
 int main(int argc, char* argv[]) {
+    Common::HostAllocatorInit();
     if (PrintInformationRequested(argc, argv)) {
         return 0;
     }

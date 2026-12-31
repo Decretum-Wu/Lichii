@@ -77,6 +77,8 @@ add_library(
     fs/fs_util.cpp
     fs/fs_util.h
     fs/host_path.h
+    host_allocator.cpp
+    host_allocator.h
     fs/path_util.cpp
     fs/path_util.h
     fs/profile_migration.cpp
@@ -299,6 +301,12 @@ if (lz4_ADDED)
 endif()
 
 target_link_libraries(common PUBLIC fmt::fmt stb::headers Threads::Threads)
+if(WIN32 AND TARGET mimalloc)
+    target_include_directories(common PRIVATE "${mimalloc_SOURCE_DIR}/include")
+    target_link_libraries(common PRIVATE mimalloc)
+elseif(TARGET lichii_alloc)
+    target_link_libraries(common PRIVATE lichii_alloc)
+endif()
 target_link_libraries(common PRIVATE lz4::lz4 zstd::zstd)
 
 # Please refer to src/common/demangle.cpp

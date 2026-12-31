@@ -458,3 +458,34 @@ if (APPLE)
         set(MOLTENVK_LIBRARY "${moltenvk_SOURCE_DIR}/MoltenVK/dylib/macOS/libMoltenVK.dylib" CACHE STRING "" FORCE)
     endif()
 endif()
+
+# Host allocator test: mimalloc 3.7.3 (MIT). On Windows the DLL and its redirect DLL override the
+# CRT unless MIMALLOC_DISABLE_REDIRECT=1; on Linux a small shared library switches between glibc
+# and static mimalloc with the same environment switch.
+if(WIN32 OR CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    set(MIMALLOC_OPTIONS
+        "MI_BUILD_OBJECT OFF"
+        "MI_BUILD_TESTS OFF"
+        "MI_OVERRIDE OFF"
+        "MI_OVERRIDE_CXX OFF"
+        "MI_INSTALL OFF"
+    )
+    if(WIN32)
+        list(APPEND MIMALLOC_OPTIONS "MI_BUILD_SHARED ON" "MI_BUILD_STATIC OFF")
+    else()
+        list(APPEND MIMALLOC_OPTIONS "MI_BUILD_SHARED OFF" "MI_BUILD_STATIC ON")
+    endif()
+    CPMAddPackage(
+        NAME mimalloc
+        GITHUB_REPOSITORY microsoft/mimalloc
+        GIT_TAG v3.7.3
+        OPTIONS ${MIMALLOC_OPTIONS}
+    )
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND TARGET mimalloc-static)
+        add_library(lichii_alloc SHARED "${CMAKE_SOURCE_DIR}/src/common/host_allocator_linux.cpp")
+        target_include_directories(lichii_alloc PRIVATE "${mimalloc_SOURCE_DIR}/include")
+        target_link_libraries(lichii_alloc PRIVATE mimalloc-static ${CMAKE_DL_LIBS})
+        set_target_properties(lichii_alloc PROPERTIES
+            LIBRARY_OUTPUT_DIRECTORY "${PROJECT_BINARY_DIR}/bin")
+    endif()
+endif()
