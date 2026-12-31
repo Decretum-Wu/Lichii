@@ -100,6 +100,7 @@ IStorage::ReadPastEnd IntegrityVerificationStorage::DescribeReadPastEnd(size_t o
     }
     if (!m_data_storage->DescribeReadPastEnd(0, 1).chunkable) {
         plan.chunkable = false;
+        return plan;
     }
     const size_t data_size = GetSize();
     const size_t block_size = static_cast<size_t>(GetBlockSize());
@@ -114,12 +115,27 @@ IStorage::ReadPastEnd IntegrityVerificationStorage::DescribeReadPastEnd(size_t o
         plan.count = 0;
         return plan;
     }
-    if (length > data_size - offset) {
-        plan.action = ReadPastEnd::Action::ReadAndZero;
-        plan.read_size = data_size - offset;
+    const size_t read_size = length > data_size - offset ? data_size - offset : length;
+    if (read_size == 0) {
+        plan.action = ReadPastEnd::Action::ZeroRange;
+        plan.zero_begin = 0;
         plan.zero_end = length;
         plan.count = 0;
+        return plan;
     }
+    ReadPastEnd child = m_data_storage->DescribeReadPastEnd(offset, read_size);
+    if (length == read_size) {
+        return child;
+    }
+    if (!child.chunkable || child.action != ReadPastEnd::Action::Prefix) {
+        plan.chunkable = false;
+        return plan;
+    }
+    plan = child;
+    plan.action = ReadPastEnd::Action::ReadAndZero;
+    plan.read_size = read_size;
+    plan.zero_end = length;
+    plan.count = 0;
     return plan;
 }
 

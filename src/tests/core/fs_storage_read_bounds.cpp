@@ -9,6 +9,7 @@
 #include <cstring>
 #include <limits>
 #include <memory>
+#include <new>
 #include <optional>
 #include <thread>
 #include <vector>
@@ -169,12 +170,12 @@ private:
 struct PageBuffer {
     explicit PageBuffer(std::size_t bytes, u8 fill)
         : size((bytes + 0xFFF) & ~std::size_t{0xFFF}),
-          data(static_cast<u8*>(std::aligned_alloc(0x1000, size))) {
+          data(static_cast<u8*>(::operator new(size, std::align_val_t{0x1000}))) {
         REQUIRE(data != nullptr);
         std::fill_n(data, size, fill);
     }
     ~PageBuffer() {
-        std::free(data);
+        ::operator delete(data, std::align_val_t{0x1000});
     }
     PageBuffer(const PageBuffer&) = delete;
     PageBuffer& operator=(const PageBuffer&) = delete;
@@ -495,6 +496,42 @@ TEST_CASE("IStorage reads a large compressed section in bounded pieces as one re
     for (const auto& [offset, length] : cases) {
         CheckServiceRead(fixture, section, offset, length, 0x100);
     }
+}
+
+TEST_CASE("IStorage keeps the whole read for a compressed section with a bad trailing entry",
+          "[core][fs][ipc]") {
+    StorageFixture fixture;
+    constexpr s64 BlockSize = 0x10000;
+    constexpr size_t Blocks = 48;
+    std::vector<CompressedStorage::Entry> entries;
+    std::vector<u8> data(Blocks * 0x100);
+    for (size_t i = 0; i < Blocks; ++i) {
+        const s64 phys_offset = static_cast<s64>(i * 0x100);
+        entries.push_back({static_cast<s64>(i) * BlockSize, phys_offset, CompressionType::Lz4,
+                           0x100});
+        data[static_cast<size_t>(phys_offset)] = static_cast<u8>(0x10 + i);
+    }
+    entries.back().phys_offset = static_cast<s64>(data.size() + 0x1000);
+    const auto section =
+        MakeCompressedSection(entries, std::move(data), static_cast<s64>(Blocks) * BlockSize);
+    constexpr s64 Size = static_cast<s64>(Blocks) * BlockSize;
+    CheckServiceRead(fixture, section, 0, 0x200000, 0x100);
+    CheckServiceRead(fixture, section, 0, Size, 0x100, false, false);
+}
+
+TEST_CASE("IStorage keeps whole-read failure for integrity storage over truncated AES",
+          "[core][fs][ipc]") {
+    StorageFixture fixture;
+    const std::array<u8, AesCtrStorage::KeySize> key{};
+    const std::array<u8, AesCtrStorage::IvSize> iv{};
+    const auto raw = MakeBytesFile(Pattern(0x300123, 23));
+    const auto claimed = std::make_shared<OffsetVfsFile>(raw, 0x400000, 0);
+    const auto aes =
+        std::make_shared<AesCtrStorage>(claimed, key.data(), key.size(), iv.data(), iv.size());
+    const auto hashes = MakeBytesFile(std::vector<u8>(0x8000, 0));
+    const auto integrity = std::make_shared<IntegrityVerificationStorage>();
+    integrity->Initialize(hashes, aes, 0x1000, 0x1000, true);
+    CheckServiceRead(fixture, integrity, 0, 0x300200, 0x100);
 }
 
 TEST_CASE("IStorage reads a large integrity storage in bounded pieces as one read did",
