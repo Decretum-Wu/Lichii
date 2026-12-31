@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <array>
 #include <cstring>
+#include <functional>
 #include <memory>
 #include <string>
 #include <utility>
@@ -148,14 +149,18 @@ struct SubPatchUpdate {
     std::string record_name;
 };
 
-SubPatchUpdate MakeSubPatchUpdate(u64 update_id, u64 sub_title_id, u32 version, char meta_digit,
-                                  char content_digit, u8 marker, char extra_digit = 0) {
-    auto sub_nca = MakeDiscoveryNca(sub_title_id, NcaHeader::ContentType::Program,
-                                    MakePfs0WithFiles({{"main", {marker}}}));
+std::vector<u8> MakeSubPatchNca(u64 sub_title_id, NcaHeader::ContentType type, u8 marker) {
+    auto sub_nca = MakeDiscoveryNca(sub_title_id, type, MakePfs0WithFiles({{"main", {marker}}}));
     NcaFsHeader fs{};
     std::memcpy(&fs, sub_nca.data() + NcaHeader::Size, sizeof(fs));
     fs.encryption_type = NcaFsHeader::EncryptionType::AesCtrEx;
     Put(sub_nca, NcaHeader::Size, fs);
+    return sub_nca;
+}
+
+SubPatchUpdate MakeSubPatchUpdate(u64 update_id, u64 sub_title_id, u32 version, char meta_digit,
+                                  char content_digit, u8 marker, char extra_digit = 0) {
+    auto sub_nca = MakeSubPatchNca(sub_title_id, NcaHeader::ContentType::Program, marker);
     CNMTHeader header{};
     header.title_id = update_id;
     header.title_version = version;
@@ -188,6 +193,70 @@ SubPatchUpdate MakeSubPatchUpdate(u64 update_id, u64 sub_title_id, u32 version, 
         std::make_shared<VectorVfsFile>(MakePfs0WithFiles(files), "update.nsp"),
         sub_nca,
         fmt::format("Patch_{:016x}.cnmt", sub_title_id),
+    };
+}
+
+struct DualSubPatchUpdate {
+    std::shared_ptr<VectorVfsFile> container;
+    std::vector<u8> program_nca;
+    std::vector<u8> data_nca;
+    std::vector<u8> extra_nca;
+    std::string record_name;
+    NcaID program_id;
+    NcaID data_id;
+    NcaID extra_id;
+};
+
+DualSubPatchUpdate MakeDualSubPatchUpdate(u64 update_id, u64 sub_title_id, u32 version,
+                                           char meta_digit, char program_digit, u8 program_marker,
+                                           char data_digit, u8 data_marker, char extra_digit = 0) {
+    auto program_nca =
+        MakeSubPatchNca(sub_title_id, NcaHeader::ContentType::Program, program_marker);
+    auto data_nca = MakeSubPatchNca(sub_title_id, NcaHeader::ContentType::Data, data_marker);
+    CNMTHeader header{};
+    header.title_id = update_id;
+    header.title_version = version;
+    header.type = TitleType::Update;
+    header.table_offset = sizeof(OptionalHeader);
+    header.number_content_entries = extra_digit == 0 ? 2 : 3;
+    ContentRecord program_record{};
+    program_record.nca_id = Common::HexStringToArray<16>(std::string(32, program_digit));
+    program_record.type = ContentRecordType::Program;
+    ContentRecord data_record{};
+    data_record.nca_id = Common::HexStringToArray<16>(std::string(32, data_digit));
+    data_record.type = ContentRecordType::Data;
+    std::vector<ContentRecord> records{program_record, data_record};
+    std::vector<std::pair<std::string, std::vector<u8>>> files;
+    std::vector<u8> extra_nca;
+    NcaID extra_id{};
+    if (extra_digit != 0) {
+        extra_id = Common::HexStringToArray<16>(std::string(32, extra_digit));
+        ContentRecord extra{};
+        extra.nca_id = extra_id;
+        extra.type = ContentRecordType::Data;
+        records.push_back(extra);
+        extra_nca = MakeDiscoveryNca(update_id, NcaHeader::ContentType::Data,
+                                     MakePfs0WithFiles({{"main", {0x77}}}));
+    }
+    const CNMT cnmt{header, {}, records, {}};
+    const auto meta_bytes =
+        MakeDiscoveryNca(update_id, NcaHeader::ContentType::Meta,
+                         MakePfs0WithFiles({{"title.cnmt", cnmt.Serialize()}}));
+    files.emplace_back(std::string(32, meta_digit) + ".cnmt.nca", meta_bytes);
+    files.emplace_back(std::string(32, program_digit) + ".nca", program_nca);
+    files.emplace_back(std::string(32, data_digit) + ".nca", data_nca);
+    if (extra_digit != 0) {
+        files.emplace_back(std::string(32, extra_digit) + ".nca", extra_nca);
+    }
+    return {
+        std::make_shared<VectorVfsFile>(MakePfs0WithFiles(files), "update.nsp"),
+        program_nca,
+        data_nca,
+        extra_nca,
+        fmt::format("Patch_{:016x}.cnmt", sub_title_id),
+        Common::HexStringToArray<16>(std::string(32, program_digit)),
+        Common::HexStringToArray<16>(std::string(32, data_digit)),
+        extra_id,
     };
 }
 
@@ -296,6 +365,29 @@ void CheckNoTemporaryEntries(const VirtualDir& dir) {
         CHECK_FALSE(subdir->GetName().ends_with(".bak"));
         CheckNoTemporaryEntries(subdir);
     }
+}
+
+std::vector<std::pair<std::string, std::vector<u8>>> SnapshotFiles(const VirtualDir& root) {
+    std::vector<std::pair<std::string, std::vector<u8>>> out;
+    std::function<void(const VirtualDir&, const std::string&)> walk =
+        [&out, &walk](const VirtualDir& dir, const std::string& prefix) {
+            for (const auto& file : dir->GetFiles()) {
+                out.emplace_back(prefix + "/" + file->GetName(), file->ReadAllBytes());
+            }
+            for (const auto& subdir : dir->GetSubdirectories()) {
+                walk(subdir, prefix + "/" + subdir->GetName());
+            }
+        };
+    walk(root, "");
+    std::sort(out.begin(), out.end(),
+              [](const auto& lhs, const auto& rhs) { return lhs.first < rhs.first; });
+    return out;
+}
+
+std::vector<ContentProviderEntry> SnapshotEntries(const RegisteredCache& cache) {
+    auto entries = cache.ListEntriesFilter();
+    std::sort(entries.begin(), entries.end());
+    return entries;
 }
 
 struct TestCache {
@@ -489,9 +581,10 @@ TEST_CASE("A container install keeps the installed title until the replacement s
         const auto layout_name = flat ? "old title is stored flat"
                                       : "old title is stored in the two-digit directory";
         DYNAMIC_SECTION(layout_name) {
-            for (const bool fail : {true, false}) {
-                const auto outcome_name =
-                    fail ? "the content copy fails" : "the container install succeeds";
+            for (const int fail_at : {0, 1, 2}) {
+                const auto outcome_name = fail_at == 0   ? "the container install succeeds"
+                                          : fail_at == 1 ? "the metadata copy fails"
+                                                         : "the content copy fails";
                 DYNAMIC_SECTION(outcome_name) {
                     const Tests::TempDir temp{"lichii-registered-container"};
                     TestCache test{temp};
@@ -508,10 +601,10 @@ TEST_CASE("A container install keeps the installed title until the replacement s
                     REQUIRE(test.cache.GetEntryVersion(Update) == 0x10000);
 
                     int copies = 0;
-                    const auto fail_second_copy = [&copies](const VirtualFile& src,
-                                                           const VirtualFile& dest,
-                                                           std::size_t block_size) {
-                        if (++copies == 1) {
+                    const auto fail_copy = [&copies, fail_at](const VirtualFile& src,
+                                                             const VirtualFile& dest,
+                                                             std::size_t block_size) {
+                        if (fail_at == 0 || ++copies != fail_at) {
                             return VfsRawCopy(src, dest, block_size);
                         }
                         if (!dest->Resize(src->GetSize())) {
@@ -526,14 +619,14 @@ TEST_CASE("A container install keeps the installed title until the replacement s
                                            {new_title.content_name, new_title.content_bytes}}),
                         "update.nsp");
                     const VfsCopyFunction copy =
-                        fail ? VfsCopyFunction{fail_second_copy} : VfsCopyFunction{&VfsRawCopy};
+                        fail_at == 0 ? VfsCopyFunction{&VfsRawCopy} : VfsCopyFunction{fail_copy};
                     const auto result =
                         ContentManager::InstallContainer(test.cache, container, copy);
 
                     const auto new_meta_path = NcaRelativePath(new_meta_id, false, true, false);
                     const auto new_content_path =
                         NcaRelativePath(new_content_id, false, true, false);
-                    if (fail) {
+                    if (fail_at != 0) {
                         CHECK(result == ContentManager::InstallResult::Failure);
                         const auto kept_meta = test.root->GetFileRelative(old_meta_path);
                         const auto kept_content = test.root->GetFileRelative(old_content_path);
@@ -726,6 +819,373 @@ TEST_CASE("A failed multiprogram update restores the sub-patch record when later
     REQUIRE(records.size() == 1);
     CHECK(records[0].nca_id == old_sub_id);
     CHECK(test.cache.GetEntryVersion(Update) == 0x20000);
+}
+
+TEST_CASE("Two patch NCAs of one sub-title keep both records and restore the old file",
+          "[core][file_sys][nand_install]") {
+    constexpr u64 Base = 0x0100ABCD00010000ULL;
+    constexpr u64 Update = Base | 0x800;
+    constexpr u64 SubTitle = Update + 1;
+    const auto old_update = MakeSubPatchUpdate(Update, SubTitle, 0x20000, 'e', '5', 0x11);
+    const auto new_update = MakeDualSubPatchUpdate(Update, SubTitle, 0x30000, 'f', '8', 0x22, '9',
+                                                   0x33, '7');
+    const auto old_id = Common::HexStringToArray<16>(std::string(32, '5'));
+    const auto old_path = NcaRelativePath(old_id, false, true, false);
+    const auto program_path = NcaRelativePath(new_update.program_id, false, true, false);
+    const auto data_path = NcaRelativePath(new_update.data_id, false, true, false);
+    const auto extra_path = NcaRelativePath(new_update.extra_id, false, true, false);
+
+    const Tests::TempDir temp{"lichii-registered-dual-subpatch"};
+    TestCache test{temp};
+    REQUIRE(ContentManager::InstallContainer(test.cache, old_update.container, &VfsRawCopy) ==
+            ContentManager::InstallResult::Success);
+    const auto meta_dir = test.root->GetDirectoryRelative("yuzu_meta");
+    REQUIRE(meta_dir != nullptr);
+    const auto old_meta_file = meta_dir->GetFile(old_update.record_name);
+    REQUIRE(old_meta_file != nullptr);
+    const auto old_meta_bytes = old_meta_file->ReadAllBytes();
+
+    SECTION("both records are kept") {
+        CHECK(ContentManager::InstallContainer(test.cache, new_update.container, &VfsRawCopy) ==
+              ContentManager::InstallResult::Overwrite);
+        const auto persisted = meta_dir->GetFile(new_update.record_name);
+        REQUIRE(persisted != nullptr);
+        const CNMT persisted_cnmt{persisted};
+        const auto records = persisted_cnmt.GetContentRecords();
+        REQUIRE(records.size() == 2);
+        CHECK(records[0].nca_id == new_update.program_id);
+        CHECK(records[0].type == ContentRecordType::Program);
+        CHECK(records[1].nca_id == new_update.data_id);
+        CHECK(records[1].type == ContentRecordType::Data);
+        const auto program = test.cache.GetEntryRaw(SubTitle, ContentRecordType::Program);
+        REQUIRE(program != nullptr);
+        CHECK(program->ReadAllBytes() == new_update.program_nca);
+        const auto data = test.cache.GetEntryRaw(SubTitle, ContentRecordType::Data);
+        REQUIRE(data != nullptr);
+        CHECK(data->ReadAllBytes() == new_update.data_nca);
+        CHECK(test.root->GetFileRelative(old_path) == nullptr);
+        CHECK(test.root->GetFileRelative(program_path) != nullptr);
+        CHECK(test.root->GetFileRelative(data_path) != nullptr);
+        CheckNoTemporaryEntries(test.root);
+    }
+    SECTION("a later content failure restores the old file") {
+        int copies = 0;
+        const auto fail_fourth_copy = [&copies](const VirtualFile& src, const VirtualFile& dest,
+                                                std::size_t block_size) {
+            if (++copies <= 3) {
+                return VfsRawCopy(src, dest, block_size);
+            }
+            if (!dest->Resize(src->GetSize())) {
+                return false;
+            }
+            std::vector<u8> partial(std::min<std::size_t>(src->GetSize(), 16), 0xEE);
+            dest->Write(partial.data(), partial.size(), 0);
+            return false;
+        };
+        CHECK(ContentManager::InstallContainer(test.cache, new_update.container,
+                                               VfsCopyFunction{fail_fourth_copy}) ==
+              ContentManager::InstallResult::Failure);
+        const auto persisted = meta_dir->GetFile(new_update.record_name);
+        REQUIRE(persisted != nullptr);
+        CHECK(persisted->ReadAllBytes() == old_meta_bytes);
+        const CNMT persisted_cnmt{persisted};
+        const auto records = persisted_cnmt.GetContentRecords();
+        REQUIRE(records.size() == 1);
+        CHECK(records[0].nca_id == old_id);
+        const auto program = test.cache.GetEntryRaw(SubTitle, ContentRecordType::Program);
+        REQUIRE(program != nullptr);
+        CHECK(program->ReadAllBytes() == old_update.sub_nca);
+        CHECK(test.root->GetFileRelative(old_path) != nullptr);
+        CHECK(test.root->GetFileRelative(program_path) == nullptr);
+        CHECK(test.root->GetFileRelative(data_path) == nullptr);
+        CHECK(test.root->GetFileRelative(extra_path) == nullptr);
+        CheckNoTemporaryEntries(test.root);
+    }
+    SECTION("a failure on the second patch restores the old file") {
+        int copies = 0;
+        const auto fail_third_copy = [&copies](const VirtualFile& src, const VirtualFile& dest,
+                                               std::size_t block_size) {
+            if (++copies <= 2) {
+                return VfsRawCopy(src, dest, block_size);
+            }
+            if (!dest->Resize(src->GetSize())) {
+                return false;
+            }
+            std::vector<u8> partial(std::min<std::size_t>(src->GetSize(), 16), 0xEE);
+            dest->Write(partial.data(), partial.size(), 0);
+            return false;
+        };
+        CHECK(ContentManager::InstallContainer(test.cache, new_update.container,
+                                               VfsCopyFunction{fail_third_copy}) ==
+              ContentManager::InstallResult::Failure);
+        const auto persisted = meta_dir->GetFile(new_update.record_name);
+        REQUIRE(persisted != nullptr);
+        CHECK(persisted->ReadAllBytes() == old_meta_bytes);
+        const CNMT persisted_cnmt{persisted};
+        const auto records = persisted_cnmt.GetContentRecords();
+        REQUIRE(records.size() == 1);
+        CHECK(records[0].nca_id == old_id);
+        CHECK(test.root->GetFileRelative(old_path) != nullptr);
+        CHECK(test.root->GetFileRelative(program_path) == nullptr);
+        CHECK(test.root->GetFileRelative(data_path) == nullptr);
+        CHECK(test.root->GetFileRelative(extra_path) == nullptr);
+        CheckNoTemporaryEntries(test.root);
+    }
+}
+
+TEST_CASE("A failed first install clears metadata cached by Refresh",
+          "[core][file_sys][nand_install]") {
+    constexpr u64 Base = 0x0100ABCD00010000ULL;
+    constexpr u64 Update = Base | 0x800;
+    constexpr u64 SubTitle = Update + 1;
+    const auto update = MakeSubPatchUpdate(Update, SubTitle, 0x30000, 'f', '6', 0x22, '7');
+
+    const Tests::TempDir temp{"lichii-registered-first-failure"};
+    TestCache test{temp};
+    int copies = 0;
+    const auto fail_third_copy = [&copies](const VirtualFile& src, const VirtualFile& dest,
+                                           std::size_t block_size) {
+        if (++copies <= 2) {
+            return VfsRawCopy(src, dest, block_size);
+        }
+        if (!dest->Resize(src->GetSize())) {
+            return false;
+        }
+        std::vector<u8> partial(std::min<std::size_t>(src->GetSize(), 16), 0xEE);
+        dest->Write(partial.data(), partial.size(), 0);
+        return false;
+    };
+    CHECK(ContentManager::InstallContainer(test.cache, update.container,
+                                           VfsCopyFunction{fail_third_copy}) ==
+          ContentManager::InstallResult::Failure);
+
+    CHECK_FALSE(test.cache.HasEntry(Update, ContentRecordType::Meta));
+    CHECK_FALSE(test.cache.GetEntryVersion(Update).has_value());
+    CHECK_FALSE(test.cache.GetEntryVersion(SubTitle).has_value());
+    CHECK(test.cache.ListEntriesFilter(TitleType::Update, ContentRecordType::Meta, Update).empty());
+    CHECK(test.cache.ListEntriesFilter(std::nullopt, std::nullopt, Update).empty());
+    CHECK(test.cache.ListEntriesFilter(std::nullopt, std::nullopt, SubTitle).empty());
+    CHECK(test.cache.GetEntryRaw(SubTitle, ContentRecordType::Program) == nullptr);
+    const auto meta_dir = test.root->GetDirectoryRelative("yuzu_meta");
+    if (meta_dir != nullptr) {
+        CHECK(meta_dir->GetFiles().empty());
+    }
+    CheckNoTemporaryEntries(test.root);
+}
+
+TEST_CASE("Temporary and backup files from an interrupted replace are ignored and cleaned on reinstall",
+          "[core][file_sys][nand_install]") {
+    constexpr u64 TitleId = 0x0100ABCD00010000ULL;
+    const auto old_nca = MakeSyntheticNca(TitleId, 0x11);
+    const auto new_nca = MakeSyntheticNca(TitleId, 0x33);
+    for (const auto layout : kLayouts) {
+        DYNAMIC_SECTION("interrupted layout is " << LayoutName(layout)) {
+            const Tests::TempDir temp{"lichii-registered-interrupted"};
+            TestCache test{temp};
+            const auto old_path = OldPathFor(new_nca.id, layout);
+            const auto canonical_path = NcaRelativePath(new_nca.id, false, true, false);
+            const bool is_folder = layout == Layout::FolderSingle ||
+                                   layout == Layout::FolderSplit ||
+                                   layout == Layout::FlatFolderSplit;
+            if (is_folder) {
+                WriteFolder(test.root, old_path + ".bak", old_nca.bytes, 2);
+            } else {
+                WriteFile(test.root, old_path + ".bak", old_nca.bytes);
+            }
+            WriteFile(test.root, canonical_path + ".tmp", new_nca.bytes);
+            test.cache.Refresh();
+            CHECK(test.cache.ListEntriesFilter().empty());
+            CHECK_FALSE(test.cache.GetEntryVersion(TitleId).has_value());
+            CHECK(test.cache.GetEntryRaw(TitleId, ContentRecordType::Program) == nullptr);
+
+            const NCA nca{std::make_shared<VectorVfsFile>(new_nca.bytes, "new.nca")};
+            REQUIRE(nca.GetStatus() == Loader::ResultStatus::Success);
+            CHECK(test.cache.InstallEntry(nca, TitleType::Application, true, &VfsRawCopy) ==
+                  InstallResult::Success);
+            const auto installed = test.root->GetFileRelative(canonical_path);
+            REQUIRE(installed != nullptr);
+            CHECK(installed->ReadAllBytes() == new_nca.bytes);
+            const auto entry = test.cache.GetEntryRaw(TitleId, ContentRecordType::Program);
+            REQUIRE(entry != nullptr);
+            CHECK(entry->ReadAllBytes() == new_nca.bytes);
+            CheckNoTemporaryEntries(test.root);
+        }
+    }
+}
+
+TEST_CASE("A backed-up sub-patch metadata file is ignored and cleaned on reinstall",
+          "[core][file_sys][nand_install]") {
+    constexpr u64 Base = 0x0100ABCD00010000ULL;
+    constexpr u64 Update = Base | 0x800;
+    constexpr u64 SubTitle = Update + 1;
+    const auto update = MakeSubPatchUpdate(Update, SubTitle, 0x20000, 'e', '5', 0x11);
+    const auto old_id = Common::HexStringToArray<16>(std::string(32, '5'));
+
+    const Tests::TempDir temp{"lichii-registered-interrupted-meta"};
+    TestCache test{temp};
+    REQUIRE(ContentManager::InstallContainer(test.cache, update.container, &VfsRawCopy) ==
+            ContentManager::InstallResult::Success);
+    const auto meta_dir = test.root->GetDirectoryRelative("yuzu_meta");
+    REQUIRE(meta_dir != nullptr);
+    const auto old_file = meta_dir->GetFile(update.record_name);
+    REQUIRE(old_file != nullptr);
+    REQUIRE(old_file->Rename(update.record_name + ".bak"));
+
+    RegisteredCache restarted{test.root};
+    CHECK(restarted.HasEntry(Update, ContentRecordType::Meta));
+    CHECK_FALSE(restarted.GetEntryVersion(SubTitle).has_value());
+    CHECK(restarted.GetEntryRaw(SubTitle, ContentRecordType::Program) == nullptr);
+
+    CHECK(ContentManager::InstallContainer(test.cache, update.container, &VfsRawCopy) ==
+          ContentManager::InstallResult::Overwrite);
+    const auto persisted = meta_dir->GetFile(update.record_name);
+    REQUIRE(persisted != nullptr);
+    const CNMT persisted_cnmt{persisted};
+    const auto records = persisted_cnmt.GetContentRecords();
+    REQUIRE(records.size() == 1);
+    CHECK(records[0].nca_id == old_id);
+    const auto entry = test.cache.GetEntryRaw(SubTitle, ContentRecordType::Program);
+    REQUIRE(entry != nullptr);
+    CHECK(entry->ReadAllBytes() == update.sub_nca);
+    CheckNoTemporaryEntries(test.root);
+}
+
+TEST_CASE("A metadata write failure keeps the installed metadata and NCA intact",
+          "[core][file_sys][nand_install]") {
+    constexpr u64 TitleId = 0x0100ABCD00010000ULL;
+    const auto old_nca = MakeSyntheticNca(TitleId, 0x11);
+    const auto new_nca = MakeSyntheticNca(TitleId, 0x33);
+    const auto old_path = NcaRelativePath(old_nca.id, false, true, false);
+    const auto new_path = NcaRelativePath(new_nca.id, false, true, false);
+
+    const Tests::TempDir temp{"lichii-registered-meta-failure"};
+    TestCache test{temp};
+    const NCA old_install{std::make_shared<VectorVfsFile>(old_nca.bytes, "old.nca")};
+    REQUIRE(test.cache.InstallEntry(old_install, TitleType::Application, true, &VfsRawCopy) ==
+            InstallResult::Success);
+    const auto meta_dir = test.root->GetDirectoryRelative("yuzu_meta");
+    REQUIRE(meta_dir != nullptr);
+    const auto meta_name = fmt::format("Application_{:016x}.cnmt", TitleId);
+    std::vector<u8> old_meta_bytes;
+    {
+        const auto meta_file = meta_dir->GetFile(meta_name);
+        REQUIRE(meta_file != nullptr);
+        old_meta_bytes = meta_file->ReadAllBytes();
+    }
+    REQUIRE(meta_dir->CreateSubdirectory(meta_name + ".tmp") != nullptr);
+
+    const NCA new_install{std::make_shared<VectorVfsFile>(new_nca.bytes, "new.nca")};
+    CHECK(test.cache.InstallEntry(new_install, TitleType::Application, true, &VfsRawCopy) ==
+          InstallResult::ErrorMetaFailed);
+    {
+        const auto meta_file = meta_dir->GetFile(meta_name);
+        REQUIRE(meta_file != nullptr);
+        CHECK(meta_file->ReadAllBytes() == old_meta_bytes);
+    }
+    {
+        const auto kept = test.root->GetFileRelative(old_path);
+        REQUIRE(kept != nullptr);
+        CHECK(kept->ReadAllBytes() == old_nca.bytes);
+    }
+    CHECK(test.root->GetFileRelative(new_path) == nullptr);
+    const auto entry = test.cache.GetEntryRaw(TitleId, ContentRecordType::Program);
+    REQUIRE(entry != nullptr);
+    CHECK(entry->ReadAllBytes() == old_nca.bytes);
+    REQUIRE(meta_dir->DeleteSubdirectory(meta_name + ".tmp"));
+    CheckNoTemporaryEntries(test.root);
+}
+
+TEST_CASE("Normal update, same-version reinstall and DLC keep the same installed files and records",
+          "[core][file_sys][nand_install]") {
+    constexpr u64 Base = 0x0100ABCD00010000ULL;
+    constexpr u64 Update = Base | 0x800;
+    constexpr u64 Aoc = Base + 0x1000 + 1;
+    const auto old_update = MakeInstallTitle(Update, TitleType::Update, 0x10000, 'b', '2');
+    const auto new_update = MakeInstallTitle(Update, TitleType::Update, 0x20000, 'd', '4');
+    const auto dlc = MakeInstallTitle(Aoc, TitleType::AOC, 0, 'c', '3');
+    const auto make_container = [](const InstallTitle& title) {
+        return std::make_shared<VectorVfsFile>(
+            MakePfs0WithFiles({{title.meta_name, title.meta_bytes},
+                               {title.content_name, title.content_bytes}}),
+            "content.nsp");
+    };
+    const auto old_update_container = make_container(old_update);
+    const auto new_update_container = make_container(new_update);
+    const auto dlc_container = make_container(dlc);
+    const auto old_meta_id = Common::HexStringToArray<16>(std::string(32, 'b'));
+    const auto old_content_id = Common::HexStringToArray<16>(std::string(32, '2'));
+    const auto new_meta_id = Common::HexStringToArray<16>(std::string(32, 'd'));
+    const auto new_content_id = Common::HexStringToArray<16>(std::string(32, '4'));
+    const auto dlc_meta_id = Common::HexStringToArray<16>(std::string(32, 'c'));
+    const auto dlc_content_id = Common::HexStringToArray<16>(std::string(32, '3'));
+    const auto sort_files = [](auto files) {
+        std::sort(files.begin(), files.end(),
+                  [](const auto& lhs, const auto& rhs) { return lhs.first < rhs.first; });
+        return files;
+    };
+    const auto sort_entries = [](auto entries) {
+        std::sort(entries.begin(), entries.end());
+        return entries;
+    };
+
+    const Tests::TempDir temp{"lichii-registered-normal-install"};
+    TestCache test{temp};
+    REQUIRE(ContentManager::InstallContainer(test.cache, old_update_container, &VfsRawCopy) ==
+            ContentManager::InstallResult::Success);
+    REQUIRE(ContentManager::InstallContainer(test.cache, new_update_container, &VfsRawCopy) ==
+            ContentManager::InstallResult::Overwrite);
+    const auto update_files = SnapshotFiles(test.root);
+    const auto update_entries = SnapshotEntries(test.cache);
+    CHECK(update_files ==
+          sort_files(std::vector<std::pair<std::string, std::vector<u8>>>{
+              {NcaRelativePath(new_meta_id, false, true, false), new_update.meta_bytes},
+              {NcaRelativePath(new_content_id, false, true, false), new_update.content_bytes},
+          }));
+    CHECK(update_entries ==
+          sort_entries(std::vector<ContentProviderEntry>{
+              {Update, ContentRecordType::Meta},
+              {Update, ContentRecordType::Program},
+          }));
+    REQUIRE(test.cache.GetEntryVersion(Update) == 0x20000);
+    const auto update_program = test.cache.GetEntryRaw(Update, ContentRecordType::Program);
+    REQUIRE(update_program != nullptr);
+    CHECK(update_program->ReadAllBytes() == new_update.content_bytes);
+    CHECK(test.root->GetFileRelative(NcaRelativePath(old_meta_id, false, true, false)) == nullptr);
+    CHECK(test.root->GetFileRelative(NcaRelativePath(old_content_id, false, true, false)) ==
+          nullptr);
+
+    CHECK(ContentManager::InstallContainer(test.cache, new_update_container, &VfsRawCopy) ==
+          ContentManager::InstallResult::Overwrite);
+    CHECK(SnapshotFiles(test.root) == update_files);
+    CHECK(SnapshotEntries(test.cache) == update_entries);
+
+    REQUIRE(ContentManager::InstallContainer(test.cache, dlc_container, &VfsRawCopy) ==
+            ContentManager::InstallResult::Success);
+    const auto dlc_files = SnapshotFiles(test.root);
+    const auto dlc_entries = SnapshotEntries(test.cache);
+    CHECK(dlc_files ==
+          sort_files(std::vector<std::pair<std::string, std::vector<u8>>>{
+              {NcaRelativePath(new_meta_id, false, true, false), new_update.meta_bytes},
+              {NcaRelativePath(new_content_id, false, true, false), new_update.content_bytes},
+              {NcaRelativePath(dlc_meta_id, false, true, false), dlc.meta_bytes},
+              {NcaRelativePath(dlc_content_id, false, true, false), dlc.content_bytes},
+          }));
+    CHECK(dlc_entries ==
+          sort_entries(std::vector<ContentProviderEntry>{
+              {Update, ContentRecordType::Meta},
+              {Update, ContentRecordType::Program},
+              {Aoc, ContentRecordType::Meta},
+              {Aoc, ContentRecordType::Data},
+          }));
+    REQUIRE(test.cache.GetEntryVersion(Aoc) == 0);
+    const auto dlc_data = test.cache.GetEntryRaw(Aoc, ContentRecordType::Data);
+    REQUIRE(dlc_data != nullptr);
+    CHECK(dlc_data->ReadAllBytes() == dlc.content_bytes);
+    CHECK(ContentManager::InstallContainer(test.cache, dlc_container, &VfsRawCopy) ==
+          ContentManager::InstallResult::Overwrite);
+    CHECK(SnapshotFiles(test.root) == dlc_files);
+    CHECK(SnapshotEntries(test.cache) == dlc_entries);
+    CheckNoTemporaryEntries(test.root);
 }
 
 TEST_CASE("Standalone NCA install replaces a folder NCA and keeps it when cancelled",
