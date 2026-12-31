@@ -3102,11 +3102,11 @@ TEST_CASE("NUP prefers an exact romfs sibling over case variants", "[nup]") {
     Put(root / "base/parent/exefs/main", "parent main");
     Put(root / "base/parent/exefs/main.npdm", Npdm(BaseId));
     if (names == Names::Exact) {
-        Put(root / "base/parent/ROMFS/upper.bin", "upper romfs");
-        Put(root / "base/parent/romfs/lower.bin", "lower romfs");
+        Put(root / "base/parent/aaaaa/upper.bin", "upper romfs");
+        Put(root / "base/parent/zzzzz/lower.bin", "lower romfs");
     } else if (names == Names::CaseOnly) {
-        Put(root / "base/parent/RomFS/first.bin", "first romfs");
-        Put(root / "base/parent/ROMFS/second.bin", "second romfs");
+        Put(root / "base/parent/aaaaa/first.bin", "first romfs");
+        Put(root / "base/parent/bbbbb/second.bin", "second romfs");
     } else {
         Put(root / "base/parent/RomFS/shared.bin", "shared romfs");
         Put(root / "base/parent/other/placeholder", "placeholder");
@@ -3120,8 +3120,15 @@ TEST_CASE("NUP prefers an exact romfs sibling over case variants", "[nup]") {
     REQUIRE(packed.GetPackages().size() == 1);
     const auto exefs = packed.FindPackageSubdirectoryIndex(0, "parent/exefs");
     REQUIRE(exefs.has_value());
+    const auto first_dir = packed.FindPackageSubdirectoryIndex(0, "parent/aaaaa");
+    const auto second_dir = packed.FindPackageSubdirectoryIndex(
+        0, names == Names::Exact ? "parent/zzzzz" : "parent/bbbbb");
     const auto shared = packed.FindPackageSubdirectoryIndex(0, "parent/RomFS");
     const auto other = packed.FindPackageSubdirectoryIndex(0, "parent/other");
+    if (names == Names::Exact || names == Names::CaseOnly) {
+        REQUIRE(first_dir.has_value());
+        REQUIRE(second_dir.has_value());
+    }
     if (names == Names::Repeated) {
         REQUIRE(shared.has_value());
         REQUIRE(other.has_value());
@@ -3133,7 +3140,20 @@ TEST_CASE("NUP prefers an exact romfs sibling over case variants", "[nup]") {
         const u64 files = Le(bytes, toc + 0x10, 8);
         const u64 dir_records = toc + 0x30 + packages * 0x40;
         const u64 children = dir_records + dirs * 0x18 + files * 0x50;
-        if (names == Names::Repeated) {
+        const u64 pool = toc + Le(bytes, toc + 0x18, 8);
+        const auto rename = [&](u32 dir, std::string_view name) {
+            const auto record = dir_records + dir * 0x18;
+            const u64 name_offset = Le(bytes, record, 4);
+            REQUIRE(Le(bytes, record + 0x04, 4) == name.size());
+            bytes.replace(pool + name_offset, name.size(), std::string(name));
+        };
+        if (names == Names::Exact) {
+            rename(*first_dir, "ROMFS");
+            rename(*second_dir, "romfs");
+        } else if (names == Names::CaseOnly) {
+            rename(*first_dir, "ROMFS");
+            rename(*second_dir, "RomFS");
+        } else {
             for (u64 dir = 0; dir < dirs; ++dir) {
                 const auto dir_record = dir_records + dir * 0x18;
                 const u64 first = Le(bytes, dir_record + 0x08, 4);
