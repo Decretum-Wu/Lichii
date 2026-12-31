@@ -70,7 +70,7 @@ static std::string GetRelativePathFromNcaID(const std::array<u8, 16>& nca_id, bo
     const auto nca_str = Common::HexToString(nca_id, second_hex_upper);
 
     if (!within_two_digit) {
-        const auto format_str = fmt::runtime(cnmt_suffix ? "{}.cnmt.nca" : "/{}.nca");
+        const auto format_str = fmt::runtime(cnmt_suffix ? "/{}.cnmt.nca" : "/{}.nca");
         return fmt::format(format_str, nca_str);
     }
 
@@ -84,6 +84,53 @@ static std::string GetRelativePathFromNcaID(const std::array<u8, 16>& nca_id, bo
     LOG_DEBUG(Loader, "Decoded {} bytes, nca id {}", hash_len, nca_str);
 
     return fmt::format(format_str, hash[0], nca_str);
+}
+
+static std::array<std::string, 5> GetNcaRelativePaths(const NcaID& nca_id) {
+    return {
+        GetRelativePathFromNcaID(nca_id, true, true, false),
+        GetRelativePathFromNcaID(nca_id, true, false, false),
+        GetRelativePathFromNcaID(nca_id, false, true, false),
+        GetRelativePathFromNcaID(nca_id, false, false, false),
+        GetRelativePathFromNcaID(nca_id, false, false, true),
+    };
+}
+
+struct ExistingNca {
+    std::string path;
+    bool is_directory = false;
+};
+
+static std::optional<ExistingNca> FindExistingNcaAt(const VirtualDir& dir,
+                                                    const std::string& path) {
+    if (dir->GetFileRelative(path) != nullptr) {
+        return ExistingNca{path, false};
+    }
+    if (dir->GetDirectoryRelative(path) != nullptr) {
+        return ExistingNca{path, true};
+    }
+    return std::nullopt;
+}
+
+static std::optional<ExistingNca> FindExistingNca(const VirtualDir& dir, const NcaID& id) {
+    for (const auto& path : GetNcaRelativePaths(id)) {
+        if (auto existing = FindExistingNcaAt(dir, path)) {
+            return existing;
+        }
+    }
+    return std::nullopt;
+}
+
+static bool DeleteExistingNca(const VirtualDir& dir, const ExistingNca& existing) {
+    const auto name = Common::FS::GetFilename(existing.path);
+    if (existing.is_directory) {
+        const auto entry = dir->GetDirectoryRelative(existing.path);
+        const auto parent = entry != nullptr ? entry->GetParentDirectory() : nullptr;
+        return parent != nullptr && parent->DeleteSubdirectoryRecursive(name);
+    }
+    const auto entry = dir->GetFileRelative(existing.path);
+    const auto parent = entry != nullptr ? entry->GetContainingDirectory() : nullptr;
+    return parent != nullptr && parent->DeleteFile(name);
 }
 
 static std::string GetCNMTName(TitleType type, u64 title_id) {
@@ -586,7 +633,6 @@ VirtualFile RegisteredCache::OpenFileOrDirectoryConcat(const VirtualDir& open_di
 }
 
 VirtualFile RegisteredCache::GetFileAtID(NcaID id) const {
-    VirtualFile file;
     // Try all five relevant modes of file storage:
     // (bit 2 = uppercase/lower, bit 1 = within a two-digit dir, bit 0 = .cnmt suffix)
     // 000: /000000**/{:032X}.nca
@@ -594,16 +640,13 @@ VirtualFile RegisteredCache::GetFileAtID(NcaID id) const {
     // 100: /000000**/{:032x}.nca
     // 110: /{:032x}.nca
     // 111: /{:032x}.cnmt.nca
-    for (u8 i = 0; i < 8; ++i) {
-        if ((i % 2) == 1 && i != 7)
-            continue;
-        const auto path =
-            GetRelativePathFromNcaID(id, (i & 0b100) == 0, (i & 0b010) == 0, (i & 0b001) == 0b001);
-        file = OpenFileOrDirectoryConcat(dir, path);
-        if (file != nullptr)
+    for (const auto& path : GetNcaRelativePaths(id)) {
+        auto file = OpenFileOrDirectoryConcat(dir, path);
+        if (file != nullptr) {
             return file;
+        }
     }
-    return file;
+    return nullptr;
 }
 
 static std::optional<NcaID> CheckMapForContentRecord(const ::Common::unordered_map<u64, CNMT>& map, u64 title_id, ContentRecordType type) {
@@ -1028,18 +1071,17 @@ bool RegisteredCache::RemoveExistingEntry(u64 title_id) const {
     bool removed_data = false;
 
     const auto delete_nca = [this](const NcaID& id) {
-        const auto path = GetRelativePathFromNcaID(id, false, true, false);
-
-        const bool isFile = dir->GetFileRelative(path) != nullptr;
-        const bool isDir = dir->GetDirectoryRelative(path) != nullptr;
-
-        if (isFile) {
-            return dir->DeleteFile(path);
-        } else if (isDir) {
-            return dir->DeleteSubdirectoryRecursive(path);
+        bool found = false;
+        bool removed = true;
+        for (const auto& path : GetNcaRelativePaths(id)) {
+            const auto existing = FindExistingNcaAt(dir, path);
+            if (!existing) {
+                continue;
+            }
+            found = true;
+            removed &= DeleteExistingNca(dir, *existing);
         }
-
-        return false;
+        return found && removed;
     };
 
     // If an entry exists in the registered cache, remove it
@@ -1087,19 +1129,17 @@ bool RegisteredCache::RemoveExistingEntry(u64 title_id) const {
 }
 
 bool RegisteredCache::Delete(const NcaID& id) const {
-    const auto path = GetRelativePathFromNcaID(id, false, true, false);
-
-    const bool is_file = dir->GetFileRelative(path) != nullptr;
-    const bool is_dir = dir->GetDirectoryRelative(path) != nullptr;
-
-    if (is_file) {
-        return dir->DeleteFile(path);
+    bool found = false;
+    bool removed = true;
+    for (const auto& path : GetNcaRelativePaths(id)) {
+        const auto existing = FindExistingNcaAt(dir, path);
+        if (!existing) {
+            continue;
+        }
+        found = true;
+        removed &= DeleteExistingNca(dir, *existing);
     }
-    if (is_dir) {
-        return dir->DeleteSubdirectoryRecursive(path);
-    }
-
-    return true;
+    return found ? removed : true;
 }
 
 InstallResult RegisteredCache::RawInstallNCA(const NCA& nca, const VfsCopyFunction& copy,
@@ -1126,32 +1166,121 @@ InstallResult RegisteredCache::RawInstallNCA(const NCA& nca, const VfsCopyFuncti
         memcpy(id.data(), hash.data(), 16);
     }
 
-    std::string path = GetRelativePathFromNcaID(id, false, true, false);
-
-    if (GetFileAtID(id) != nullptr && !overwrite_if_exists) {
+    const auto existing = FindExistingNca(dir, id);
+    if (existing && !overwrite_if_exists) {
         LOG_WARNING(Loader, "Attempting to overwrite existing NCA. Skipping...");
         return InstallResult::ErrorAlreadyExists;
     }
 
-    if (GetFileAtID(id) != nullptr) {
-        LOG_WARNING(Loader, "Overwriting existing NCA...");
-        VirtualDir c_dir;
-        { c_dir = dir->GetFileRelative(path)->GetContainingDirectory(); }
-        c_dir->DeleteFile(Common::FS::GetFilename(path));
-    }
-
-    auto out = dir->CreateFileRelative(path);
+    const std::string path = GetRelativePathFromNcaID(id, false, true, false);
+    const std::string staging_path = path + ".tmp";
+    auto out = dir->CreateFileRelative(staging_path);
     if (out == nullptr) {
         return InstallResult::ErrorCopyFailed;
     }
-    if (!copy(in, out, VFS_RC_LARGE_COPY_BLOCK)) {
+
+    const auto discard_staging = [&out, &staging_path] {
         const auto parent = out->GetContainingDirectory();
         out->Resize(0);
         out.reset();
-        if (parent) {
-            parent->DeleteFile(Common::FS::GetFilename(path));
+        if (parent != nullptr) {
+            parent->DeleteFile(Common::FS::GetFilename(staging_path));
         }
+    };
+
+    if (!copy(in, out, VFS_RC_LARGE_COPY_BLOCK) || !out->Flush() ||
+        out->GetSize() != in->GetSize()) {
+        discard_staging();
         return InstallResult::ErrorCopyFailed;
+    }
+
+    struct MovedNca {
+        std::string path;
+        bool is_directory = false;
+        VirtualDir parent;
+        std::string old_name;
+        std::string backup_name;
+    };
+    std::vector<MovedNca> moved;
+
+    const auto restore_moved = [&moved] {
+        for (auto it = moved.rbegin(); it != moved.rend(); ++it) {
+            bool restored = false;
+            if (it->is_directory) {
+                const auto entry = it->parent->GetDirectoryRelative(it->backup_name);
+                restored = entry != nullptr && entry->Rename(it->old_name);
+            } else {
+                const auto entry = it->parent->GetFile(it->backup_name);
+                restored = entry != nullptr && entry->Rename(it->old_name);
+            }
+            if (!restored) {
+                LOG_ERROR(Loader, "Could not restore the replaced NCA {}", it->path);
+            }
+        }
+    };
+
+    const auto remove_backup = [](const VirtualDir& parent, const std::string& name) {
+        if (parent->GetFile(name) != nullptr) {
+            return parent->DeleteFile(name);
+        }
+        if (parent->GetDirectoryRelative(name) != nullptr) {
+            return parent->DeleteSubdirectoryRecursive(name);
+        }
+        return true;
+    };
+
+    if (existing) {
+        LOG_WARNING(Loader, "Overwriting existing NCA...");
+        for (const auto& path_to_replace : GetNcaRelativePaths(id)) {
+            const std::string old_name{Common::FS::GetFilename(path_to_replace)};
+            const auto backup_name = old_name + ".bak";
+            if (const auto file = dir->GetFileRelative(path_to_replace)) {
+                const auto parent = file->GetContainingDirectory();
+                if (parent == nullptr) {
+                    restore_moved();
+                    discard_staging();
+                    return InstallResult::ErrorCopyFailed;
+                }
+                remove_backup(parent, backup_name);
+                if (!file->Rename(backup_name)) {
+                    restore_moved();
+                    discard_staging();
+                    return InstallResult::ErrorCopyFailed;
+                }
+                moved.push_back({path_to_replace, false, parent, old_name, backup_name});
+                continue;
+            }
+            const auto directory = dir->GetDirectoryRelative(path_to_replace);
+            if (directory == nullptr) {
+                continue;
+            }
+            const auto parent = directory->GetParentDirectory();
+            if (parent == nullptr) {
+                restore_moved();
+                discard_staging();
+                return InstallResult::ErrorCopyFailed;
+            }
+            remove_backup(parent, backup_name);
+            if (!directory->Rename(backup_name)) {
+                restore_moved();
+                discard_staging();
+                return InstallResult::ErrorCopyFailed;
+            }
+            moved.push_back({path_to_replace, true, parent, old_name, backup_name});
+        }
+    }
+
+    if (!out->Rename(Common::FS::GetFilename(path))) {
+        restore_moved();
+        discard_staging();
+        return InstallResult::ErrorCopyFailed;
+    }
+    out.reset();
+
+    for (const auto& entry : moved) {
+        if (!remove_backup(entry.parent, entry.backup_name)) {
+            LOG_WARNING(Loader, "Could not remove the replaced NCA copy {}", entry.backup_name);
+        }
     }
     return InstallResult::Success;
 }
