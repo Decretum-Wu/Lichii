@@ -34,6 +34,10 @@
 #define HAS_BACKTRACE
 #endif
 
+#if defined(_WIN32) && defined(_MSC_VER)
+extern "C" void** __cdecl __current_exception();
+#endif
+
 #include "common/common_types.h"
 #include "common/crash_record.h"
 #include "common/fs/host_path.h"
@@ -188,8 +192,7 @@ struct WinThrowInfo {
 static_assert(sizeof(WinThrowInfo) == 16);
 
 thread_local bool last_throw_bad_alloc{};
-thread_local std::array<void*, MaxFrames> last_throw_frames{};
-thread_local size_t last_throw_frame_count{};
+thread_local void* last_throw_frame{};
 
 bool Readable(const void* address, size_t size) {
     if (address == nullptr || size == 0) {
@@ -206,6 +209,9 @@ bool Readable(const void* address, size_t size) {
 }
 
 bool ThrownTypeIsBadAlloc(const EXCEPTION_RECORD& record) {
+    if (record.NumberParameters < 3) {
+        return false;
+    }
 #if defined(_WIN64)
     const uintptr_t image_base =
         record.NumberParameters >= 4 ? static_cast<uintptr_t>(record.ExceptionInformation[3]) : 0;
@@ -255,38 +261,67 @@ bool ThrownTypeIsBadAlloc(const EXCEPTION_RECORD& record) {
     return false;
 }
 
-bool ContainsVcruntime(std::string_view name) {
-    constexpr std::string_view Needle = "vcruntime";
-    const auto lower = [](char c) {
-        return c >= 'A' && c <= 'Z' ? static_cast<char>(c - 'A' + 'a') : c;
-    };
-    for (size_t i = 0; i + Needle.size() <= name.size(); ++i) {
-        bool match = true;
-        for (size_t j = 0; j < Needle.size(); ++j) {
-            if (lower(name[i + j]) != Needle[j]) {
-                match = false;
-                break;
-            }
-        }
-        if (match) {
-            return true;
+bool EqualsIgnoreCase(std::string_view left, std::string_view right) {
+    if (left.size() != right.size()) {
+        return false;
+    }
+    for (size_t i = 0; i < left.size(); ++i) {
+        const auto lower = [](char c) {
+            return c >= 'A' && c <= 'Z' ? static_cast<char>(c - 'A' + 'a') : c;
+        };
+        if (lower(left[i]) != lower(right[i])) {
+            return false;
         }
     }
-    return false;
+    return true;
 }
 
-void CaptureThrowFrames() {
-    last_throw_frame_count = 0;
+bool IsSystemModule(std::string_view name) {
+    return EqualsIgnoreCase(name, "ntdll.dll") || EqualsIgnoreCase(name, "kernelbase.dll") ||
+           EqualsIgnoreCase(name, "kernel32.dll");
+}
+
+const EXCEPTION_RECORD* CurrentExceptionRecord() {
+    void** const slot = __current_exception();
+    if (!Readable(slot, sizeof(void*))) {
+        return nullptr;
+    }
+    const void* record{};
+    std::memcpy(&record, slot, sizeof(record));
+    if (!Readable(record, sizeof(EXCEPTION_RECORD))) {
+        return nullptr;
+    }
+    const auto* exception = static_cast<const EXCEPTION_RECORD*>(record);
+    if (exception->ExceptionCode != CppExceptionCode || exception->NumberParameters < 3) {
+        return nullptr;
+    }
+    return exception;
+}
+
+/// The first return address above RaiseException, whichever module it is in: the call to
+/// RaiseException in _CxxThrowException or __ExceptionPtrRethrow. It stays on the stack only
+/// while that throw is being dispatched, not in an enclosing catch block.
+void CaptureThrowFrame() {
+    last_throw_frame = nullptr;
     std::array<void*, MaxFrames> frames{};
     const USHORT count = RtlCaptureStackBackTrace(0, static_cast<DWORD>(frames.size()),
                                                   frames.data(), nullptr);
+    bool in_system = false;
     for (USHORT i = 0; i < count; ++i) {
         if (frames[i] == nullptr) {
             continue;
         }
         const Module module = ModuleAt(frames[i]);
-        if (ContainsVcruntime(std::string_view{module.path.data()})) {
-            last_throw_frames[last_throw_frame_count++] = frames[i];
+        const bool system = IsSystemModule(FileName(module.path.data()));
+        if (!in_system) {
+            if (system) {
+                in_system = true;
+            }
+            continue;
+        }
+        if (!system) {
+            last_throw_frame = frames[i];
+            return;
         }
     }
 }
@@ -300,35 +335,32 @@ LONG CALLBACK OnCppException(EXCEPTION_POINTERS* pointers) {
         record.ExceptionInformation[0] != CppExceptionMagic) {
         return EXCEPTION_CONTINUE_SEARCH;
     }
+    const EXCEPTION_RECORD* thrown = &record;
     if (record.ExceptionInformation[2] == 0) {
-        // A rethrow keeps the type of the exception it rethrows.
-        return EXCEPTION_CONTINUE_SEARCH;
+        // A bare throw; rethrows the exception currently being handled, which is not always the
+        // last throw this thread saw.
+        thrown = CurrentExceptionRecord();
     }
-    last_throw_bad_alloc = ThrownTypeIsBadAlloc(record);
-    last_throw_frame_count = 0;
+    last_throw_bad_alloc = thrown != nullptr && ThrownTypeIsBadAlloc(*thrown);
+    last_throw_frame = nullptr;
     if (last_throw_bad_alloc) {
-        CaptureThrowFrames();
+        CaptureThrowFrame();
     }
     return EXCEPTION_CONTINUE_SEARCH;
 }
 
-/// Whether a C++ throw is still being dispatched on this thread. Its runtime frame stays on the
+/// Whether a C++ throw is still being dispatched on this thread. Its raising frame stays on the
 /// stack until the exception is caught or ends the thread; a later terminate has a different one.
 bool ThrowOnStack() {
-    if (last_throw_frame_count == 0) {
+    if (last_throw_frame == nullptr) {
         return false;
     }
     std::array<void*, MaxFrames> frames{};
     const USHORT count = RtlCaptureStackBackTrace(0, static_cast<DWORD>(frames.size()),
                                                   frames.data(), nullptr);
     for (USHORT i = 0; i < count; ++i) {
-        if (frames[i] == nullptr) {
-            continue;
-        }
-        for (size_t j = 0; j < last_throw_frame_count; ++j) {
-            if (frames[i] == last_throw_frames[j]) {
-                return true;
-            }
+        if (frames[i] == last_throw_frame) {
+            return true;
         }
     }
     return false;

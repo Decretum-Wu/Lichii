@@ -103,7 +103,7 @@ void ReadPc(Numbers& numbers) {
                              sizeof(counters))) {
         // Windows leaves the game's memory out, since it is in a section.
         numbers.guest_memory_committed = HostMemory::SharedGuestBytes();
-        numbers.pc_lichii = counters.PrivateUsage + *numbers.guest_memory_committed;
+        numbers.pc_lichii = counters.PrivateUsage + numbers.guest_memory_committed.value_or(0);
     }
 #elif defined(__APPLE__)
     u64 ram{};
@@ -139,7 +139,7 @@ void ReadPc(Numbers& numbers) {
     const auto [own, swapped] = ReadProc<2>("/proc/self/status", {"RssAnon:", "VmSwap:"});
     if (own && swapped) {
         numbers.guest_memory_committed = HostMemory::SharedGuestBytes();
-        numbers.pc_lichii = *own + *swapped + *numbers.guest_memory_committed;
+        numbers.pc_lichii = *own + *swapped + numbers.guest_memory_committed.value_or(0);
     }
 #else
     static_cast<void>(numbers);

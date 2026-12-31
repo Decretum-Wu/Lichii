@@ -129,7 +129,7 @@ One request, at most 16 KiB, without a ZIP. The key works as in `POST /v1/report
 
   The two multiples are there because an exact size that never changes could tell a PC from others.
 - `graphics_start` is optional, and only for a `launch_failed` with the code `video_core`: `{ "error": "VK_ERROR_INITIALIZATION_FAILED", "cards": 0 }`. `error` is the name of the Vulkan error and `cards` the number of graphics cards that were found. Each can be missing.
-- Builds from before `memory` and `graphics_start` send neither. A server from before them refuses a report that has one, so update the server first.
+- Builds from before `memory` and `graphics_start` send neither. A server from before them refuses a report that has one, so update the server first. A server from before `guest_memory_committed_mib` also refuses a `memory` object that has it; deploy a server that accepts the field before releasing a client that sends it.
 - A setting is a switch or a number. Any other field, any free text and any build that isn't published is refused with **400** `invalid_request`: see `automatic.go` for the exact form of each value.
 - **201** or, for a repeated request with the same key and body, **200**: `{ "id", "state": "received", "delete_after" }`. The same key with another body gives **409** `key_reused`.
 - An address can send 10 an hour and 20 a day, apart from its limit for other reports. Past `BUGREPORTS_AUTOMATIC_PER_DAY` for all senders together, the answer is **503** `not_accepting` until midnight UTC.

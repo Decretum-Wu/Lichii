@@ -768,8 +768,11 @@ TEST_CASE("A bug bundle records the graphics path without log messages",
 TEST_CASE("memory.json has the guest memory committed in the process", "[core][nx2_report]") {
     const auto memory = Core::Nx2Debug::HostMemoryReport();
     REQUIRE(memory.contains("process"));
-    CHECK(memory["process"]["guest_memory_committed_mib"] ==
-          Common::HostMemory::SharedGuestBytes() >> 20);
+    if (const auto guest = Common::HostMemory::SharedGuestBytes()) {
+        CHECK(memory["process"]["guest_memory_committed_mib"] == *guest >> 20);
+    } else {
+        CHECK_FALSE(memory["process"].contains("guest_memory_committed_mib"));
+    }
 }
 
 TEST_CASE("A bug report works with no game running", "[core][nx2_report]") {

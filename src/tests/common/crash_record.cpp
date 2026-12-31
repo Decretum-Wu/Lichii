@@ -60,6 +60,13 @@ TEST_CASE("A crash leaves a whole record", "[common][crash_record]") {
                                           std::tuple{"recovered", "kind crash\n", Abort},
                                           std::tuple{"bad_alloc_recovered", "kind crash\n", Abort},
                                           std::tuple{"bad_alloc_recovered_terminate", "kind crash\n", Abort},
+                                          std::tuple{"bad_alloc_rethrow", "kind out_of_memory\n", Abort},
+                                          std::tuple{"bad_alloc_nested_rethrow", "kind out_of_memory\n", Abort},
+                                          std::tuple{"runtime_error_recovered_rethrow", "kind crash\n", Abort},
+                                          std::tuple{"bad_alloc_rethrow_exception", "kind out_of_memory\n", Abort},
+                                          std::tuple{"runtime_error_rethrow_exception", "kind crash\n", Abort},
+                                          std::tuple{"bad_alloc_in_catch_terminate", "kind crash\n", Abort},
+                                          std::tuple{"bad_alloc_in_catch_abort", "kind crash\n", Abort},
                                           std::tuple{"bad_alloc", "kind out_of_memory\n", Abort},
                                           std::tuple{"host_memory", "kind out_of_memory\n", Abort},
                                           std::tuple{"memory", "kind out_of_memory\n", Abort}}) {
