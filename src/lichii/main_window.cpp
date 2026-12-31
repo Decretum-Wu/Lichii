@@ -2525,7 +2525,6 @@ void MainWindow::OnAppFocusStateChanged(Qt::ApplicationState state) {
             OnPauseGame();
         } else if (!QtCommon::emu_thread->IsRunning() && auto_paused &&
                    (state & Qt::ApplicationActive)) {
-            auto_paused = false;
             OnStartGame();
         }
     }
@@ -2991,7 +2990,6 @@ void MainWindow::OnPrepareForSleep(bool prepare_sleep) {
         }
     } else {
         if (!QtCommon::emu_thread->IsRunning() && auto_paused) {
-            auto_paused = false;
             OnStartGame();
         }
     }
@@ -5368,9 +5366,12 @@ void MainWindow::OnMenuRecentFile() {
 }
 
 void MainWindow::OnStartGame() {
+    if (QtCommon::system->IsShuttingDown() || !QtCommon::emu_thread->SetRunning(true)) {
+        return;
+    }
+    auto_paused = false;
     PreventOSSleep();
 
-    QtCommon::emu_thread->SetRunning(true);
     UpdateBigPictureGameplayGuard();
 
     UpdateMenuState();
@@ -5400,7 +5401,9 @@ void MainWindow::OnRestartGame() {
 }
 
 void MainWindow::OnPauseGame() {
-    QtCommon::emu_thread->SetRunning(false);
+    if (QtCommon::system->IsShuttingDown() || !QtCommon::emu_thread->SetRunning(false)) {
+        return;
+    }
     play_time_manager->Stop();
     UpdateMenuState();
     AllowOSSleep();

@@ -17,7 +17,7 @@
 TEST_CASE("Pausing after stop does not wait for a worker that has left", "[qt][pause]") {
     EmuThread thread;
     thread.ForceStop();
-    thread.SetRunning(false);
+    CHECK_FALSE(thread.SetRunning(false));
 }
 
 TEST_CASE("Pause still holds when the worker never saw the intervening resume", "[qt][pause]") {
@@ -52,15 +52,15 @@ TEST_CASE("Pause still holds when the worker never saw the intervening resume", 
     QObject::connect(&thread, &EmuThread::DebugModeLeft, &thread, [&] { resumed.release(); },
                      Qt::DirectConnection);
     thread.start();
-    thread.SetRunning(false);
+    CHECK(thread.SetRunning(false));
     paused.acquire();
     CHECK(QtCommon::system->IsPaused());
-    thread.SetRunning(true);
-    thread.SetRunning(false);
+    CHECK(thread.SetRunning(true));
+    CHECK(thread.SetRunning(false));
     CHECK(QtCommon::system->IsPaused());
     CHECK_FALSE(thread.IsRunning());
     resume.release();
-    thread.SetRunning(true);
+    CHECK(thread.SetRunning(true));
     resumed.acquire();
     thread.ForceStop();
     thread.wait();
