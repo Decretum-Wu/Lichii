@@ -296,10 +296,11 @@ void LoadingScreen::OnLoadProgress(LoadCallbackStage next, std::size_t value, st
     using namespace std::chrono;
     const auto now = steady_clock::now();
     const bool stage_changed = next != stage;
-    if (stage_changed) {
+    const bool warm_finished = next == LoadCallbackStage::Warm && value == target;
+    if (stage_changed || warm_finished) {
         stage = next;
         slow_shader_start = {};
-        skip_button->setVisible(stage == LoadCallbackStage::Warm);
+        skip_button->setVisible(stage == LoadCallbackStage::Warm && !warm_finished);
         skip_button->setEnabled(true);
         LayoutButtons();
     }
