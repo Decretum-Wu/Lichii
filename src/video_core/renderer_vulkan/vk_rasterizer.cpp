@@ -3453,7 +3453,8 @@ void RasterizerVulkan::ClearImpl(Maxwell& regs, u32 layer_count) {
     const bool use_color = regs.clear_surface.R || regs.clear_surface.G || regs.clear_surface.B ||
                            regs.clear_surface.A;
     const bool use_depth = regs.clear_surface.Z;
-    const bool use_stencil = regs.clear_surface.S;
+    const u8 stencil_mask = VideoCommon::ClearStencilMask(regs);
+    const bool use_stencil = stencil_mask != 0;
     if (!use_color && !use_depth && !use_stencil) {
         return;
     }
@@ -3479,18 +3480,18 @@ void RasterizerVulkan::ClearImpl(Maxwell& regs, u32 layer_count) {
         // The depth buffer has another sample count than the color targets, so no render pass
         // holds both: clear it in one of its own.
         if (use_color) {
-            ClearFramebuffer(regs, layer_count, framebuffer, true, false, false);
+            ClearFramebuffer(regs, layer_count, framebuffer, true, false, 0);
         }
         ClearFramebuffer(regs, layer_count, texture_cache.GetFramebuffer(0), false, use_depth,
-                         use_stencil);
+                         stencil_mask);
         return;
     }
-    ClearFramebuffer(regs, layer_count, framebuffer, use_color, use_depth, use_stencil);
+    ClearFramebuffer(regs, layer_count, framebuffer, use_color, use_depth, stencil_mask);
 }
 
 void RasterizerVulkan::ClearFramebuffer(Maxwell& regs, u32 layer_count,
                                         const Framebuffer* framebuffer, bool use_color,
-                                        bool use_depth, bool use_stencil) {
+                                        bool use_depth, u8 stencil_mask) {
     const VkExtent2D render_area = framebuffer->RenderArea();
     const u32 base_array_layer = regs.clear_surface.layer;
     const auto clear_layers =
@@ -3510,8 +3511,9 @@ void RasterizerVulkan::ClearFramebuffer(Maxwell& regs, u32 layer_count,
     constexpr bool ENABLE_DEFERRED_CLEAR = true;
     const bool color_full_channels = regs.clear_surface.R && regs.clear_surface.G &&
                                      regs.clear_surface.B && regs.clear_surface.A;
-    const bool stencil_partial = use_stencil && framebuffer->HasAspectStencilBit() &&
-                                 regs.stencil_front_mask != 0xFF && regs.stencil_front_mask != 0;
+    const bool use_stencil = stencil_mask != 0;
+    const bool stencil_partial =
+        use_stencil && framebuffer->HasAspectStencilBit() && stencil_mask != 0xFF;
     const bool ds_used = use_depth || use_stencil;
     const bool ds_deferrable =
         !ds_used || ((!framebuffer->HasAspectDepthBit() || use_depth) &&
@@ -3701,15 +3703,13 @@ void RasterizerVulkan::ClearFramebuffer(Maxwell& regs, u32 layer_count,
         return;
     }
 
-    if (use_stencil && framebuffer->HasAspectStencilBit() && regs.stencil_front_mask != 0xFF &&
-        regs.stencil_front_mask != 0) {
+    if (stencil_partial) {
         Region2D dst_region = {
             Offset2D{.x = clear_rect.rect.offset.x, .y = clear_rect.rect.offset.y},
             Offset2D{.x = clear_rect.rect.offset.x + s32(clear_rect.rect.extent.width),
                      .y = clear_rect.rect.offset.y + s32(clear_rect.rect.extent.height)}};
-        blit_image.ClearDepthStencil(framebuffer, use_depth, regs.clear_depth,
-                                     u8(regs.stencil_front_mask), regs.clear_stencil,
-                                     regs.stencil_front_func_mask, dst_region);
+        blit_image.ClearDepthStencil(framebuffer, use_depth, regs.clear_depth, stencil_mask,
+                                     regs.clear_stencil, regs.stencil_front_func_mask, dst_region);
     } else if (can_defer_clear) {
         VkClearValue ds_value{};
         ds_value.depthStencil.depth = regs.clear_depth;
