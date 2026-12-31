@@ -283,6 +283,11 @@ void NPad::InitNewlyAddedController(Kernel::KernelCore& kernel, u64 aruid, Core:
         shared_memory->sixaxis_handheld_properties.is_newly_assigned.Assign(1);
         break;
     case Core::HID::NpadStyleIndex::JoyconDual: {
+        const auto side = controller.device->GetSplitSide();
+        if (side != Core::HID::DeviceIndex::None) {
+            controller.is_dual_left_connected = side == Core::HID::DeviceIndex::Left;
+            controller.is_dual_right_connected = side == Core::HID::DeviceIndex::Right;
+        }
         shared_memory->fullkey_color.attribute = ColorAttribute::Ok;
         shared_memory->joycon_color.attribute = ColorAttribute::Ok;
         if (controller.is_dual_left_connected) {
@@ -858,11 +863,12 @@ bool NPad::SetNpadMode(Kernel::KernelCore& kernel, u64 aruid, Core::HID::NpadIdT
     const auto disconnect_for_mode_change = [&] {
         auto* source = controller.device->GetSplitSource();
         auto* target = controller.device->GetSplitTarget();
+        const auto keep = (source ? source : controller.device)->GetSplitSide();
         DisconnectNpad(kernel, aruid, npad_id);
         if (source) {
-            source->SplitJoyconsTo(*controller.device);
+            source->SplitJoyconsTo(*controller.device, keep);
         } else if (target) {
-            controller.device->SplitJoyconsTo(*target);
+            controller.device->SplitJoyconsTo(*target, keep);
         }
     };
 
@@ -907,7 +913,10 @@ bool NPad::SetNpadMode(Kernel::KernelCore& kernel, u64 aruid, Core::HID::NpadIdT
     auto& controller_2 = GetControllerFromNpadIdType(aruid, new_npad_id);
     DisconnectNpad(kernel, aruid, npad_id);
     if (!controller_2.device->IsConnected()) {
-        controller.device->SplitJoyconsTo(*controller_2.device);
+        const auto keep = npad_device_type == NpadJoyDeviceType::Left
+                              ? Core::HID::DeviceIndex::Left
+                              : Core::HID::DeviceIndex::Right;
+        controller.device->SplitJoyconsTo(*controller_2.device, keep);
     }
     if (npad_device_type == NpadJoyDeviceType::Left) {
         UpdateControllerAt(kernel, aruid, Core::HID::NpadStyleIndex::JoyconLeft, npad_id, true);
@@ -1187,10 +1196,10 @@ Result NPad::SwapNpadAssignment(Kernel::KernelCore& kernel, u64 aruid, Core::HID
         return ResultNpadNotConnected;
     }
 
-    if (controller_1->GetSplitSource() == controller_2 ||
-        controller_1->GetSplitTarget() == controller_2) {
-        std::swap(first.is_dual_left_connected, second.is_dual_left_connected);
-        std::swap(first.is_dual_right_connected, second.is_dual_right_connected);
+    if (controller_1->GetSplitSource() == controller_2) {
+        controller_2->SplitJoyconsTo(*controller_1, controller_1->GetSplitSide());
+    } else if (controller_1->GetSplitTarget() == controller_2) {
+        controller_1->SplitJoyconsTo(*controller_2, controller_2->GetSplitSide());
     } else if (npad_id_1 != npad_id_2) {
         controller_1->ClearJoyconSplit();
         controller_2->ClearJoyconSplit();

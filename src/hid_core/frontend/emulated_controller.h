@@ -31,6 +31,7 @@ const std::size_t output_devices_size = 5;
 struct ControllerMotionInfo {
     Common::Input::MotionStatus raw_status{};
     MotionInput emulated{};
+    f32 sensitivity{MotionInput::IsAtRestStandard};
 };
 
 using ButtonDevices =
@@ -218,10 +219,11 @@ public:
     /// Sets the NpadStyleIndex for this controller
     void SetNpadStyleIndex(NpadStyleIndex npad_type_);
     void CommitNpadStyleIndex(NpadStyleIndex style);
-    void SplitJoyconsTo(EmulatedController& other);
+    void SplitJoyconsTo(EmulatedController& other, DeviceIndex keep);
     void ClearJoyconSplit();
     EmulatedController* GetSplitSource() const;
     EmulatedController* GetSplitTarget() const;
+    DeviceIndex GetSplitSide() const;
     void SetInputReconnectBlocked(bool blocked);
     /// Disconnects the controller on purpose for a JoyCon2Link Direct Join (P2 leaves the joined
     /// layout). While reconnects are blocked, a deferred supported-style reconnect replayed on
@@ -644,7 +646,6 @@ private:
 
     const NpadIdType npad_id_type;
     NpadStyleTag supported_style_tag{NpadStyleSet::All};
-    f32 motion_sensitivity{Core::HID::MotionInput::IsAtRestStandard};
     u32 turbo_button_state{0};
     std::size_t nfc_handles{0};
     std::array<VibrationValue, 2> last_vibration_value{DEFAULT_VIBRATION_VALUE,
@@ -662,7 +663,8 @@ private:
     // Atomically synched values
     std::atomic<HID::NpadStyleIndex> npad_type{HID::NpadStyleIndex::None};
     std::atomic<HID::NpadStyleIndex> original_npad_type{HID::NpadStyleIndex::None};
-    std::atomic<bool> has_joycon_pair{};
+    bool has_joycon_pair{};
+    std::atomic<DeviceIndex> split_side{DeviceIndex::None};
     std::atomic<EmulatedController*> split_source{};
     std::atomic<EmulatedController*> split_target{};
     // Temporary values to avoid doing changes while the controller is in configuring mode

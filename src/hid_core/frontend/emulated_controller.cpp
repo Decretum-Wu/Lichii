@@ -599,7 +599,7 @@ void EmulatedController::ReloadInputLocked() {
         motion.rotation = emulated_motion.GetRotations();
         motion.euler = emulated_motion.GetEulerAngles();
         motion.orientation = emulated_motion.GetOrientation();
-        motion.is_at_rest = !emulated_motion.IsMoving(motion_sensitivity);
+        motion.is_at_rest = !emulated_motion.IsMoving(controller.motion_values[index].sensitivity);
     }
 
     for (std::size_t index = 0; index < camera_devices.size(); ++index) {
@@ -1277,7 +1277,7 @@ void EmulatedController::SetMotion(const Common::Input::CallbackStatus& callback
     motion.rotation = emulated.GetRotations();
     motion.euler = emulated.GetEulerAngles();
     motion.orientation = emulated.GetOrientation();
-    motion.is_at_rest = !emulated.IsMoving(motion_sensitivity);
+    motion.is_at_rest = !emulated.IsMoving(controller.motion_values[index].sensitivity);
 }
 
 void EmulatedController::SetColors(const Common::Input::CallbackStatus& callback,
@@ -1861,19 +1861,26 @@ void EmulatedController::SetLedPattern() {
 }
 
 void EmulatedController::SetGyroscopeZeroDriftMode(GyroscopeZeroDriftMode mode) {
-    for (auto& motion : controller.motion_values) {
+    auto* source = GetSplitSource();
+    auto& motions = (source ? source : this)->controller.motion_values;
+    const auto side = GetSplitSide();
+    for (std::size_t i = 0; i < motions.size(); ++i) {
+        if (side != DeviceIndex::None && i != static_cast<std::size_t>(side)) {
+            continue;
+        }
+        auto& motion = motions[i];
         switch (mode) {
         case GyroscopeZeroDriftMode::Loose:
-            motion_sensitivity = motion.emulated.IsAtRestLoose;
+            motion.sensitivity = motion.emulated.IsAtRestLoose;
             motion.emulated.SetGyroThreshold(motion.emulated.ThresholdLoose);
             break;
         case GyroscopeZeroDriftMode::Tight:
-            motion_sensitivity = motion.emulated.IsAtRestTight;
+            motion.sensitivity = motion.emulated.IsAtRestTight;
             motion.emulated.SetGyroThreshold(motion.emulated.ThresholdTight);
             break;
         case GyroscopeZeroDriftMode::Standard:
         default:
-            motion_sensitivity = motion.emulated.IsAtRestStandard;
+            motion.sensitivity = motion.emulated.IsAtRestStandard;
             motion.emulated.SetGyroThreshold(motion.emulated.ThresholdStandard);
             break;
         }
@@ -2038,13 +2045,18 @@ void EmulatedController::Disconnect() {
     is_connected = false;
 }
 
-void EmulatedController::SplitJoyconsTo(EmulatedController& other) {
-    if (!has_joycon_pair || original_npad_type != NpadStyleIndex::JoyconDual || this == &other ||
-        other.GetNpadIdType() > NpadIdType::Player8) {
+void EmulatedController::SplitJoyconsTo(EmulatedController& other, DeviceIndex keep) {
+    if (this == &other || other.GetNpadIdType() > NpadIdType::Player8 || keep == DeviceIndex::None) {
+        return;
+    }
+    std::scoped_lock lock{load_mutex, other.load_mutex};
+    if (!has_joycon_pair || original_npad_type != NpadStyleIndex::JoyconDual) {
         return;
     }
     ClearJoyconSplit();
     other.ClearJoyconSplit();
+    split_side = keep;
+    other.split_side = keep == DeviceIndex::Left ? DeviceIndex::Right : DeviceIndex::Left;
     split_target = &other;
     other.split_source = this;
 }
@@ -2068,6 +2080,10 @@ EmulatedController* EmulatedController::GetSplitSource() const {
 EmulatedController* EmulatedController::GetSplitTarget() const {
     auto* target = split_target.load();
     return target && target->split_source == this ? target : nullptr;
+}
+
+DeviceIndex EmulatedController::GetSplitSide() const {
+    return GetSplitSource() || GetSplitTarget() ? split_side.load() : DeviceIndex::None;
 }
 
 bool EmulatedController::IsConnected(bool get_temporary_value) const {

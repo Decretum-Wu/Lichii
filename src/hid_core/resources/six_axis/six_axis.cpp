@@ -61,6 +61,7 @@ void SixAxis::OnUpdate(const Core::Timing::CoreTiming& core_timing) {
 
             const auto* source = controller.device->GetSplitSource();
             const auto motion_state = (source ? source : controller.device)->GetMotions();
+            const auto split_side = controller.device->GetSplitSide();
             auto& sixaxis_fullkey_state = controller.sixaxis_fullkey_state;
             auto& sixaxis_handheld_state = controller.sixaxis_handheld_state;
             auto& sixaxis_dual_left_state = controller.sixaxis_dual_left_state;
@@ -86,6 +87,10 @@ void SixAxis::OnUpdate(const Core::Timing::CoreTiming& core_timing) {
             if (controller.sixaxis_sensor_enabled && Settings::values.motion_enabled.GetValue()) {
                 controller.sixaxis_at_rest = true;
                 for (std::size_t e = 0; e < motion_state.size(); ++e) {
+                    if (split_side != Core::HID::DeviceIndex::None &&
+                        e != static_cast<std::size_t>(split_side)) {
+                        continue;
+                    }
                     controller.sixaxis_at_rest =
                         controller.sixaxis_at_rest && motion_state[e].is_at_rest;
                 }
@@ -131,12 +136,11 @@ void SixAxis::OnUpdate(const Core::Timing::CoreTiming& core_timing) {
             case Core::HID::NpadStyleIndex::Handheld:
                 set_motion_state(sixaxis_handheld_state, motion_state[0]);
                 break;
-            case Core::HID::NpadStyleIndex::JoyconDual: {
-                const bool split = source || controller.device->GetSplitTarget();
-                if (!split || shared_memory.internal_state.device_type.joycon_left) {
+            case Core::HID::NpadStyleIndex::JoyconDual:
+                if (split_side != Core::HID::DeviceIndex::Right) {
                     set_motion_state(sixaxis_dual_left_state, motion_state[0]);
                 }
-                if (!split || shared_memory.internal_state.device_type.joycon_right) {
+                if (split_side != Core::HID::DeviceIndex::Left) {
                     set_motion_state(sixaxis_dual_right_state, motion_state[1]);
                 }
                 if (i == 0) {
@@ -155,7 +159,6 @@ void SixAxis::OnUpdate(const Core::Timing::CoreTiming& core_timing) {
                     }
                 }
                 break;
-            }
             case Core::HID::NpadStyleIndex::JoyconLeft:
                 set_motion_state(sixaxis_left_lifo_state, motion_state[0]);
                 if (i == 0 && shared_memory.internal_state.style_tag.RequestsJoyLeft2() &&
