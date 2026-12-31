@@ -24,6 +24,7 @@
 #include <QPainter>
 #include <QTemporaryDir>
 #include <QThread>
+#include <QThreadPool>
 #include <QTimer>
 #include <QtEndian>
 
@@ -748,6 +749,66 @@ void CheckFolderMadeDuringScan(const QString& root) {
     UISettings::values.game_dirs.clear();
 }
 
+void CheckReplacingEmptySnapshot(const QString& root) {
+    const QString cache = root + QStringLiteral("/replace_snapshot");
+    const QString empty = cache + QStringLiteral("/empty");
+    const QString first = cache + QStringLiteral("/first");
+    const QString second = cache + QStringLiteral("/second");
+    Check(QDir{}.mkpath(empty));
+    const auto game = MakeGame(0x0100000000010000ULL, 0x11, false);
+    for (const auto& folder : {first, second}) {
+        Check(QDir{}.mkpath(folder));
+        WriteBytes(folder + QStringLiteral("/game.nsp"), game);
+    }
+    const auto old_cache = Common::FS::GetEdenPath(Common::FS::EdenPath::CacheDir);
+    Common::FS::SetEdenPath(Common::FS::EdenPath::CacheDir, QDir{cache}.filesystemPath());
+    UISettings::values.cache_game_list.SetValue(true);
+    Core::System system{Service::Account::ProfileStorage::Scratch};
+    auto vfs = std::make_shared<RealVfsFilesystem>();
+    ManualContentProvider provider;
+    system.SetContentProvider(std::make_unique<ContentProviderUnion>());
+    system.RegisterContentProvider(ContentProviderUnionSlot::FrontendManual, &provider);
+    system.GetFileSystemController().CreateFactories(*vfs);
+    PlayTime::PlayTimeManager play_time;
+    GameListModel model{vfs, &provider, play_time, system};
+    model.SetFlat(true);
+    QVector<UISettings::GameDir> dirs{{.path = empty.toStdString()}};
+    const auto drain_scan = [&] {
+        Check(QThreadPool::globalInstance()->waitForDone(10000));
+        QCoreApplication::sendPostedEvents(&model, QEvent::MetaCall);
+    };
+    model.PopulateAsync(dirs);
+    drain_scan();
+    Check(!model.IsVerifying() && model.rowCount() == 0);
+
+    int completions = 0;
+    int final_rows = 0;
+    QObject::connect(&model, &GameListModel::PopulatingCompleted, &model, [&] { ++completions; });
+    QObject::connect(&model, &GameListModel::RowsReady, &model, [&] {
+        if (!model.IsVerifying()) {
+            ++final_rows;
+        } else if (!model.IsContentReady()) {
+            dirs = {{.path = first.toStdString()}, {.path = second.toStdString()}};
+            model.PopulateAsync(dirs);
+        }
+    });
+    model.PopulateAsync(dirs);
+    drain_scan();
+    drain_scan();
+    Check(completions == 1 && !model.IsVerifying());
+    Check(model.rowCount() == 2);
+    Check(model.HasLibraryFolderNames());
+    Check(final_rows == 1);
+    for (int row = 0; row < model.rowCount(); ++row) {
+        const auto* item = model.item(row);
+        const auto folder = item->data(GameListItemPath::LibraryFolderRole).toString();
+        Check(item->data(GameListItemPath::LibraryFolderNameRole).toString() ==
+              QDir{folder}.dirName());
+    }
+    Common::FS::SetEdenPath(Common::FS::EdenPath::CacheDir, old_cache);
+    UISettings::values.cache_game_list.SetValue(false);
+}
+
 void CheckNonBootableNcaFoldersHidden(const QString& root) {
     const QString library = root + QStringLiteral("/nca_folders");
     const QString updates_dir = library + QStringLiteral("/switch1_updates");
@@ -1047,6 +1108,7 @@ int main(int argc, char** argv) {
     CheckLibraryChangesNoticed(root.path(), true);
     CheckLibraryChangesNoticed(root.path(), false);
     CheckFolderMadeDuringScan(root.path());
+    CheckReplacingEmptySnapshot(root.path());
     Core::System system{Service::Account::ProfileStorage::Scratch};
     auto vfs = std::make_shared<RealVfsFilesystem>();
     ManualContentProvider provider;
