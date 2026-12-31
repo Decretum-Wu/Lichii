@@ -648,10 +648,15 @@ private:
     NpadButton GetTurboButtonMask() const;
 
     void ClearJoyconSplitLocked();
+    JoyconSplit GetJoyconSplitLocked() const;
+    void ApplyGyroscopeMode(std::size_t index);
     static inline std::mutex split_mutex;
     bool has_joycon_pair{};
     std::atomic<EmulatedController*> split_source{};
     std::array<EmulatedController*, 2> split_seats{};
+    std::atomic<GyroscopeZeroDriftMode> gyro_mode{GyroscopeZeroDriftMode::Standard};
+    std::array<GyroscopeZeroDriftMode, Settings::NativeMotion::NumMotions> split_gyro_modes{
+        GyroscopeZeroDriftMode::Standard, GyroscopeZeroDriftMode::Standard};
 
     const NpadIdType npad_id_type;
     NpadStyleTag supported_style_tag{NpadStyleSet::All};

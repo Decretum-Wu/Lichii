@@ -590,6 +590,7 @@ void EmulatedController::ReloadInputLocked() {
         }
 
         // Restore motion state (the device's callback was set in LoadDevices)
+        ApplyGyroscopeMode(index);
         auto& emulated_motion = controller.motion_values[index].emulated;
         auto& motion = controller.motion_state[index];
         emulated_motion.ResetRotations();
@@ -1258,6 +1259,7 @@ void EmulatedController::SetMotion(const Common::Input::CallbackStatus& callback
     auto& emulated = controller.motion_values[index].emulated;
 
     raw_status = TransformToMotion(callback);
+    ApplyGyroscopeMode(index);
     emulated.SetAcceleration(Common::Vec<f32, 3>{
         raw_status.accel.x.value,
         raw_status.accel.y.value,
@@ -1862,28 +1864,38 @@ void EmulatedController::SetLedPattern() {
 }
 
 void EmulatedController::SetGyroscopeZeroDriftMode(GyroscopeZeroDriftMode mode) {
-    const auto [source, side] = GetJoyconSplit();
-    auto& motions = (source ? source : this)->controller.motion_values;
-    for (std::size_t i = 0; i < motions.size(); ++i) {
-        if (side != DeviceIndex::None && i != static_cast<std::size_t>(side)) {
-            continue;
+    std::scoped_lock lock{split_mutex};
+    const auto side = GetJoyconSplitLocked().side;
+    if (side != DeviceIndex::None) {
+        split_gyro_modes[static_cast<std::size_t>(side)] = mode;
+    } else {
+        gyro_mode = mode;
+    }
+}
+
+void EmulatedController::ApplyGyroscopeMode(std::size_t index) {
+    auto& motion = controller.motion_values[index];
+    auto mode = gyro_mode.load();
+    if (split_source == this) {
+        std::scoped_lock lock{split_mutex};
+        if (const auto* seat = split_seats[index]) {
+            mode = seat->split_gyro_modes[index];
         }
-        auto& motion = motions[i];
-        switch (mode) {
-        case GyroscopeZeroDriftMode::Loose:
-            motion.sensitivity = motion.emulated.IsAtRestLoose;
-            motion.emulated.SetGyroThreshold(motion.emulated.ThresholdLoose);
-            break;
-        case GyroscopeZeroDriftMode::Tight:
-            motion.sensitivity = motion.emulated.IsAtRestTight;
-            motion.emulated.SetGyroThreshold(motion.emulated.ThresholdTight);
-            break;
-        case GyroscopeZeroDriftMode::Standard:
-        default:
-            motion.sensitivity = motion.emulated.IsAtRestStandard;
-            motion.emulated.SetGyroThreshold(motion.emulated.ThresholdStandard);
-            break;
-        }
+    }
+    switch (mode) {
+    case GyroscopeZeroDriftMode::Loose:
+        motion.sensitivity = MotionInput::IsAtRestLoose;
+        motion.emulated.SetGyroThreshold(MotionInput::ThresholdLoose);
+        break;
+    case GyroscopeZeroDriftMode::Tight:
+        motion.sensitivity = MotionInput::IsAtRestTight;
+        motion.emulated.SetGyroThreshold(MotionInput::ThresholdTight);
+        break;
+    case GyroscopeZeroDriftMode::Standard:
+    default:
+        motion.sensitivity = MotionInput::IsAtRestStandard;
+        motion.emulated.SetGyroThreshold(MotionInput::ThresholdStandard);
+        break;
     }
 }
 
@@ -2121,6 +2133,10 @@ EmulatedController::JoyconSplit EmulatedController::GetJoyconSplit() const {
         return {};
     }
     std::scoped_lock lock{split_mutex};
+    return GetJoyconSplitLocked();
+}
+
+EmulatedController::JoyconSplit EmulatedController::GetJoyconSplitLocked() const {
     if (auto* source = split_source.load()) {
         if (source->split_seats[0] == this) {
             return {source, DeviceIndex::Left};

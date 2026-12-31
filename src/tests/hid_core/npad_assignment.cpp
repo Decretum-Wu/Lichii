@@ -306,6 +306,13 @@ TEST_CASE("A split Joy-Con pair keeps both hands' input", "[hid][npad][joycon_sp
     constexpr auto singles = NpadStyleSet::JoyLeft | NpadStyleSet::JoyRight;
     REQUIRE(npad->SetSupportedNpadStyleSet(kernel, aruid, lobby).IsSuccess());
     REQUIRE(npad->SetNpadJoyHoldType(aruid, NpadJoyHoldType::Horizontal).IsSuccess());
+    using Core::HID::GyroscopeZeroDriftMode;
+    using Core::HID::NpadStyleIndex;
+    const Core::HID::SixAxisSensorHandle dual_right{.npad_type = NpadStyleIndex::JoyconDual,
+                                                    .npad_id = static_cast<u8>(p1),
+                                                    .device_index = Core::HID::DeviceIndex::Right};
+    REQUIRE(
+        motion.SetGyroscopeZeroDriftMode(dual_right, GyroscopeZeroDriftMode::Standard).IsSuccess());
     const PadIdentifier left{.pad = 1};
     const PadIdentifier right{.pad = 2};
     pair->SetBattery(left, BatteryLevel::Low);
@@ -471,8 +478,6 @@ TEST_CASE("A split Joy-Con pair keeps both hands' input", "[hid][npad][joycon_sp
         REQUIRE(npad->DisconnectNpad(kernel, aruid, p3).IsSuccess());
         REQUIRE(npad->DisconnectNpad(kernel, aruid, p4).IsSuccess());
     }
-    using Core::HID::GyroscopeZeroDriftMode;
-    using Core::HID::NpadStyleIndex;
     const Core::HID::SixAxisSensorHandle left_handle{.npad_type = NpadStyleIndex::JoyconLeft,
                                                      .npad_id = static_cast<u8>(p1)};
     const Core::HID::SixAxisSensorHandle right_handle{.npad_type = NpadStyleIndex::JoyconRight,
@@ -508,7 +513,15 @@ TEST_CASE("A split Joy-Con pair keeps both hands' input", "[hid][npad][joycon_sp
     CHECK(first.battery_level_right == NpadBatteryLevel::High);
     CHECK(second.style_tag.raw == NpadStyleSet::None);
     CHECK_FALSE(hid.GetEmulatedController(p2)->IsConnected());
+    GyroscopeZeroDriftMode reported{};
+    REQUIRE(motion.GetGyroscopeZeroDriftMode(dual_right, reported).IsSuccess());
+    CHECK(reported == GyroscopeZeroDriftMode::Standard);
+    pair->SetMotion(right, 1, {.gyro_x = 0.0045f, .delta_timestamp = 15000});
+    sample();
+    CHECK(first.sixaxis_dual_right_lifo.lifo.ReadCurrentEntry().state.gyro[0] == 0.0f);
 
+    hid.GetEmulatedController(p2)->SetButtonParam(
+        Settings::NativeButton::A, Common::ParamPackage{"engine:joycon,port:3,pad:2,button:1"});
     REQUIRE(npad->SetNpadMode(kernel, aruid, other, p1, NpadJoyDeviceType::Right,
                               NpadJoyAssignmentMode::Single));
     REQUIRE(other == p2);
@@ -520,9 +533,37 @@ TEST_CASE("A split Joy-Con pair keeps both hands' input", "[hid][npad][joycon_sp
     CHECK(second.sixaxis_dual_right_lifo.lifo.ReadCurrentEntry().state.attribute.is_connected == 0);
     CHECK(second.battery_level_left == NpadBatteryLevel::Critical);
     CHECK(second.battery_level_right == NpadBatteryLevel::Empty);
-    SECTION("Rebinding the pair stops the other slot reading it") {
+    SECTION("The next update restores the receiving seat's local battery after rebind") {
+        REQUIRE(npad->SwapNpadAssignment(kernel, aruid, p1, p2).IsSuccess());
+        REQUIRE(motion.GetGyroscopeZeroDriftMode(right_handle, reported).IsSuccess());
+        REQUIRE(reported == GyroscopeZeroDriftMode::Tight);
+        pair->SetMotion(right, 1, {.gyro_x = 0.004f, .delta_timestamp = 15000});
+        sample();
+        CHECK(second.sixaxis_right_lifo.lifo.ReadCurrentEntry().state.gyro[0] > 0.003f);
+        const PadIdentifier local{.port = 3, .pad = 2};
+        pair->SetBattery(local, BatteryLevel::Medium);
+        pair->SetBattery(right, BatteryLevel::Low);
+        sample();
+        REQUIRE(second.battery_level_right == NpadBatteryLevel::Low);
+        REQUIRE(hid.GetEmulatedController(p2)->GetBattery().right.battery_level ==
+                NpadBatteryLevel::High);
         hid.GetEmulatedController(p1)->SetButtonParam(Settings::NativeButton::A, {});
         sample();
+        CHECK(second.battery_level_right == NpadBatteryLevel::High);
+        pair->SetBattery(local, BatteryLevel::Critical);
+        sample();
+        CHECK(second.battery_level_right == NpadBatteryLevel::Critical);
+    }
+    SECTION("Rebinding the pair stops the other slot reading it") {
+        pair->SetBattery(left, BatteryLevel::Charging);
+        sample();
+        REQUIRE(second.system_properties.is_charging_joy_left != 0);
+        REQUIRE(second.system_properties.is_charging_joy_dual != 0);
+        hid.GetEmulatedController(p1)->SetButtonParam(Settings::NativeButton::A, {});
+        sample();
+        CHECK(second.system_properties.is_charging_joy_left == 0);
+        CHECK(second.system_properties.is_charging_joy_dual == 0);
+        CHECK(second.battery_level_right == NpadBatteryLevel::Empty);
         CHECK(second.joy_dual_lifo.ReadCurrentEntry().state.npad_buttons.raw == NpadButton::None);
         CHECK(second.sixaxis_dual_left_lifo.lifo.ReadCurrentEntry().state.gyro[0] == 0.0f);
     }

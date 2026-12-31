@@ -173,6 +173,7 @@ private:
 
         bool is_active{};
         bool is_connected{};
+        bool has_split_battery{};
 
         // Dual joycons can have only one side connected
         bool is_dual_left_connected{true};

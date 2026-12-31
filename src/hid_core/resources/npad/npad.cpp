@@ -394,6 +394,7 @@ void NPad::InitNewlyAddedController(Kernel::KernelCore& kernel, u64 aruid, Core:
         break;
     }
 
+    controller.has_split_battery = source != nullptr;
     controller.is_connected = true;
     controller.device->Connect();
     controller.device->SetLedPattern();
@@ -488,19 +489,20 @@ void NPad::RequestPadStateUpdate(Kernel::KernelCore& kernel, u64 aruid, Core::HI
                       (!split || !dual || controller.is_dual_left_connected);
     const bool right = controller_type != Core::HID::NpadStyleIndex::JoyconLeft &&
                        (!split || !dual || controller.is_dual_right_connected);
-    if (step_status && split) {
+    if (step_status && (split || controller.has_split_battery)) {
+        controller.has_split_battery = split;
         const auto battery = input->GetBattery();
         auto& state = *controller.shared_memory;
-        if (left) {
+        if (state.device_type.joycon_left) {
             state.battery_level_left = battery.left.battery_level;
             state.system_properties.is_charging_joy_left.Assign(battery.left.is_charging);
         }
-        if (right) {
+        if (state.device_type.joycon_right) {
             state.battery_level_right = battery.right.battery_level;
             state.system_properties.is_charging_joy_right.Assign(battery.right.is_charging);
         }
         if (dual) {
-            const auto& hand = left ? battery.left : battery.right;
+            const auto& hand = state.device_type.joycon_left ? battery.left : battery.right;
             state.battery_level_dual = hand.battery_level;
             state.system_properties.is_charging_joy_dual.Assign(hand.is_charging);
         }
