@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include <array>
+#include <atomic>
+#include <cerrno>
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
@@ -9,6 +11,7 @@
 #include <future>
 #include <map>
 #include <optional>
+#include <random>
 #include <string>
 #include <thread>
 
@@ -17,6 +20,7 @@
 #include <QProcess>
 #include <QTemporaryDir>
 #include <QTest>
+#include <fmt/format.h>
 #include <quazip.h>
 #include <quazipfile.h>
 
@@ -102,6 +106,30 @@ void WriteNewSave(const fs::path& save) {
     WriteFile(save / "slot_01" / "progress.sav", "second slot");
 }
 
+std::string Noise(std::size_t size, u32 seed) {
+    std::mt19937 random{seed};
+    std::string noise(size, '\0');
+    for (auto& byte : noise) {
+        byte = static_cast<char>(random());
+    }
+    return noise;
+}
+
+/// Damages the files of a version and leaves its list readable.
+void DamageFiles(const fs::path& archive) {
+    std::fstream file(NativePath(archive), std::ios::binary | std::ios::in | std::ios::out);
+    file.seekp(static_cast<std::streamoff>(fs::file_size(NativePath(archive)) / 2));
+    file.write("damaged", 7);
+}
+
+/// The save under the name it has while it is swapped.
+fs::path OldName(const fs::path& save) {
+    auto name = fs::path{"."};
+    name += save.filename();
+    name += ".lichii-old";
+    return save.parent_path() / name;
+}
+
 /// Runs in a process of its own, which ends at `step` without any cleanup.
 int StopAt(const QStringList& arguments) {
     const World world{fs::path{arguments[3].toStdU16String()}};
@@ -160,6 +188,7 @@ private slots:
 
     void cleanup() {
         Files::SetStepHookForTest({});
+        Files::SetSyncHookForTest({});
         world.reset();
         directory.reset();
     }
@@ -314,9 +343,9 @@ private slots:
     void stoppedChangeLeavesOneWholeSave_data() {
         QTest::addColumn<QString>("action");
         QTest::addColumn<QString>("step");
-        for (const auto& step :
-             {"copied", "wrote the backup", "published the backup", "recorded",
-              "unpacked the version", "moved the old save", "swapped", "removed the old save"}) {
+        for (const auto& step : {"copied", "wrote the backup", "published the backup", "recorded",
+                                 "unpacked the version", "moved the old save",
+                                 "checked the old save", "swapped", "removed the old save"}) {
             QTest::addRow("restore: %s", step)
                 << QStringLiteral("restore") << QString::fromLatin1(step);
             if (std::string_view{step} != "unpacked the version") {
@@ -368,6 +397,223 @@ private slots:
         QVERIFY(Files::Repair(world->folders.state).empty());
         QVERIFY(Read(save.path) == current);
         QCOMPARE(Leftovers(*world), QStringList{});
+    }
+
+    void stoppedChangeKeepsWhatNoBackupHas_data() {
+        QTest::addColumn<QString>("action");
+        QTest::newRow("restore") << QStringLiteral("restore");
+        QTest::newRow("delete") << QStringLiteral("delete");
+    }
+
+    /// Another program wrote to the save between the safety backup and the stop.
+    void stoppedChangeKeepsWhatNoBackupHas() {
+        QFETCH(const QString, action);
+        WriteOldSave(save.path);
+        QVERIFY(!Backups::BackUp(world->folders, save, {}).error);
+        WriteNewSave(save.path);
+        QCOMPARE(RunUntil(action, root, QStringLiteral("moved the old save")), 9);
+        WriteFile(OldName(save.path) / "slot_01" / "progress.sav", "written after the backup");
+        const auto changed = Read(OldName(save.path));
+        // An older Lichii made a fresh folder, which holds nothing.
+        WriteFile(save.path / ".yuzu_save_size", std::string(16, '\0'));
+        QVERIFY(Files::Repair(world->folders.state).empty());
+        QVERIFY(Read(save.path) == changed);
+        QCOMPARE(Leftovers(*world), QStringList{});
+
+        // With progress in the fresh folder neither of the two may go.
+        QCOMPARE(RunUntil(action, root, QStringLiteral("moved the old save")), 9);
+        WriteFile(OldName(save.path) / "slot_01" / "progress.sav", "written after that backup");
+        const auto again = Read(OldName(save.path));
+        WriteFile(save.path / "played.sav", "since then");
+        const auto played = Read(save.path);
+        QVERIFY(Files::Repair(world->folders.state).empty());
+        QVERIFY(Read(save.path) == played);
+        QVERIFY(Read(OldName(save.path)) == again);
+    }
+
+    void playedOnAfterAStoppedChange() {
+        WriteOldSave(save.path);
+        QVERIFY(!Backups::BackUp(world->folders, save, {}).error);
+        WriteNewSave(save.path);
+        QCOMPARE(RunUntil(QStringLiteral("restore"), root, QStringLiteral("moved the old save")),
+                 9);
+        WriteFile(save.path / "played.sav", "since then");
+        const auto played = Read(save.path);
+        // The backup has exactly what the old save held, so nothing is lost with it.
+        QVERIFY(Files::Repair(world->folders.state).empty());
+        QVERIFY(Read(save.path) == played);
+        QCOMPARE(Leftovers(*world), QStringList{});
+    }
+
+    void recordStaysWhenTheSaveCantBePutBack() {
+        WriteOldSave(save.path);
+        const auto id = Backups::BackUp(world->folders, save, {}).version->id;
+        WriteNewSave(save.path);
+        const auto current = Read(save.path);
+        Files::SetStepHookForTest([&](std::string_view step) {
+            if (step == "checked the old save") {
+                WriteFile(save.path / "in the way", "another program");
+            }
+        });
+        QVERIFY(Backups::Restore(world->folders, save, id, Keep).error.code ==
+                ErrorCode::Unfinished);
+        QVERIFY(Read(OldName(save.path)) == current);
+        QVERIFY(!fs::is_empty(world->folders.state / "unfinished"));
+        Files::SetStepHookForTest({});
+
+        fs::remove_all(save.path);
+        QVERIFY(Files::Repair(world->folders.state).empty());
+        QVERIFY(Read(save.path) == current);
+        QCOMPARE(Leftovers(*world), QStringList{});
+    }
+
+    void repairReadsTheRecordAgain() {
+        WriteOldSave(save.path);
+        QVERIFY(!Backups::BackUp(world->folders, save, {}).error);
+        WriteNewSave(save.path);
+        const auto current = Read(save.path);
+        QCOMPARE(RunUntil(QStringLiteral("delete"), root, QStringLiteral("checked the old save")),
+                 9);
+        // Before the repair has the lock, another window undoes that delete, and its restore stops.
+        Files::SetStepHookForTest([&](std::string_view step) {
+            if (step != "found a record") {
+                return;
+            }
+            fs::rename(OldName(save.path), save.path);
+            fs::remove_all(world->folders.state / "unfinished");
+            QCOMPARE(
+                RunUntil(QStringLiteral("restore"), root, QStringLiteral("checked the old save")),
+                9);
+        });
+        QVERIFY(Files::Repair(world->folders.state).empty());
+        QVERIFY(Read(save.path) == current);
+        QCOMPARE(Leftovers(*world), QStringList{});
+    }
+
+    void failedSyncChangesNothing_data() {
+        QTest::addColumn<bool>("restore");
+        QTest::addColumn<bool>("once");
+        QTest::newRow("restore, one fails") << true << true;
+        QTest::newRow("restore, the rest fails") << true << false;
+        QTest::newRow("delete, one fails") << false << true;
+        QTest::newRow("delete, the rest fails") << false << false;
+    }
+
+    /// Lets each sync of a change fail in turn.
+    void failedSyncChangesNothing() {
+        QFETCH(const bool, restore);
+        QFETCH(const bool, once);
+        int failures = 0;
+        for (int failing = 0;; ++failing) {
+            const auto here = root / std::to_string(failing);
+            const World small{here};
+            const auto target = small.SaveOf();
+            WriteOldSave(target.path);
+            const auto old = Read(target.path);
+            const auto id = Backups::BackUp(small.folders, target, {}).version->id;
+            WriteNewSave(target.path);
+            const auto current = Read(target.path);
+            const auto after = restore ? old : Snapshot{{"missing", ""}};
+
+            int syncs = 0;
+            bool failed = false;
+            bool swapped = false;
+            bool swapped_anyway = false;
+            Files::SetSyncHookForTest([&](const fs::path&, bool) {
+                const int number = syncs++;
+                if (number != failing && (once || number < failing)) {
+                    return 0;
+                }
+                failed = true;
+                return EIO;
+            });
+            Files::SetStepHookForTest([&](std::string_view step) {
+                if (step == "swapped") {
+                    swapped = true;
+                    swapped_anyway = failed;
+                }
+            });
+            const auto outcome = restore ? Backups::Restore(small.folders, target, id, Keep)
+                                         : Backups::Delete(small.folders, target, Keep);
+            Files::SetSyncHookForTest({});
+            Files::SetStepHookForTest({});
+            // Nothing counts as done before the disk has it.
+            QVERIFY(!swapped_anyway);
+            QCOMPARE(static_cast<bool>(outcome.error), !swapped);
+            QVERIFY(Read(target.path) == (swapped ? after : current));
+            QVERIFY(Files::Repair(small.folders.state).empty());
+            QVERIFY(Read(target.path) == (swapped ? after : current));
+            QCOMPARE(Leftovers(small), QStringList{});
+            if (!failed) {
+                break;
+            }
+            failures += outcome.error ? 1 : 0;
+        }
+        // The ZIP, its three folders, the record twice with its folder, and the swap itself.
+        QVERIFY(failures >= 6);
+    }
+
+    void foldersThatCantBeSynced() {
+        // As on some network drives. Backups work there all the same.
+        Files::SetSyncHookForTest([](const fs::path&, bool folder) { return folder ? EINVAL : 0; });
+        WriteOldSave(save.path);
+        const auto old = Read(save.path);
+        const auto made = Backups::BackUp(world->folders, save, {});
+        QVERIFY(!made.error);
+        WriteNewSave(save.path);
+        QVERIFY(!Backups::Restore(world->folders, save, made.version->id, Keep).error);
+        QVERIFY(Read(save.path) == old);
+        QVERIFY(!Backups::Delete(world->folders, save, Keep).error);
+        QVERIFY(!fs::exists(save.path));
+        fs::create_directories(root / "new place");
+        QVERIFY(!Backups::Move(world->folders, root / "new place", [] {}));
+        QCOMPARE(Leftovers(*world), QStringList{});
+    }
+
+    void safetyBackupStaysDuringTheChange_data() {
+        QTest::addColumn<bool>("restore");
+        QTest::addColumn<bool>("free_up");
+        QTest::newRow("restore, remove") << true << false;
+        QTest::newRow("restore, free up") << true << true;
+        QTest::newRow("delete, remove") << false << false;
+        QTest::newRow("delete, free up") << false << true;
+    }
+
+    void safetyBackupStaysDuringTheChange() {
+        QFETCH(const bool, restore);
+        QFETCH(const bool, free_up);
+        WriteNewSave(save.path);
+        const auto safety = Backups::BackUpChanged(world->folders, save, Keep).version->id;
+        const auto current = Read(save.path);
+        WriteOldSave(save.path);
+        const auto newest = Backups::BackUpChanged(world->folders, save, Keep).version->id;
+        // The same as the older of the two versions, which Free up space may remove.
+        QVERIFY(!Backups::Restore(world->folders, save, safety, Keep).error);
+        QVERIFY(Read(save.path) == current);
+
+        std::thread other;
+        std::atomic_bool ended{false};
+        bool there = false;
+        Files::SetStepHookForTest([&](std::string_view step) {
+            if (step == "recorded") {
+                other = std::thread([&] {
+                    void(free_up ? Backups::FreeUp(world->folders)
+                                 : Backups::Remove(world->folders, save, safety));
+                    ended = true;
+                });
+                for (int i = 0; i < 50 && !ended; ++i) {
+                    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+                }
+            } else if (step == "swapped") {
+                there = fs::exists(Archive(safety));
+            }
+        });
+        const auto outcome = restore ? Backups::Restore(world->folders, save, newest, Keep)
+                                     : Backups::Delete(world->folders, save, Keep);
+        other.join();
+        QVERIFY(!outcome.error);
+        QCOMPARE(outcome.version->id, safety);
+        QVERIFY(there);
     }
 
     void gameDoesNotStartWithAnUnfinishedSave() {
@@ -852,7 +1098,7 @@ private slots:
             "0000 131072 shared", "0000 36855808 shared", "0011 291201024",
             "0011 65536",         "FFEE 65536",
         };
-        QCOMPARE(found.size(), expected.size());
+        QVERIFY(found == expected);
         QVERIFY(Files::FindSave(world->saves, {0x0400F2C0115B6001, Mila}).parent_path() ==
                 Files::FindSave(world->saves, {0x0400F2C0115B6000, Mila}).parent_path());
         QCOMPARE(Files::OwnerOf({0x8899AABBCCDDEEFF, 0x0011223344556677}), Mila);
@@ -989,6 +1235,105 @@ private slots:
         const auto left = Backups::List(world->folders, save.key);
         QCOMPARE(left.size(), std::size_t{2});
         QCOMPARE(left.back().id, oldest);
+    }
+
+    void lastWholeVersionStays() {
+        WriteFile(save.path / "a.sav", Noise(200'000, 1));
+        const auto whole = Backups::BackUpChanged(world->folders, save, Keep).version->id;
+        const auto old = Read(save.path);
+        WriteFile(save.path / "a.sav", Noise(200'000, 2));
+        const auto damaged = Backups::BackUpChanged(world->folders, save, Keep).version->id;
+        DamageFiles(Archive(damaged));
+        QVERIFY(!Backups::Latest(world->folders, save.key)->damaged);
+        fs::remove_all(save.path);
+
+        QVERIFY(!Backups::FreeUp(world->folders));
+        QVERIFY(fs::exists(Archive(whole)));
+        QVERIFY(Backups::Remove(world->folders, save, whole).code == ErrorCode::LastCopy);
+        QVERIFY(!Backups::Remove(world->folders, save, damaged));
+        QVERIFY(!Backups::Restore(world->folders, save, whole, Keep).error);
+        QVERIFY(Read(save.path) == old);
+    }
+
+    /// Lets each sync of a move fail in turn.
+    void moveKeepsTheOldFolderUntilTheNewOneLasts() {
+        WriteOldSave(save.path);
+        const auto id = Backups::BackUp(world->folders, save, "named").version->id;
+        for (int failing = 0;; ++failing) {
+            const Backups::Folders target{world->folders.state, root / std::to_string(failing)};
+            fs::create_directories(target.backups);
+            int syncs = 0;
+            bool moved = false;
+            Files::SetSyncHookForTest(
+                [&](const fs::path&, bool) { return syncs++ == failing ? EIO : 0; });
+            const auto error = Backups::Move(world->folders, target.backups, [&] { moved = true; });
+            Files::SetSyncHookForTest({});
+            QCOMPARE(moved, !error);
+            QCOMPARE(fs::exists(Archive(id)), !moved);
+            QCOMPARE(Backups::List(target, save.key).size(), std::size_t{moved ? 1U : 0U});
+            if (moved) {
+                // The ZIP, its folders, and the one that holds the new folder.
+                QCOMPARE(failing, 5);
+                break;
+            }
+        }
+    }
+
+    void cancelledBackupStopsWaitingForItsTurn() {
+        WriteOldSave(save.path);
+        std::unique_ptr<Backups::PlaySession> session;
+        QVERIFY(!Backups::PlaySession::Begin(SessionOptions(), {}, session));
+        QVERIFY(session->WaitForCopy(std::chrono::seconds(30)));
+        Files::FileLock busy;
+        const auto versions = fmt::format("{:016X}-{}.versions", save.key.title_id, save.key.owner);
+        QVERIFY(busy.TryFor(world->folders.state / "locks" / versions, true,
+                            std::chrono::seconds(30)) == Files::FileLock::Outcome::Locked);
+        WriteNewSave(save.path);
+        std::thread closing([&] {
+            std::this_thread::sleep_for(std::chrono::milliseconds(300));
+            session->Cancel();
+        });
+        const auto start = std::chrono::steady_clock::now();
+        const auto report = session->Finish();
+        closing.join();
+        QVERIFY(std::chrono::steady_clock::now() - start < std::chrono::seconds(10));
+        QCOMPARE(report.failed.size(), std::size_t{1});
+        QVERIFY(report.failed.front().second.code == ErrorCode::Cancelled);
+    }
+
+    void gameFromTheHomeMenuIsBackedUpFirst() {
+        WriteOldSave(save.path);
+        std::atomic_size_t made{0};
+        auto options = SessionOptions();
+        options.title_id = 0x0100000000001000;
+        options.before = [&made](Backups::PlayReport report) { made += report.made.size(); };
+        std::unique_ptr<Backups::PlaySession> session;
+        QVERIFY(!Backups::PlaySession::Begin(std::move(options), {}, session));
+
+        std::string old;
+        QVERIFY(!Backups::ReadContents(world->folders, save, old));
+        session->AddTitle(save.key.title_id);
+        // The game writes as soon as it runs.
+        WriteNewSave(save.path);
+        QTRY_COMPARE(made.load(), std::size_t{1});
+        auto versions = Backups::List(world->folders, save.key);
+        QCOMPARE(versions.size(), std::size_t{1});
+        QVERIFY(versions[0].kind == Kind::BeforePlay);
+        QCOMPARE(versions[0].contents, old);
+
+        // The player goes back to the HOME Menu and starts it once more.
+        std::string first;
+        QVERIFY(!Backups::ReadContents(world->folders, save, first));
+        session->AddTitle(0x0100000000001000);
+        session->AddTitle(save.key.title_id);
+        QVERIFY(Backups::BackUp(world->folders, save, {}).error.code == ErrorCode::GameRunning);
+        WriteFile(save.path / "slot_01" / "progress.sav", "third time");
+        QTRY_COMPARE(made.load(), std::size_t{2});
+        QCOMPARE(Backups::List(world->folders, save.key).front().contents, first);
+
+        const auto after = session->Finish();
+        QCOMPARE(after.made.size(), std::size_t{1});
+        QCOMPARE(Backups::List(world->folders, save.key).size(), std::size_t{3});
     }
 
     void playersCanOpenAVersion() {

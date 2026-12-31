@@ -81,9 +81,13 @@ private:
     void Report(QtCommon::SaveBackups::PlayReport report, bool before);
 
     std::shared_ptr<QtCommon::SaveBackups::PlaySession> session;
-    /// The last one at the end. Their backups may still run.
-    std::vector<std::weak_ptr<QtCommon::SaveBackups::PlaySession>> ended_sessions;
-    std::shared_future<void> last_copied;
+    /// Their backups may still run.
+    struct EndedSession {
+        std::weak_ptr<QtCommon::SaveBackups::PlaySession> session;
+        /// Ready once its games can start again.
+        std::shared_future<void> copied;
+    };
+    std::vector<EndedSession> ended_sessions;
     QThreadPool pool;
     int tasks = 0;
     /// The games that are not in the library.

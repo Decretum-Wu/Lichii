@@ -652,19 +652,28 @@ Error ReadArchive(const fs::path& path, const Contents& expected, const fs::path
     }
     if (!to.empty()) {
         for (const auto& folder : expected.tree.folders) {
-            Files::Sync(root / Files::FromUtf8(folder).make_preferred(), true);
+            const auto target = root / Files::FromUtf8(folder).make_preferred();
+            if (!Files::Sync(target, true)) {
+                return WriteError(target, SpareRoom);
+            }
         }
-        Files::Sync(root, true);
+        if (!Files::Sync(root, true)) {
+            return WriteError(root, SpareRoom);
+        }
     }
     return {};
 }
 
 /// Held to add, change or remove versions of one save. Take LockFolder first.
-Error LockVersions(const Folders& folders, const SaveKey& key, Files::FileLock& out) {
+Error LockVersions(const Folders& folders, const SaveKey& key, Files::FileLock& out,
+                   Cancel cancel = nullptr) {
     const auto path =
         folders.state / "locks" / fmt::format("{:016X}-{}.versions", key.title_id, key.owner);
-    const auto outcome = out.TryFor(path, true, std::chrono::seconds(30));
-    return outcome == Files::FileLock::Outcome::Locked ? Error{} : Error{ErrorCode::Busy, path};
+    const auto outcome = out.TryFor(path, true, std::chrono::seconds(30), cancel);
+    if (outcome == Files::FileLock::Outcome::Locked) {
+        return {};
+    }
+    return {IsCancelled(cancel) ? ErrorCode::Cancelled : ErrorCode::Busy, path};
 }
 
 /// Shared while something uses the backup folder, and exclusive to move it.
@@ -683,6 +692,20 @@ bool RemoveFiles(const Folders& folders, const SaveKey& key, const std::string& 
     }
     fs::remove(NativePath(NoteOf(folders, key, id)), ec);
     return true;
+}
+
+/// Whether the disk has the folders down to the versions of a save.
+bool SyncVersions(const Folders& folders, const SaveKey& key) {
+    const auto versions = VersionsOf(folders, key);
+    return Files::Sync(versions, true) && Files::Sync(versions.parent_path(), true) &&
+           Files::Sync(folders.backups, true);
+}
+
+/// Whether every file of a version can be read back. A readable list says nothing about the files.
+bool IsWhole(const Folders& folders, const SaveKey& key, const std::string& id) {
+    const auto stored = ReadStored(folders, key, id);
+    return !stored.version.damaged &&
+           !ReadArchive(ArchiveOf(folders, key, id), stored.contents, {}, nullptr);
 }
 
 /// Removes the oldest versions that are neither pinned nor in `protect`. The newest one always
@@ -704,8 +727,9 @@ void Prune(const Folders& folders, const SaveKey& key, std::size_t keep,
     }
 }
 
+/// `lock` keeps the new version from being removed until the caller lets it go.
 Outcome MakeVersion(const Folders& folders, const SaveKey& key, const Copy& copy, Kind kind,
-                    const std::string& name, bool pinned, Cancel cancel) {
+                    const std::string& name, bool pinned, Cancel cancel, Files::FileLock& lock) {
     const auto archive = copy.folder.path / "backup.zip";
     if (const auto error = WriteArchive(copy, key, kind, name, pinned, archive, cancel)) {
         return {error, {}};
@@ -714,8 +738,7 @@ Outcome MakeVersion(const Folders& folders, const SaveKey& key, const Copy& copy
     if (const auto error = ReadArchive(archive, copy.contents, {}, cancel)) {
         return {error, {}};
     }
-    Files::FileLock lock;
-    if (const auto error = LockVersions(folders, key, lock)) {
+    if (const auto error = LockVersions(folders, key, lock, cancel)) {
         return {error, {}};
     }
     const auto versions = VersionsOf(folders, key);
@@ -730,9 +753,9 @@ Outcome MakeVersion(const Folders& folders, const SaveKey& key, const Copy& copy
     if (ec) {
         return {WriteError(path, SpareRoom), {}};
     }
-    Files::Sync(versions, true);
-    Files::Sync(versions.parent_path(), true);
-    Files::Sync(folders.backups, true);
+    if (!SyncVersions(folders, key)) {
+        return {WriteError(path, SpareRoom), {}};
+    }
     auto stored = ReadStored(folders, key, id);
     if (stored.version.damaged) {
         return {Error{ErrorCode::Damaged, path}, {}};
@@ -781,12 +804,10 @@ public:
         if (latest && latest->version.contents == copy->contents.Fingerprint()) {
             return {};
         }
-        outcome = MakeVersion(folders, save.key, *copy, kind, {}, false, cancel);
+        Files::FileLock lock;
+        outcome = MakeVersion(folders, save.key, *copy, kind, {}, false, cancel, lock);
         if (!outcome.error) {
-            Files::FileLock lock;
-            if (!LockVersions(folders, save.key, lock)) {
-                Prune(folders, save.key, keep, {});
-            }
+            Prune(folders, save.key, keep, {});
         }
         return std::move(outcome);
     }
@@ -825,8 +846,10 @@ Outcome WithSave(const Folders& folders, const Save& save, F&& change) {
     }
 }
 
-/// A checked version of the save as it is now. `current` is what that version holds.
-Outcome SafetyCopy(const Folders& folders, const Save& save, Kind kind, Tree& current) {
+/// A checked version of the save as it is now. `current` is what that version holds, and `lock`
+/// keeps it from being removed until the caller has changed the save.
+Outcome SafetyCopy(const Folders& folders, const Save& save, Kind kind, Tree& current,
+                   Files::FileLock& lock) {
     Tree tree;
     if (const auto error = Scan(save, tree)) {
         return {error, {}};
@@ -837,14 +860,21 @@ Outcome SafetyCopy(const Folders& folders, const Save& save, Kind kind, Tree& cu
     }
     current = tree;
     const auto contents = copy.contents.Fingerprint();
+    if (const auto error = LockVersions(folders, save.key, lock)) {
+        return {error, {}};
+    }
     for (const auto& id : Ids(folders, save.key)) {
         auto stored = ReadStored(folders, save.key, id);
+        const auto archive = ArchiveOf(folders, save.key, id);
+        // It may be there although an earlier sync of it failed.
         if (stored.version.contents == contents &&
-            !ReadArchive(ArchiveOf(folders, save.key, id), copy.contents, {}, nullptr)) {
+            !ReadArchive(archive, copy.contents, {}, nullptr) && Files::Sync(archive, false) &&
+            SyncVersions(folders, save.key)) {
             return {{}, std::move(stored.version)};
         }
     }
-    return MakeVersion(folders, save.key, copy, kind, {}, false, nullptr);
+    lock.Unlock();
+    return MakeVersion(folders, save.key, copy, kind, {}, false, nullptr, lock);
 }
 
 template <typename F>
@@ -867,15 +897,19 @@ void ForEachKey(const Folders& folders, F&& visit) {
     }
 }
 
+/// The unpinned versions before the newest one. `check` reads that one first, and takes an older
+/// one if it is damaged.
 template <typename F>
-void ForEachRemovable(const Folders& folders, const SaveKey& key, F&& visit) {
-    bool newest = true;
+void ForEachRemovable(const Folders& folders, const SaveKey& key, bool check, F&& visit) {
+    bool kept = false;
     for (const auto& id : Ids(folders, key)) {
         const auto version = ReadStored(folders, key, id).version;
         if (version.damaged) {
             continue;
         }
-        if (!std::exchange(newest, false) && !version.pinned) {
+        if (!kept) {
+            kept = !check || IsWhole(folders, key, id);
+        } else if (!version.pinned) {
             visit(version);
         }
     }
@@ -954,7 +988,8 @@ Outcome BackUp(const Folders& folders, const Save& save, const std::string& name
         if (const auto error = TakeCopy(folders, save, tree, copy, nullptr)) {
             return {error, {}};
         }
-        return MakeVersion(folders, save.key, copy, Kind::Manual, name, true, nullptr);
+        Files::FileLock lock;
+        return MakeVersion(folders, save.key, copy, Kind::Manual, name, true, nullptr, lock);
     });
 }
 
@@ -980,6 +1015,7 @@ Outcome Restore(const Folders& folders, const Save& save, const std::string& id,
             return {error, {}};
         }
 
+        Files::FileLock lock;
         Outcome safety;
         Tree current;
         if (Exists(save.path)) {
@@ -987,7 +1023,7 @@ Outcome Restore(const Folders& folders, const Save& save, const std::string& id,
                 return {error, {}};
             }
             if (!current.IsEmpty()) {
-                safety = SafetyCopy(folders, save, Kind::BeforeRestore, current);
+                safety = SafetyCopy(folders, save, Kind::BeforeRestore, current, lock);
                 if (safety.error) {
                     return safety;
                 }
@@ -997,7 +1033,7 @@ Outcome Restore(const Folders& folders, const Save& save, const std::string& id,
         Files::Replacement replacement;
         const auto backup =
             safety.version ? ArchiveOf(folders, save.key, safety.version->id) : fs::path{};
-        if (const auto error = replacement.Begin(folders.state, save, backup, false)) {
+        if (const auto error = replacement.Begin(folders.state, save, backup, current, false)) {
             return {error, {}};
         }
         if (const auto error =
@@ -1009,11 +1045,10 @@ Outcome Restore(const Folders& folders, const Save& save, const std::string& id,
             return {error, {}};
         }
         Files::ReachedStep("unpacked the version");
-        if (const auto error = replacement.Commit(current)) {
+        if (const auto error = replacement.Commit()) {
             return {error, {}};
         }
         LOG_INFO(Frontend, "Restored save {:016X} from {}", save.key.title_id, id);
-        Files::FileLock lock;
         if (!LockVersions(folders, save.key, lock)) {
             std::vector<std::string> protect{id};
             if (safety.version) {
@@ -1027,27 +1062,26 @@ Outcome Restore(const Folders& folders, const Save& save, const std::string& id,
 
 Outcome Delete(const Folders& folders, const Save& save, std::size_t keep) {
     return WithSave(folders, save, [&]() -> Outcome {
+        Files::FileLock lock;
         Tree current;
-        auto safety = SafetyCopy(folders, save, Kind::BeforeDelete, current);
+        auto safety = SafetyCopy(folders, save, Kind::BeforeDelete, current, lock);
         if (safety.error) {
             return safety;
         }
         // A linked save keeps its folder: a link to nothing would stop the game from saving.
         const bool linked = Common::FS::IsSymlink(save.path);
         Files::Replacement replacement;
-        if (const auto error = replacement.Begin(
-                folders.state, save, ArchiveOf(folders, save.key, safety.version->id), !linked)) {
+        if (const auto error = replacement.Begin(folders.state, save,
+                                                 ArchiveOf(folders, save.key, safety.version->id),
+                                                 current, !linked)) {
             return {error, {}};
         }
-        if (const auto error = replacement.Commit(current)) {
+        if (const auto error = replacement.Commit()) {
             return {error, {}};
         }
         LOG_INFO(Frontend, "Deleted save {:016X}; it is in {}", save.key.title_id,
                  safety.version->id);
-        Files::FileLock lock;
-        if (!LockVersions(folders, save.key, lock)) {
-            Prune(folders, save.key, keep, {safety.version->id});
-        }
+        Prune(folders, save.key, keep, {safety.version->id});
         return safety;
     });
 }
@@ -1080,13 +1114,15 @@ Error Remove(const Folders& folders, const Save& save, const std::string& id) {
         return error;
     }
     const auto versions = List(folders, save.key);
-    const auto usable = std::ranges::count(versions, false, &Version::damaged);
     const auto found = std::ranges::find(versions, id, &Version::id);
     if (found == versions.end()) {
         return {ErrorCode::NoSuchVersion};
     }
     Tree tree;
-    if (!found->damaged && usable == 1 && (Scan(save, tree) || tree.IsEmpty())) {
+    if (!found->damaged && (Scan(save, tree) || tree.IsEmpty()) &&
+        std::ranges::none_of(versions, [&](const Version& version) {
+            return version.id != id && IsWhole(folders, save.key, version.id);
+        })) {
         return {ErrorCode::LastCopy};
     }
     return RemoveFiles(folders, save.key, id)
@@ -1103,7 +1139,7 @@ Usage Measure(const Folders& folders) {
         }
         usage.versions += static_cast<u32>(versions.size());
         usage.saves += versions.empty() ? 0 : 1;
-        ForEachRemovable(folders, key, [&](const Version& version) {
+        ForEachRemovable(folders, key, false, [&](const Version& version) {
             usage.removable_bytes += version.archive_size;
             ++usage.removable_versions;
         });
@@ -1123,7 +1159,7 @@ Error FreeUp(const Folders& folders) {
             result = error;
             return;
         }
-        ForEachRemovable(folders, key, [&](const Version& version) {
+        ForEachRemovable(folders, key, true, [&](const Version& version) {
             if (!RemoveFiles(folders, key, version.id)) {
                 result = {ErrorCode::WriteFailed, ArchiveOf(folders, key, version.id)};
             }
@@ -1184,8 +1220,14 @@ Error Move(const Folders& folders, const fs::path& to, const std::function<void(
             }
             sources.emplace_back(key, id);
         }
-        Files::Sync(VersionsOf(target, key), true);
+        if (!result && !SyncVersions(target, key)) {
+            result = WriteError(VersionsOf(target, key), SpareRoom);
+        }
     });
+    // The folder itself may be new as well.
+    if (!result && !Files::Sync(to.parent_path(), true)) {
+        result = WriteError(to, SpareRoom);
+    }
     if (result) {
         return result;
     }
@@ -1222,9 +1264,11 @@ void CleanUp(const Folders& folders) {
 PlaySession::PlaySession(Options options_) : options{std::move(options_)} {}
 
 PlaySession::~PlaySession() {
-    cancelled = true;
-    if (worker.joinable()) {
-        worker.join();
+    Cancel();
+    for (const auto& launch : launches) {
+        if (launch->worker.joinable()) {
+            launch->worker.join();
+        }
     }
 }
 
@@ -1241,7 +1285,6 @@ Error PlaySession::Begin(Options options, std::chrono::milliseconds wait,
         // Without locks there is no safe moment to copy, but the player can play.
         LOG_ERROR(Frontend, "No save backups for {:016X}: its locks can't be made", title_id);
         out->options.back_up = false;
-        out->copied = true;
         return {};
     }
     if (lock.alone) {
@@ -1250,26 +1293,40 @@ Error PlaySession::Begin(Options options, std::chrono::milliseconds wait,
             return error;
         }
     }
-    const bool back_up = out->options.back_up && lock.alone && Files::IsGame(title_id);
-    out->locks.emplace_back(title_id, std::move(lock));
-    if (back_up) {
-        out->worker = std::thread([session = out.get()] { session->BackUpBefore(); });
-    } else {
-        out->copied = true;
-        out->locks.front().second.working.Unlock();
-    }
+    out->Start(title_id, std::move(lock));
     return {};
 }
 
-void PlaySession::BackUpBefore() {
+PlaySession::Launch& PlaySession::Start(u64 title_id, Files::GameLock lock) {
+    auto added = std::make_unique<Launch>();
+    auto& launch = *added;
+    const bool back_up = options.back_up && lock.alone && Files::IsGame(title_id);
+    launch.title_id = title_id;
+    launch.lock = std::move(lock);
+    if (!back_up) {
+        launch.copied = true;
+        launch.lock.working.Unlock();
+    }
+    {
+        std::scoped_lock lk{mutex};
+        launch.cancelled = given_up.load();
+        launches.push_back(std::move(added));
+    }
+    if (back_up) {
+        launch.worker = std::thread([this, &launch] { BackUpBefore(launch); });
+    }
+    return launch;
+}
+
+void PlaySession::BackUpBefore(Launch& launch) {
     PlayReport report;
     std::vector<ChangedBackup> backups;
     Files::FileLock folder;
-    const auto finish_copy = [this] {
+    const auto finish_copy = [this, &launch] {
         {
             std::scoped_lock lk{mutex};
-            locks.front().second.working.Unlock();
-            copied = true;
+            launch.lock.working.Unlock();
+            launch.copied = true;
         }
         copied_cv.notify_all();
     };
@@ -1278,14 +1335,14 @@ void PlaySession::BackUpBefore() {
         const auto start = std::chrono::steady_clock::now();
         const auto folder_error = LockFolder(options.folders, false, folder);
         for (auto& save : Files::FindSaves(options.save_root)) {
-            if (Files::BaseTitle(save.key.title_id) != Files::BaseTitle(options.title_id)) {
+            if (Files::BaseTitle(save.key.title_id) != Files::BaseTitle(launch.title_id)) {
                 continue;
             }
             if (folder_error) {
                 report.failed.emplace_back(save, folder_error);
                 continue;
             }
-            backups.emplace_back(options.folders, std::move(save), &cancelled).TakeCopy();
+            backups.emplace_back(options.folders, std::move(save), &launch.cancelled).TakeCopy();
         }
         LOG_INFO(Frontend, "Save copy before the start took {} ms",
                  std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -1313,55 +1370,76 @@ void PlaySession::BackUpBefore() {
 }
 
 bool PlaySession::WaitForCopy(std::chrono::milliseconds limit, std::stop_token stop) {
+    return launches.empty() || WaitFor(*launches.front(), limit, std::move(stop));
+}
+
+bool PlaySession::WaitFor(Launch& launch, std::chrono::milliseconds limit, std::stop_token stop) {
     std::unique_lock lk{mutex};
-    if (copied_cv.wait_for(lk, stop, limit, [this] { return copied; })) {
+    if (copied_cv.wait_for(lk, stop, limit, [&launch] { return launch.copied; })) {
         return true;
     }
-    cancelled = true;
+    launch.cancelled = true;
     return false;
 }
 
 void PlaySession::Cancel() {
     given_up = true;
-    cancelled = true;
+    std::scoped_lock lk{mutex};
+    for (const auto& launch : launches) {
+        launch->cancelled = true;
+    }
 }
 
-bool PlaySession::Holds(u64 title_id) {
+bool PlaySession::Includes(u64 title_id) {
+    const auto same = [title_id](u64 other) {
+        return Files::BaseTitle(other) == Files::BaseTitle(title_id);
+    };
     std::scoped_lock lk{mutex};
-    return std::ranges::any_of(locks, [title_id](const auto& entry) {
-        return Files::BaseTitle(entry.first) == Files::BaseTitle(title_id);
-    });
+    return same(options.title_id) || std::ranges::any_of(launches, [&](const auto& launch) {
+               return same(launch->title_id);
+           });
 }
 
 void PlaySession::AddTitle(u64 title_id) {
-    if (Holds(title_id)) {
+    if (Files::BaseTitle(title_id) == Files::BaseTitle(options.title_id)) {
         return;
+    }
+    {
+        // It ran before and has stopped, so its save can be copied again.
+        std::scoped_lock lk{mutex};
+        for (const auto& launch : launches) {
+            if (Files::BaseTitle(launch->title_id) == Files::BaseTitle(title_id) &&
+                launch->copied) {
+                launch->lock = {};
+            }
+        }
     }
     Files::GameLock lock;
     if (Files::TakeGameLock(options.folders.state, title_id, lock, std::chrono::seconds(30))) {
         LOG_ERROR(Frontend, "{:016X} starts without a hold on its save", title_id);
         return;
     }
-    lock.working.Unlock();
-    std::scoped_lock lk{mutex};
-    locks.emplace_back(title_id, std::move(lock));
+    if (lock.alone && Files::RepairTitle(options.folders.state, title_id)) {
+        LOG_ERROR(Frontend, "The save of {:016X} is still not in its place", title_id);
+    }
+    auto& launch = Start(title_id, std::move(lock));
+    if (!WaitFor(launch, std::chrono::seconds(10), {})) {
+        LOG_WARNING(Frontend, "{:016X} starts without a save backup: the copy took too long",
+                    title_id);
+    }
 }
 
 PlayReport PlaySession::Finish(const std::function<void()>& copied_after) {
-    if (worker.joinable()) {
-        worker.join();
-    }
     std::vector<u64> titles;
-    for (const auto& [title_id, lock] : locks) {
-        if (Files::IsGame(title_id)) {
-            titles.push_back(title_id);
+    for (const auto& launch : launches) {
+        if (launch->worker.joinable()) {
+            launch->worker.join();
         }
-    }
-    locks.clear();
-    // A copy before the start that took too long says nothing about this one.
-    cancelled = false;
-    if (given_up) {
-        cancelled = true;
+        if (Files::IsGame(launch->title_id) &&
+            std::ranges::find(titles, Files::BaseTitle(launch->title_id)) == titles.end()) {
+            titles.push_back(Files::BaseTitle(launch->title_id));
+        }
+        launch->lock = {};
     }
     PlayReport report;
     try {
@@ -1392,7 +1470,7 @@ PlayReport PlaySession::Finish(const std::function<void()>& copied_after) {
                         report.failed.emplace_back(save, error);
                         continue;
                     }
-                    backups.emplace_back(options.folders, std::move(save), &cancelled).TakeCopy();
+                    backups.emplace_back(options.folders, std::move(save), &given_up).TakeCopy();
                 }
             }
         }

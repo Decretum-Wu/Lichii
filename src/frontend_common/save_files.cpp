@@ -2,8 +2,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include <algorithm>
+#include <cerrno>
 #include <charconv>
 #include <map>
+#include <mutex>
 #include <system_error>
 #include <thread>
 #include <utility>
@@ -14,7 +16,6 @@
 #ifdef _WIN32
 #include <windows.h>
 #else
-#include <cerrno>
 #include <fcntl.h>
 #include <sys/file.h>
 #include <unistd.h>
@@ -41,6 +42,7 @@ constexpr std::size_t OwnerDigits = 32;
 constexpr std::string_view JournalSuffix = ".json";
 
 std::function<void(std::string_view)> step_hook;
+std::function<int(const fs::path&, bool)> sync_hook;
 
 std::string Text(const fs::path& path) {
     return Common::FS::PathToUTF8String(path);
@@ -158,8 +160,19 @@ struct Journal {
     fs::path staging;
     fs::path old;
     fs::path backup;
+    Tree current;
+    /// The old save turned out to be what the backup holds. Before that it must not go.
+    bool checked = false;
     bool remove = false;
 };
+
+nlohmann::json ToJson(const Tree& tree) {
+    auto files = nlohmann::json::array();
+    for (const auto& file : tree.files) {
+        files.push_back({file.path, file.size, file.modified});
+    }
+    return {{"files", std::move(files)}, {"folders", tree.folders}};
+}
 
 std::optional<Journal> ReadJournal(const fs::path& path) {
     const Common::FS::IOFile file{path, Common::FS::FileAccessMode::Read,
@@ -176,12 +189,26 @@ std::optional<Journal> ReadJournal(const fs::path& path) {
         text("old").empty()) {
         return std::nullopt;
     }
+    Tree current;
+    bool checked = false;
+    try {
+        checked = json.at("checked");
+        current.folders = json.at("current").at("folders");
+        for (const auto& file : json.at("current").at("files")) {
+            current.files.push_back(
+                {file.at(0).get<std::string>(), file.at(1).get<u64>(), file.at(2).get<s64>()});
+        }
+    } catch (...) {
+        LOG_WARNING(Frontend, "Incomplete save change record '{}'", Text(path));
+    }
     return Journal{
         .title_id = ParseTitle(text("title")),
         .live = FromUtf8(text("live")),
         .staging = FromUtf8(text("staging")),
         .old = FromUtf8(text("old")),
         .backup = FromUtf8(text("backup")),
+        .current = std::move(current),
+        .checked = checked,
         .remove = text("action") == "remove",
     };
 }
@@ -199,7 +226,13 @@ bool RepairOne(const fs::path& path, const Journal& journal) {
     LOG_WARNING(Frontend, "Finishing a stopped save change of '{}': live={} new={} old={}",
                 Text(journal.live), has_live, has_new, has_old);
 
-    if (has_live && has_old && has_new) {
+    bool in_backup = journal.checked;
+    if (has_old && !in_backup) {
+        Tree tree;
+        in_backup = !Scan(journal.old, tree) && tree.files == journal.current.files &&
+                    tree.folders == journal.current.folders;
+    }
+    if (has_live && has_old && (has_new || !in_backup)) {
         // It stopped between the two renames, and something made a save since. A fresh folder
         // makes room for the real save again.
         Tree tree;
@@ -208,27 +241,38 @@ bool RepairOne(const fs::path& path, const Journal& journal) {
             has_live = Exists(journal.live);
         }
     }
-    if (!has_live && has_old && !journal.remove) {
+    const bool put_back = !has_live && has_old && !(journal.remove && in_backup);
+    if (put_back) {
         if (!Rename(journal.old, journal.live)) {
             return false;
         }
-        Sync(journal.live.parent_path(), true);
     } else if (has_old) {
         Tree tree;
         const bool had_progress = Scan(journal.old, tree) || !tree.IsEmpty();
-        if (had_progress && !Exists(journal.backup)) {
-            LOG_ERROR(Frontend, "Keeping '{}': its backup is gone", Text(journal.old));
+        if (had_progress && !(in_backup && Exists(journal.backup))) {
+            LOG_ERROR(Frontend, "Keeping '{}': no backup has it", Text(journal.old));
             return false;
         }
+    }
+    // The renames must last before anything that could undo them goes.
+    const auto parent = journal.live.parent_path();
+    if (!Sync(parent, true)) {
+        return false;
+    }
+    if (has_old && !put_back) {
         RemoveAll(journal.old);
     }
     RemoveAll(journal.staging);
-    if (Exists(journal.old) || Exists(journal.staging)) {
+    if (Exists(journal.old) || Exists(journal.staging) || !Sync(parent, true)) {
         return false;
     }
     fs::remove(path, ec);
     Sync(path.parent_path(), true);
     return !ec;
+}
+
+bool IsMissing(const Journal& journal) {
+    return !Exists(journal.live) && !(journal.remove && journal.checked);
 }
 
 template <typename F>
@@ -448,8 +492,30 @@ bool IsSafeRelative(std::string_view path) {
 }
 
 bool Sync(const fs::path& path, bool folder) {
+    // Some network and FUSE file systems can't sync a folder, and some folders can't be opened.
+    // Backups still work there, but nothing can promise that they outlast a power cut.
+    const auto unsupported = [&path, folder](int error) {
+        if (!folder || (error != EINVAL && error != ENOTSUP && error != EOPNOTSUPP &&
+                        error != ENOSYS && error != EACCES && error != EPERM)) {
+            return false;
+        }
+        static std::once_flag told;
+        std::call_once(told, [&path] {
+            LOG_WARNING(Frontend,
+                        "Folders can't be synced here, so a power cut right after a save change "
+                        "may undo it: '{}'",
+                        Text(path));
+        });
+        return true;
+    };
+    if (sync_hook) {
+        if (const int error = sync_hook(path, folder); error != 0) {
+            return unsupported(error);
+        }
+    }
 #ifdef _WIN32
     if (folder) {
+        // NTFS keeps the order of renames in its own journal.
         return true;
     }
     const auto handle = CreateFileW(NativePath(path).c_str(), GENERIC_WRITE,
@@ -464,16 +530,15 @@ bool Sync(const fs::path& path, bool folder) {
 #else
     const int file = open(path.c_str(), O_RDONLY | O_CLOEXEC | (folder ? O_DIRECTORY : 0));
     if (file < 0) {
-        return false;
+        return unsupported(errno);
     }
     int result;
     do {
         result = fsync(file);
     } while (result != 0 && errno == EINTR);
-    // Some network and FUSE file systems can't sync a folder.
-    const bool synced = result == 0 || (folder && (errno == EINVAL || errno == ENOTSUP));
+    const int error = errno;
     close(file);
-    return synced;
+    return result == 0 || unsupported(error);
 #endif
 }
 
@@ -544,11 +609,12 @@ FileLock::Outcome FileLock::Try(const fs::path& path, bool exclusive) {
 }
 
 FileLock::Outcome FileLock::TryFor(const fs::path& path, bool exclusive,
-                                   std::chrono::milliseconds wait) {
+                                   std::chrono::milliseconds wait, const std::atomic_bool* cancel) {
     const auto until = std::chrono::steady_clock::now() + wait;
     for (;;) {
         const auto outcome = Try(path, exclusive);
-        if (outcome != Outcome::Held || std::chrono::steady_clock::now() >= until) {
+        if (outcome != Outcome::Held || std::chrono::steady_clock::now() >= until ||
+            (cancel != nullptr && *cancel)) {
             return outcome;
         }
         std::this_thread::sleep_for(std::chrono::milliseconds(20));
@@ -612,7 +678,7 @@ Replacement::~Replacement() {
     if (!active) {
         return;
     }
-    if (!Exists(live) && Exists(old)) {
+    if (Exists(old)) {
         // The save could not be put back: the record lets the next start do it.
         return;
     }
@@ -623,9 +689,26 @@ Replacement::~Replacement() {
     }
 }
 
-Error Replacement::Begin(const fs::path& state, const Save& save, const fs::path& backup,
-                         bool remove_) {
+bool Replacement::WriteRecord(bool checked) const {
+    const nlohmann::json record{
+        {"action", remove ? "remove" : "replace"},
+        {"title", fmt::format("{:016X}", title_id)},
+        {"live", Text(live)},
+        {"staging", Text(staging)},
+        {"old", Text(old)},
+        {"backup", Text(backup)},
+        {"current", ToJson(current)},
+        {"checked", checked},
+    };
+    return WriteDurably(journal, record.dump());
+}
+
+Error Replacement::Begin(const fs::path& state, const Save& save, const fs::path& backup_,
+                         const Tree& current_, bool remove_) {
     std::error_code ec;
+    backup = backup_;
+    title_id = save.key.title_id;
+    current = current_;
     live = Host(save.path);
     remove = remove_;
     if (Exists(live)) {
@@ -648,16 +731,8 @@ Error Replacement::Begin(const fs::path& state, const Save& save, const fs::path
         return {ErrorCode::Unfinished, save.path};
     }
 
-    const nlohmann::json record{
-        {"action", remove ? "remove" : "replace"},
-        {"title", fmt::format("{:016X}", save.key.title_id)},
-        {"live", Text(live)},
-        {"staging", Text(staging)},
-        {"old", Text(old)},
-        {"backup", Text(backup)},
-    };
     fs::create_directories(NativePath(journal.parent_path()), ec);
-    if (!WriteDurably(journal, record.dump())) {
+    if (!WriteRecord(false)) {
         return {ErrorCode::WriteFailed, journal};
     }
     active = true;
@@ -668,10 +743,20 @@ Error Replacement::Begin(const fs::path& state, const Save& save, const fs::path
     return {};
 }
 
-Error Replacement::Commit(const Tree& current) {
+Error Replacement::PutBack(const Error& error) {
+    if (Exists(old) && !Rename(old, live)) {
+        return {ErrorCode::Unfinished, live};
+    }
+    if (!Sync(live.parent_path(), true)) {
+        // The disk may still have any of the renames: the record stays for the next start.
+        active = false;
+    }
+    return error;
+}
+
+Error Replacement::Commit() {
     const auto parent = live.parent_path();
-    const bool had_live = Exists(live);
-    if (had_live) {
+    if (Exists(live)) {
         if (!Rename(live, old)) {
             return {ErrorCode::SaveInUse, live};
         }
@@ -679,27 +764,30 @@ Error Replacement::Commit(const Tree& current) {
         // Nobody finds the save under its new name, so what is there now stays the same.
         Tree tree;
         if (const auto error = Scan(old, tree); error || tree != current) {
-            if (!Rename(old, live)) {
-                return {ErrorCode::Unfinished, live};
-            }
-            return error ? error : Error{ErrorCode::SaveChanged, live};
+            return PutBack(error ? error : Error{ErrorCode::SaveChanged, live});
         }
+        if (!WriteRecord(true)) {
+            return PutBack({ErrorCode::WriteFailed, journal});
+        }
+        ReachedStep("checked the old save");
     } else if (!current.files.empty()) {
         return {ErrorCode::SaveChanged, live};
     }
     if (!remove && !Rename(staging, live)) {
-        if (had_live && !Rename(old, live)) {
+        return PutBack({ErrorCode::WriteFailed, live});
+    }
+    if (!Sync(parent, true)) {
+        if (!remove && !Rename(live, staging)) {
             return {ErrorCode::Unfinished, live};
         }
-        return {ErrorCode::WriteFailed, live};
+        return PutBack({ErrorCode::WriteFailed, live});
     }
-    Sync(parent, true);
     ReachedStep("swapped");
     active = false;
     RemoveAll(old);
     ReachedStep("removed the old save");
     // What could not be removed yet goes at the next start.
-    if (!Exists(old)) {
+    if (!Exists(old) && Sync(parent, true)) {
         std::error_code ec;
         fs::remove(journal, ec);
     }
@@ -709,12 +797,15 @@ Error Replacement::Commit(const Tree& current) {
 std::vector<u64> Repair(const fs::path& state) {
     std::vector<u64> unfinished;
     ForEachJournal(state, [&](const fs::path& path, const Journal& journal) {
+        ReachedStep("found a record");
         ChangeLock lock;
         if (TakeChangeLock(state, journal.title_id, lock)) {
             return;
         }
-        if (!RepairOne(path, journal) && !Exists(journal.live) && !journal.remove) {
-            unfinished.push_back(journal.title_id);
+        // Another window may have finished this change and stopped in a new one meanwhile.
+        const auto now = ReadJournal(path);
+        if (now && !RepairOne(path, *now) && IsMissing(*now)) {
+            unfinished.push_back(now->title_id);
         }
     });
     return unfinished;
@@ -724,7 +815,7 @@ Error RepairTitle(const fs::path& state, u64 title_id) {
     Error error;
     ForEachJournal(state, [&](const fs::path& path, const Journal& journal) {
         if (BaseTitle(journal.title_id) == BaseTitle(title_id) && !RepairOne(path, journal) &&
-            !Exists(journal.live) && !journal.remove) {
+            IsMissing(journal)) {
             error = {ErrorCode::Unfinished, journal.live};
         }
     });
@@ -733,6 +824,10 @@ Error RepairTitle(const fs::path& state, u64 title_id) {
 
 void SetStepHookForTest(std::function<void(std::string_view step)> hook) {
     step_hook = std::move(hook);
+}
+
+void SetSyncHookForTest(std::function<int(const fs::path& path, bool folder)> hook) {
+    sync_hook = std::move(hook);
 }
 
 void ReachedStep(std::string_view step) {

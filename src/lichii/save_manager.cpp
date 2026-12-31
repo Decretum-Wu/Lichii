@@ -128,12 +128,13 @@ void SaveManager::Start() {
 }
 
 QString SaveManager::BeginPlay(u64 title_id) {
-    // The same game can start again while its last save is still copied.
-    if (last_copied.valid()) {
-        if (last_copied.wait_for(std::chrono::seconds(10)) != std::future_status::ready) {
-            if (const auto last = ended_sessions.back().lock()) {
-                last->Cancel();
-            }
+    // The same game can start again while its last save is still copied. Other games don't wait.
+    const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+    for (const auto& ended : ended_sessions) {
+        const auto last = ended.session.lock();
+        if (last && last->Includes(title_id) &&
+            ended.copied.wait_until(until) != std::future_status::ready) {
+            last->Cancel();
         }
     }
     std::unique_ptr<Backups::PlaySession> next;
@@ -170,10 +171,9 @@ void SaveManager::EndPlay() {
         return;
     }
     auto ended = std::exchange(session, nullptr);
-    std::erase_if(ended_sessions, [](const auto& old) { return old.expired(); });
-    ended_sessions.push_back(ended);
+    std::erase_if(ended_sessions, [](const auto& old) { return old.session.expired(); });
     const auto copied = std::make_shared<std::promise<void>>();
-    last_copied = copied->get_future().share();
+    ended_sessions.push_back({ended, copied->get_future().share()});
     const auto report = std::make_shared<Backups::PlayReport>();
     Run(
         [ended = std::move(ended), copied, report]() mutable {
@@ -199,14 +199,14 @@ void SaveManager::AbortPlay() {
 
 void SaveManager::Cancel() {
     for (const auto& ended : ended_sessions) {
-        if (const auto pending = ended.lock()) {
+        if (const auto pending = ended.session.lock()) {
             pending->Cancel();
         }
     }
 }
 
 bool SaveManager::IsPlaying(std::optional<u64> title_id) const {
-    return session && (!title_id || session->Holds(*title_id));
+    return session && (!title_id || session->Includes(*title_id));
 }
 
 SaveManager::Game SaveManager::FindGame(u64 title_id) const {

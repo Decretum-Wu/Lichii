@@ -11,6 +11,7 @@
 #include <QTest>
 
 #include "common/fs/path_util.h"
+#include "common/scope_exit.h"
 #include "lichii/save_manager.h"
 
 namespace fs = std::filesystem;
@@ -62,6 +63,49 @@ private slots:
         release = true;
         QVERIFY(idle.wait(30'000));
         QCOMPARE(cancelled, 2);
+        Files::SetStepHookForTest({});
+    }
+
+    void otherGameDoesNotStopABackup() {
+        QTemporaryDir directory;
+        const fs::path root{directory.path().toStdU16String()};
+        Common::FS::SetEdenPath(Common::FS::EdenPath::EdenDir, root);
+        fs::create_directories(root / "nand");
+        Common::FS::SetEdenPath(Common::FS::EdenPath::SaveDir, root / "nand");
+        std::atomic_bool copying{false};
+        std::atomic_bool release{false};
+        SaveManager manager{nullptr};
+        SCOPE_EXIT {
+            release = true;
+        };
+        std::size_t made = 0;
+        connect(&manager, &SaveManager::PlayBackupFinished, this,
+                [&made](const Backups::PlayReport& report, bool) { made += report.made.size(); });
+        QSignalSpy idle(&manager, &SaveManager::Idle);
+
+        constexpr u64 first = 0x0400F2C0115B6000;
+        QCOMPARE(manager.BeginPlay(first), QString{});
+        QVERIFY(manager.Session()->WaitForCopy(std::chrono::seconds(30)));
+        const auto save =
+            Files::FindSave(root / "nand", {first, "00112233445566778899AABBCCDDEEFF"});
+        fs::create_directories(save);
+        std::ofstream(save / "a.sav") << "progress";
+        Files::SetStepHookForTest([&](std::string_view step) {
+            while (step == "copied" && !release) {
+                copying = true;
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+        });
+        manager.EndPlay();
+        QTRY_VERIFY(copying.load());
+
+        const auto start = std::chrono::steady_clock::now();
+        QCOMPARE(manager.BeginPlay(0x0100000000010000), QString{});
+        QVERIFY(std::chrono::steady_clock::now() - start < std::chrono::seconds(5));
+        release = true;
+        QVERIFY(idle.wait(30'000));
+        QCOMPARE(made, std::size_t{1});
+        manager.AbortPlay();
         Files::SetStepHookForTest({});
     }
 };
