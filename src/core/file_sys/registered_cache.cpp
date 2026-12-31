@@ -1024,6 +1024,7 @@ InstallResult RegisteredCache::InstallMeta(const NSP& nsp, const NCA& meta_nca,
         bool preexisting = false;
     };
     std::vector<InstalledNca> installed;
+    std::vector<std::string> written_meta_files;
 
     const auto rollback_new = [this, &installed] {
         for (auto it = installed.rbegin(); it != installed.rend(); ++it) {
@@ -1064,6 +1065,7 @@ InstallResult RegisteredCache::InstallMeta(const NSP& nsp, const NCA& meta_nca,
             nca->GetTitleId() != title_id) {
             // Create fake cnmt for patch to multiprogram application
             const bool preexisting = FindExistingNca(dir, record.nca_id).has_value();
+            const auto sub_meta_name = GetCNMTName(cnmt.GetType(), nca->GetTitleId());
             const auto sub_nca_result =
                 InstallEntry(*nca, cnmt.GetHeader(), record, overwrite_if_exists, copy);
             if (sub_nca_result != InstallResult::Success) {
@@ -1071,6 +1073,7 @@ InstallResult RegisteredCache::InstallMeta(const NSP& nsp, const NCA& meta_nca,
                 return sub_nca_result;
             }
             installed.push_back({record.nca_id, preexisting});
+            written_meta_files.push_back(sub_meta_name);
             continue;
         }
         const auto nca_result = install_nca(*nca, record.nca_id);
@@ -1091,6 +1094,9 @@ InstallResult RegisteredCache::InstallMeta(const NSP& nsp, const NCA& meta_nca,
     if (!old_meta_files.empty()) {
         if (const auto meta_dir = dir->GetDirectoryRelative("yuzu_meta")) {
             for (const auto& filename : old_meta_files) {
+                if (std::ranges::find(written_meta_files, filename) != written_meta_files.end()) {
+                    continue;
+                }
                 if (meta_dir->GetFile(filename) != nullptr) {
                     meta_dir->DeleteFile(filename);
                 }

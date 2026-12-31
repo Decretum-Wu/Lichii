@@ -515,6 +515,60 @@ TEST_CASE("A container install keeps the installed title until the replacement s
     }
 }
 
+TEST_CASE("Reinstalling a multiprogram update keeps its sub-patch yuzu_meta record",
+          "[core][file_sys][nand_install]") {
+    constexpr u64 Base = 0x0100ABCD00010000ULL;
+    constexpr u64 Update = Base | 0x800;
+    constexpr u64 SubTitle = Update + 1;
+
+    auto sub_nca = MakeDiscoveryNca(SubTitle, NcaHeader::ContentType::Program,
+                                    MakePfs0WithFiles({{"main", {0x55}}}));
+    NcaFsHeader fs{};
+    std::memcpy(&fs, sub_nca.data() + NcaHeader::Size, sizeof(fs));
+    fs.encryption_type = NcaFsHeader::EncryptionType::AesCtrEx;
+    Put(sub_nca, NcaHeader::Size, fs);
+
+    CNMTHeader header{};
+    header.title_id = Update;
+    header.title_version = 0x20000;
+    header.type = TitleType::Update;
+    header.table_offset = sizeof(OptionalHeader);
+    header.number_content_entries = 1;
+    ContentRecord record{};
+    record.nca_id = Common::HexStringToArray<16>(std::string(32, '5'));
+    record.type = ContentRecordType::Program;
+    const CNMT cnmt{header, {}, {record}, {}};
+    const auto meta_bytes =
+        MakeDiscoveryNca(Update, NcaHeader::ContentType::Meta,
+                         MakePfs0WithFiles({{"title.cnmt", cnmt.Serialize()}}));
+    const auto container = std::make_shared<VectorVfsFile>(
+        MakePfs0WithFiles({{std::string(32, 'e') + ".cnmt.nca", meta_bytes},
+                           {std::string(32, '5') + ".nca", sub_nca}}),
+        "update.nsp");
+
+    const Tests::TempDir temp{"lichii-registered-subpatch"};
+    TestCache test{temp};
+    CHECK(ContentManager::InstallContainer(test.cache, container, &VfsRawCopy) ==
+          ContentManager::InstallResult::Success);
+    const auto meta_dir = test.root->GetDirectoryRelative("yuzu_meta");
+    REQUIRE(meta_dir != nullptr);
+    const auto record_name = fmt::format("Patch_{:016x}.cnmt", SubTitle);
+    REQUIRE(meta_dir->GetFile(record_name) != nullptr);
+
+    CHECK(ContentManager::InstallContainer(test.cache, container, &VfsRawCopy) ==
+          ContentManager::InstallResult::Overwrite);
+    const auto persisted = meta_dir->GetFile(record_name);
+    REQUIRE(persisted != nullptr);
+    const CNMT persisted_cnmt{persisted};
+    const auto records = persisted_cnmt.GetContentRecords();
+    CHECK(std::ranges::any_of(records, [&record](const ContentRecord& rec) {
+        return rec.nca_id == record.nca_id && rec.type == ContentRecordType::Program;
+    }));
+    const auto entry = test.cache.GetEntryRaw(SubTitle, ContentRecordType::Program);
+    REQUIRE(entry != nullptr);
+    CHECK(entry->ReadAllBytes() == sub_nca);
+}
+
 TEST_CASE("Standalone NCA install replaces a folder NCA and keeps it when cancelled",
           "[core][file_sys][nand_install]") {
     constexpr u64 TitleId = 0x0100ABCD00010000ULL;
