@@ -801,6 +801,9 @@ if (MSVC AND CXX_CLANG)
 endif()
 
 add_subdirectory(src)
+if (EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/tools/alloc-bench/CMakeLists.txt)
+    add_subdirectory(tools/alloc-bench)
+endif()
 
 if (ENABLE_DEBUG_TOOLS)
     add_subdirectory(tools/shader-sweep)

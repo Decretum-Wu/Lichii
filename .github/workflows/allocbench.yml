@@ -1,0 +1,134 @@
+name: allocbench
+on:
+  push:
+    branches: [bench/alloc-1486]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-2022
+    timeout-minutes: 180
+    env:
+      MSYS_NO_PATHCONV: 1
+      MSYS2_ARG_CONV_EXCL: "*"
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Set up MSVC environment
+        uses: ilammy/msvc-dev-cmd@v1
+      - name: Tool versions
+        shell: bash
+        run: |
+          cmake --version
+          ninja --version
+          python --version
+          git --version
+      - name: Install LLVM
+        shell: pwsh
+        run: ./tools/windows/install-llvm.ps1
+      - name: Install glslang
+        shell: pwsh
+        run: ./tools/windows/install-glslang.ps1
+      - name: Build mimalloc
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/mimalloc.tar.gz" https://github.com/microsoft/mimalloc/archive/refs/tags/v3.7.3.tar.gz
+          cd "$RUNNER_TEMP"
+          tar -xzf mimalloc.tar.gz
+          cd "$GITHUB_WORKSPACE"
+          cmake -S "$RUNNER_TEMP/mimalloc-3.7.3" -B "$RUNNER_TEMP/mimalloc-build" -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            "-DCMAKE_C_COMPILER=$LLVM_ROOT/bin/clang-cl.exe" \
+            "-DCMAKE_CXX_COMPILER=$LLVM_ROOT/bin/clang-cl.exe" \
+            "-DCMAKE_LINKER=$LLVM_ROOT/bin/lld-link.exe" \
+            "-DCMAKE_AR=$LLVM_ROOT/bin/llvm-lib.exe" \
+            -DMI_BUILD_SHARED=ON -DMI_BUILD_STATIC=OFF -DMI_BUILD_OBJECT=OFF -DMI_BUILD_TESTS=OFF \
+            -DMI_OVERRIDE=OFF -DMI_OVERRIDE_CXX=OFF \
+            "-DCMAKE_INSTALL_PREFIX=$RUNNER_TEMP/mimalloc-install"
+          cmake --build "$RUNNER_TEMP/mimalloc-build" --parallel
+          cmake --install "$RUNNER_TEMP/mimalloc-build"
+          find "$RUNNER_TEMP/mimalloc-install" -maxdepth 3 -type f
+          lib=$(find "$RUNNER_TEMP/mimalloc-install/lib" -maxdepth 1 -name 'mimalloc*.lib' | head -1)
+          if [ -n "$lib" ] && [ "$(basename "$lib")" != "mimalloc.lib" ]; then
+            cp "$lib" "$RUNNER_TEMP/mimalloc-install/lib/mimalloc.lib"
+          fi
+      - name: Configure
+        shell: bash
+        run: |
+          set -euo pipefail
+          root=$(cygpath -m "$PWD")
+          strip_n=$(( $(printf '%s' "$root" | tr -cd / | wc -c) + 1 ))
+          base_flags="-DWIN32 -D_WINDOWS -DNOMINMAX"
+          src_flags="-Z7 -gcodeview-ghash -flto=thin -fmacro-prefix-map=$root/= -mllvm -static-func-strip-dirname-prefix=$strip_n"
+          src_flags+=" -fprofile-use=$(cygpath -m "$PWD/lichii-windows.profdata")"
+          src_flags+=" -mllvm -pgo-warn-missing-function -mllvm -no-pgo-warn-mismatch-comdat-weak=false"
+          src_flags+=" -Wno-error=profile-instr-out-of-date -Wno-error=profile-instr-unprofiled"
+          src_flags+=" -Wno-error=backend-plugin"
+          cmake -S . -B build/bench -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DBUILD_TESTING=OFF \
+            -DLICHII_TESTS=OFF \
+            -DLICHII_CMD=OFF \
+            -DLICHII_ROOM=OFF \
+            -DLICHII_ROOM_STANDALONE=OFF \
+            -DENABLE_QT=OFF \
+            -DENABLE_QT_TRANSLATION=OFF \
+            -DENABLE_UPDATE_CHECKER=OFF \
+            -DENABLE_LSFG=OFF \
+            -DENABLE_RESHADE=OFF \
+            -DUSE_DISCORD_PRESENCE=OFF \
+            -DLICHII_USE_BUNDLED_SDL3=ON \
+            -DCMAKE_DISABLE_PRECOMPILE_HEADERS=ON \
+            -DCMAKE_JOB_POOLS:STRING=link=1 \
+            -DCMAKE_JOB_POOL_LINK=link \
+            "-DCMAKE_C_COMPILER=$LLVM_ROOT/bin/clang-cl.exe" \
+            "-DCMAKE_CXX_COMPILER=$LLVM_ROOT/bin/clang-cl.exe" \
+            "-DCMAKE_LINKER=$LLVM_ROOT/bin/lld-link.exe" \
+            "-DCMAKE_AR=$LLVM_ROOT/bin/llvm-lib.exe" \
+            "-DCMAKE_EXE_LINKER_FLAGS=/DEBUG:GHASH /OPT:REF /OPT:ICF" \
+            "-DCMAKE_C_FLAGS=$base_flags" \
+            "-DCMAKE_CXX_FLAGS=-EHsc $base_flags" \
+            "-DLICHII_SRC_COMPILE_OPTIONS=$src_flags" \
+            "-DALLOC_BENCH_MIMALLOC_DIR=$(cygpath -m "$RUNNER_TEMP/mimalloc-install")"
+      - name: Build baseline alloc-bench
+        shell: bash
+        run: |
+          set -euo pipefail
+          git checkout HEAD~1 -- src/shader_recompiler
+          cmake --build build/bench --target alloc-bench --parallel
+          mkdir -p bench-bin
+          cp build/bench/bin/alloc-bench.exe bench-bin/alloc-bench-base.exe
+      - name: Build fixed alloc-bench
+        shell: bash
+        run: |
+          set -euo pipefail
+          git checkout HEAD -- src/shader_recompiler
+          cmake --build build/bench --target alloc-bench --parallel
+          cp build/bench/bin/alloc-bench.exe bench-bin/alloc-bench-fix.exe
+          cp "$RUNNER_TEMP/mimalloc-install/bin/mimalloc.dll" bench-bin/
+          if [ -f "$RUNNER_TEMP/mimalloc-install/bin/mimalloc-redirect.dll" ]; then
+            cp "$RUNNER_TEMP/mimalloc-install/bin/mimalloc-redirect.dll" bench-bin/
+          else
+            cp "$RUNNER_TEMP/mimalloc-3.7.3/bin/mimalloc-redirect.dll" bench-bin/
+          fi
+          ls -la bench-bin
+      - name: Run allocator benchmark
+        shell: bash
+        run: |
+          set -euo pipefail
+          python tools/alloc-bench/run_windows_bench.py \
+            --base bench-bin/alloc-bench-base.exe \
+            --fix bench-bin/alloc-bench-fix.exe \
+            --rounds 5 \
+            --out alloc-windows-results.json
+      - name: Upload results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: alloc-windows-results
+          path: alloc-windows-results.json
+          if-no-files-found: ignore
