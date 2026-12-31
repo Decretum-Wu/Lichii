@@ -3284,7 +3284,8 @@ bool MainWindow::LoadROM(const QString& filename, Service::AM::FrontendAppletPar
         case Core::SystemResultStatus::ErrorVideoCore:
             reason = "video_core";
             QMessageBox::critical(this, tr("Lichii could not start graphics"),
-                                  GraphicsStartMessage(VideoCore::g_start_failure.vulkan_error));
+                                  GraphicsStartMessage(VideoCore::g_start_failure,
+                                                       vk_device_records.size()));
             break;
         default:
             if (result > Core::SystemResultStatus::ErrorLoader) {

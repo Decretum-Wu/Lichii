@@ -1560,7 +1560,7 @@ private slots:
 
     void GraphicsStartGuidance() {
         const auto check = [](std::string_view error, const QString& advice) {
-            const QString text = GraphicsStartMessage(error);
+            const QString text = GraphicsStartMessage({.vulkan_error = error}, 2);
             QVERIFY(text.contains(advice));
             QVERIFY(text.contains(QString::fromUtf8(error)));
             QVERIFY(text.contains(QStringLiteral("Log Folder")));
@@ -1573,8 +1573,33 @@ private slots:
         check("VK_ERROR_INCOMPATIBLE_DRIVER", QStringLiteral("compatible Vulkan driver"));
         for (const auto error : {"VK_ERROR_INITIALIZATION_FAILED", "VK_ERROR_OUT_OF_DATE_KHR", ""}) {
             check(error, QStringLiteral("Log Folder"));
-            QVERIFY(!GraphicsStartMessage(error).contains(QStringLiteral("driver")));
+            QVERIFY(!GraphicsStartMessage({.vulkan_error = error}, 2)
+                         .contains(QStringLiteral("driver")));
         }
+    }
+
+    void GraphicsStartGpuSelection() {
+        const auto feature = [](std::optional<u32> found, std::size_t listed) {
+            return GraphicsStartMessage(
+                {.vulkan_error = "VK_ERROR_FEATURE_NOT_PRESENT", .graphics_cards = found}, listed);
+        };
+        const auto another = QStringLiteral("another GPU");
+        const auto refresh = QStringLiteral("Restart Lichii");
+        QVERIFY(feature(2, 2).contains(another));
+        QVERIFY(!feature(1, 1).contains(another));
+        QVERIFY(!feature(std::nullopt, 2).contains(another));
+        QVERIFY(!feature(std::nullopt, 2).contains(refresh));
+        QVERIFY(!feature(2, 2).contains(refresh));
+        for (const auto& message : {feature(1, 2), feature(2, 1)}) {
+            QVERIFY(!message.contains(another));
+            QVERIFY(message.contains(refresh));
+            QVERIFY(message.contains(QStringLiteral("VK_ERROR_FEATURE_NOT_PRESENT")));
+            QVERIFY(message.contains(QStringLiteral("Log Folder")));
+        }
+        const auto changed = GraphicsStartMessage(
+            {.vulkan_error = "VK_ERROR_INITIALIZATION_FAILED", .graphics_cards = 1}, 2);
+        QVERIFY(changed.contains(refresh));
+        QVERIFY(!changed.contains(QStringLiteral("driver")));
     }
 
     void BugReportOverGameError() {
