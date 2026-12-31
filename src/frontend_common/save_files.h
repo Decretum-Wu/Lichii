@@ -155,7 +155,7 @@ struct GameLock {
     bool alone = false;
 };
 Error TakeGameLock(const std::filesystem::path& state, u64 title_id, GameLock& out,
-                   std::chrono::milliseconds wait);
+                   std::chrono::milliseconds wait, const std::atomic_bool* cancel = nullptr);
 
 /// Finishes a stopped change and holds the saves of a game that runs without backups. A lock that
 /// can't be made does not stop the game.

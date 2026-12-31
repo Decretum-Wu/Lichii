@@ -439,12 +439,12 @@ private slots:
         const auto safety = Backups::Latest(world->folders, save.key)->id;
         WriteFile(save.path / "played.sav", "since then");
         std::thread other;
+        std::atomic_bool ended{false};
         bool there = false;
         Files::SetStepHookForTest([&](std::string_view step) {
             if (step != "repair removes the old save") {
                 return;
             }
-            std::atomic_bool ended{false};
             other = std::thread([&] {
                 void(Backups::Remove(world->folders, save, safety));
                 ended = true;
@@ -641,6 +641,16 @@ private slots:
         QVERIFY(Backups::Restore(world->folders, gone, id, Keep).error.code ==
                 ErrorCode::WriteFailed);
         QCOMPARE(Leftovers(*world), QStringList{});
+    }
+
+    void relativeBackupFolderWorks() {
+        const auto before = fs::current_path();
+        fs::current_path(root);
+        const Backups::Folders folders{world->folders.state, "backups"};
+        WriteOldSave(save.path);
+        const auto error = Backups::BackUp(folders, save, {}).error;
+        fs::current_path(before);
+        QVERIFY(!error);
     }
 
     void foldersThatCantBeSynced() {
@@ -1438,6 +1448,57 @@ private slots:
         const auto after = session->Finish();
         QCOMPARE(after.made.size(), std::size_t{1});
         QCOMPARE(Backups::List(world->folders, save.key).size(), std::size_t{3});
+    }
+
+    void gameFromTheHomeMenuWaitsForOneLimit() {
+        WriteOldSave(save.path);
+        std::atomic_bool release{false};
+        Files::SetStepHookForTest([&](std::string_view step) {
+            while (step == "copied" && !release) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+        });
+        auto options = SessionOptions();
+        options.title_id = 0x0100000000001000;
+        std::unique_ptr<Backups::PlaySession> session;
+        QVERIFY(!Backups::PlaySession::Begin(std::move(options), {}, session));
+        // Another window has the save for most of the time, and then the copy takes too long.
+        Files::ChangeLock busy;
+        QVERIFY(!Files::TakeChangeLock(world->folders.state, save.key.title_id, busy));
+        std::thread window([&busy] {
+            std::this_thread::sleep_for(std::chrono::seconds(2));
+            busy = {};
+        });
+        const auto start = std::chrono::steady_clock::now();
+        session->AddTitle(save.key.title_id, {}, std::chrono::seconds(3));
+        const auto waited = std::chrono::steady_clock::now() - start;
+        window.join();
+        release = true;
+        QVERIFY(waited >= std::chrono::seconds(2));
+        QVERIFY(waited < std::chrono::milliseconds(4500));
+    }
+
+    void stoppingEndsTheWaitOfAGameFromTheHomeMenu() {
+        WriteOldSave(save.path);
+        bool told = false;
+        auto options = SessionOptions();
+        options.title_id = 0x0100000000001000;
+        options.before = [&told](Backups::PlayReport) { told = true; };
+        std::unique_ptr<Backups::PlaySession> session;
+        QVERIFY(!Backups::PlaySession::Begin(std::move(options), {}, session));
+        Files::ChangeLock busy;
+        QVERIFY(!Files::TakeChangeLock(world->folders.state, save.key.title_id, busy));
+        std::stop_source stop;
+        std::thread player([&stop] {
+            std::this_thread::sleep_for(std::chrono::milliseconds(200));
+            stop.request_stop();
+        });
+        const auto start = std::chrono::steady_clock::now();
+        session->AddTitle(save.key.title_id, stop.get_token(), std::chrono::seconds(60));
+        const auto waited = std::chrono::steady_clock::now() - start;
+        player.join();
+        QVERIFY(waited < std::chrono::seconds(30));
+        QVERIFY(!told);
     }
 
     void playersCanOpenAVersion() {

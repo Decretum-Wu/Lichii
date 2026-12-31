@@ -132,8 +132,9 @@ public:
     /// gives it up, so that the game can start.
     bool WaitForCopy(std::chrono::milliseconds limit, std::stop_token stop = {});
     /// A program that is about to start inside the session, such as a game from the HOME Menu.
-    /// Copies its save first, and gives that ten seconds.
-    void AddTitle(u64 title_id);
+    /// Copies its save first. All waiting ends after `limit` or with `stop`.
+    void AddTitle(u64 title_id, std::stop_token stop = {},
+                  std::chrono::milliseconds limit = std::chrono::seconds(10));
     /// Whether this game ran in the session.
     bool Includes(u64 title_id);
     /// Call this after the game has closed all its files. Takes as long as the backup, but the game

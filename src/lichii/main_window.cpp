@@ -3889,11 +3889,12 @@ void MainWindow::BootGame(const QString& filename, Service::AM::FrontendAppletPa
     });
 
     QtCommon::system->RegisterApplicationChangedCallback(
-        [this, weak_saves = std::weak_ptr{save_manager->Session()}](u64 changed_program_id) {
+        [this, weak_saves = std::weak_ptr{save_manager->Session()},
+         stop = QtCommon::emu_thread->StopToken()](u64 changed_program_id) {
             if (QtCommon::emu_thread)
                 QtCommon::emu_thread->RequestDiskShaderCacheReload(changed_program_id);
             if (const auto saves = weak_saves.lock(); saves && changed_program_id != 0) {
-                saves->AddTitle(changed_program_id);
+                saves->AddTitle(changed_program_id, stop);
             }
 
             QMetaObject::invokeMethod(
