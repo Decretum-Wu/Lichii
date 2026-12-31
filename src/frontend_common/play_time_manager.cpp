@@ -177,6 +177,7 @@ void PlayTimeManager::AutoTimestamp(std::stop_token stop_token) {
 
     auto timestamp = steady_clock::now();
 
+    bool checkpoint_saved = true;
     bool stopped = false;
     while (!stopped) {
         Common::StoppableTimedWait(stop_token, 30s);
@@ -187,18 +188,19 @@ void PlayTimeManager::AutoTimestamp(std::stop_token stop_token) {
             stopped = stop_token.stop_requested();
             const auto end = stopped ? stopped_at : steady_clock::now();
             const auto elapsed = std::chrono::duration_cast<seconds>(end - timestamp);
-            if (elapsed <= 0s) {
+            if (elapsed > 0s) {
+                database[running_program_id] += static_cast<u64>(elapsed.count());
+                timestamp = end;
+            } else if (checkpoint_saved) {
                 return;
             }
-            database[running_program_id] += static_cast<u64>(elapsed.count());
-            timestamp = end;
         }
         modified = true;
-        Save();
+        checkpoint_saved = Save();
     }
 }
 
-void PlayTimeManager::Save() {
+bool PlayTimeManager::Save() {
     PlayTimeDatabase snapshot;
     {
         std::scoped_lock lock{database_mutex};
@@ -206,7 +208,9 @@ void PlayTimeManager::Save() {
     }
     if (!WritePlayTimeFile(snapshot)) {
         LOG_ERROR(Frontend, "Failed to update play time database!");
+        return false;
     }
+    return true;
 }
 
 u64 PlayTimeManager::GetPlayTime(u64 program_id) const {
