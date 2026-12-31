@@ -13,3 +13,14 @@ target_link_libraries(save_backups_tests PRIVATE
     ${PLATFORM_LIBRARIES}
 )
 add_test(NAME save_backups COMMAND save_backups_tests)
+
+add_executable(save_manager_tests
+    save_manager.cpp
+    ../../lichii/save_manager.cpp
+    ../../lichii/save_manager.h
+)
+target_include_directories(save_manager_tests PRIVATE ../..)
+target_link_libraries(save_manager_tests PRIVATE
+    qt_common frontend_common core common Qt6::Core Qt6::Widgets Qt6::Test
+)
+add_test(NAME save_manager COMMAND save_manager_tests)

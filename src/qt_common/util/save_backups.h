@@ -136,7 +136,7 @@ public:
     /// Call this after the game has closed all its files. Takes as long as the backup, but the game
     /// can start again as soon as `copied_after` is called.
     PlayReport Finish(const std::function<void()>& copied_after = {});
-    /// Gives up the backup that runs now.
+    /// Gives up every backup of this session that is not finished yet.
     void Cancel();
 
 private:
@@ -147,6 +147,7 @@ private:
     std::vector<std::pair<u64, FrontendCommon::SaveFiles::GameLock>> locks;
     std::thread worker;
     std::atomic_bool cancelled{false};
+    std::atomic_bool given_up{false};
     std::mutex mutex;
     std::condition_variable_any copied_cv;
     bool copied = false;

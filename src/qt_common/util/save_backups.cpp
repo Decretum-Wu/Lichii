@@ -283,6 +283,34 @@ Stored ReadStored(const Folders& folders, const SaveKey& key, const std::string&
     return stored;
 }
 
+/// The names of the work folders of one save start with this. A number follows.
+std::string WorkName(const SaveKey& key) {
+    return fmt::format("{}{:016X}-{}-", WorkPrefix, key.title_id, key.owner);
+}
+
+/// The number for a copy that is about to be taken. Copies of one save are never taken at the same
+/// time, but an earlier one may still be waiting in its work folder to become a version.
+u64 NextNumber(const Folders& folders, const SaveKey& key) {
+    u64 last = 0;
+    std::error_code ec;
+    const auto prefix = WorkName(key);
+    for (fs::directory_iterator it(NativePath(folders.backups, PathUsage::Tree), ec), end;
+         !ec && it != end; it.increment(ec)) {
+        const auto name = Common::FS::PathToUTF8String(it->path().filename());
+        u64 number = 0;
+        if (name.starts_with(prefix) &&
+            std::from_chars(name.data() + prefix.size(), name.data() + name.size(), number).ec ==
+                std::errc{}) {
+            last = std::max(last, number);
+        }
+    }
+    // Read after the work folders: a copy leaves its work folder only once it is a version.
+    if (const auto ids = Ids(folders, key); !ids.empty()) {
+        last = std::max(last, ParseId(ids.front())->number);
+    }
+    return last + 1;
+}
+
 std::optional<Stored> LatestStored(const Folders& folders, const SaveKey& key) {
     for (const auto& id : Ids(folders, key)) {
         if (auto stored = ReadStored(folders, key, id); !stored.version.damaged) {
@@ -324,12 +352,12 @@ public:
         }
     }
 
-    Error Make(const Folders& folders) {
+    Error Make(const Folders& folders, const std::string& name) {
         std::error_code ec;
         if (!fs::is_directory(NativePath(folders.backups), ec)) {
             return {ErrorCode::BackupFolderMissing, folders.backups};
         }
-        path = folders.backups / fmt::format("{}{:016x}", WorkPrefix, Common::Random::Random64(0));
+        path = folders.backups / fmt::format("{}-{:016x}", name, Common::Random::Random64(0));
         if (lock.Try(path / "lock", true) != Files::FileLock::Outcome::Locked) {
             return {ErrorCode::WriteFailed, folders.backups};
         }
@@ -346,6 +374,8 @@ private:
 struct Copy {
     WorkFolder folder;
     Contents contents;
+    /// Orders the versions by when they were copied, not by when they were finished.
+    u64 number = 0;
     /// Milliseconds since 1970, from before the first file was read.
     s64 taken = Now();
 
@@ -393,16 +423,18 @@ Error CopyFile(const fs::path& from, const fs::path& to, u64 size, std::string& 
     return {};
 }
 
-Error TakeCopy(const Folders& folders, const fs::path& save, const Tree& tree, Copy& copy,
+Error TakeCopy(const Folders& folders, const Save& save, const Tree& tree, Copy& copy,
                Cancel cancel) {
-    if (const auto error = copy.folder.Make(folders)) {
+    copy.number = NextNumber(folders, save.key);
+    if (const auto error =
+            copy.folder.Make(folders, fmt::format("{}{}", WorkName(save.key), copy.number))) {
         return error;
     }
     // Once as a copy and once as a ZIP, which may not get any smaller.
     if (const auto error = CheckRoom(folders.backups, tree.size * 2 + SpareRoom)) {
         return error;
     }
-    const auto from = NativePath(save, PathUsage::Tree);
+    const auto from = NativePath(save.path, PathUsage::Tree);
     const auto to = NativePath(copy.Files(), PathUsage::Tree);
     std::error_code ec;
     fs::create_directory(to, ec);
@@ -423,10 +455,10 @@ Error TakeCopy(const Folders& folders, const fs::path& save, const Tree& tree, C
     }
     Files::ReachedStep("copied");
     Tree after;
-    if (const auto error = Files::Scan(save, after)) {
+    if (const auto error = Files::Scan(save.path, after)) {
         return error;
     }
-    return after == tree ? Error{} : Error{ErrorCode::SaveChanged, save};
+    return after == tree ? Error{} : Error{ErrorCode::SaveChanged, save.path};
 }
 
 /// Whether the save has not changed since this version, by the dates and sizes of its files.
@@ -627,7 +659,7 @@ Error ReadArchive(const fs::path& path, const Contents& expected, const fs::path
     return {};
 }
 
-/// Held to add, change or remove versions of one save.
+/// Held to add, change or remove versions of one save. Take LockFolder first.
 Error LockVersions(const Folders& folders, const SaveKey& key, Files::FileLock& out) {
     const auto path =
         folders.state / "locks" / fmt::format("{:016X}-{}.versions", key.title_id, key.owner);
@@ -653,10 +685,10 @@ bool RemoveFiles(const Folders& folders, const SaveKey& key, const std::string& 
     return true;
 }
 
-/// Removes the oldest versions that are neither pinned nor `protect`. The newest one, which was
-/// just finished, always stays.
+/// Removes the oldest versions that are neither pinned nor in `protect`. The newest one always
+/// stays.
 void Prune(const Folders& folders, const SaveKey& key, std::size_t keep,
-           const std::string& protect) {
+           const std::vector<std::string>& protect) {
     std::size_t counted = 0;
     bool newest = true;
     for (const auto& id : Ids(folders, key)) {
@@ -665,7 +697,8 @@ void Prune(const Folders& folders, const SaveKey& key, std::size_t keep,
         if (version.pinned || version.damaged) {
             continue;
         }
-        if (++counted > std::max<std::size_t>(keep, 1) && !is_newest && id != protect) {
+        if (++counted > std::max<std::size_t>(keep, 1) && !is_newest &&
+            std::ranges::find(protect, id) == protect.end()) {
             RemoveFiles(folders, key, id);
         }
     }
@@ -688,12 +721,10 @@ Outcome MakeVersion(const Folders& folders, const SaveKey& key, const Copy& copy
     const auto versions = VersionsOf(folders, key);
     std::error_code ec;
     fs::create_directories(NativePath(versions), ec);
-    const auto ids = Ids(folders, key);
-    const u64 number = ids.empty() ? 1 : ParseId(ids.front())->number + 1;
     const auto time = QDateTime::currentDateTimeUtc()
                           .toString(QStringLiteral("yyyyMMdd'T'HHmmss'Z'"))
                           .toStdString();
-    const auto id = fmt::format("{:06}-{}-{}", number, time, NameOf(kind));
+    const auto id = fmt::format("{:06}-{}-{}", copy.number, time, NameOf(kind));
     const auto path = ArchiveOf(folders, key, id);
     fs::rename(NativePath(archive), NativePath(path), ec);
     if (ec) {
@@ -731,12 +762,12 @@ public:
         if ((outcome.error = Scan(save, tree)) || tree.IsEmpty()) {
             return;
         }
-        latest = LatestStored(folders, save.key);
+        const auto latest = LatestStored(folders, save.key);
         if (latest && IsUnchanged(*latest, tree)) {
             return;
         }
         copy = std::make_unique<Copy>();
-        outcome.error = SaveBackups::TakeCopy(folders, save.path, tree, *copy, cancel);
+        outcome.error = SaveBackups::TakeCopy(folders, save, tree, *copy, cancel);
         if (outcome.error) {
             copy.reset();
         }
@@ -746,6 +777,7 @@ public:
         if (!copy) {
             return std::move(outcome);
         }
+        const auto latest = LatestStored(folders, save.key);
         if (latest && latest->version.contents == copy->contents.Fingerprint()) {
             return {};
         }
@@ -767,7 +799,6 @@ private:
     const Folders& folders;
     Save save;
     Cancel cancel;
-    std::optional<Stored> latest;
     std::unique_ptr<Copy> copy;
     Outcome outcome;
 };
@@ -801,7 +832,7 @@ Outcome SafetyCopy(const Folders& folders, const Save& save, Kind kind, Tree& cu
         return {error, {}};
     }
     Copy copy;
-    if (const auto error = TakeCopy(folders, save.path, tree, copy, nullptr)) {
+    if (const auto error = TakeCopy(folders, save, tree, copy, nullptr)) {
         return {error, {}};
     }
     current = tree;
@@ -910,7 +941,7 @@ Outcome BackUp(const Folders& folders, const Save& save, const std::string& name
             return {error, {}};
         }
         Copy copy;
-        if (const auto error = TakeCopy(folders, save.path, tree, copy, nullptr)) {
+        if (const auto error = TakeCopy(folders, save, tree, copy, nullptr)) {
             return {error, {}};
         }
         return MakeVersion(folders, save.key, copy, Kind::Manual, name, true, nullptr);
@@ -974,7 +1005,11 @@ Outcome Restore(const Folders& folders, const Save& save, const std::string& id,
         LOG_INFO(Frontend, "Restored save {:016X} from {}", save.key.title_id, id);
         Files::FileLock lock;
         if (!LockVersions(folders, save.key, lock)) {
-            Prune(folders, save.key, keep, id);
+            std::vector<std::string> protect{id};
+            if (safety.version) {
+                protect.push_back(safety.version->id);
+            }
+            Prune(folders, save.key, keep, protect);
         }
         return safety;
     });
@@ -1001,7 +1036,7 @@ Outcome Delete(const Folders& folders, const Save& save, std::size_t keep) {
                  safety.version->id);
         Files::FileLock lock;
         if (!LockVersions(folders, save.key, lock)) {
-            Prune(folders, save.key, keep, safety.version->id);
+            Prune(folders, save.key, keep, {safety.version->id});
         }
         return safety;
     });
@@ -1009,6 +1044,10 @@ Outcome Delete(const Folders& folders, const Save& save, std::size_t keep) {
 
 Error Change(const Folders& folders, const SaveKey& key, const std::string& id,
              const std::string& name, bool pinned) {
+    Files::FileLock folder;
+    if (const auto error = LockFolder(folders, false, folder)) {
+        return error;
+    }
     Files::FileLock lock;
     if (const auto error = LockVersions(folders, key, lock)) {
         return error;
@@ -1022,6 +1061,10 @@ Error Change(const Folders& folders, const SaveKey& key, const std::string& id,
 }
 
 Error Remove(const Folders& folders, const Save& save, const std::string& id) {
+    Files::FileLock folder;
+    if (const auto error = LockFolder(folders, false, folder)) {
+        return error;
+    }
     Files::FileLock lock;
     if (const auto error = LockVersions(folders, save.key, lock)) {
         return error;
@@ -1059,6 +1102,10 @@ Usage Measure(const Folders& folders) {
 }
 
 Error FreeUp(const Folders& folders) {
+    Files::FileLock folder;
+    if (const auto error = LockFolder(folders, false, folder)) {
+        return error;
+    }
     Error result;
     ForEachKey(folders, [&](const SaveKey& key) {
         Files::FileLock lock;
@@ -1265,6 +1312,7 @@ bool PlaySession::WaitForCopy(std::chrono::milliseconds limit, std::stop_token s
 }
 
 void PlaySession::Cancel() {
+    given_up = true;
     cancelled = true;
 }
 
@@ -1299,7 +1347,11 @@ PlayReport PlaySession::Finish(const std::function<void()>& copied_after) {
         }
     }
     locks.clear();
+    // A copy before the start that took too long says nothing about this one.
     cancelled = false;
+    if (given_up) {
+        cancelled = true;
+    }
     PlayReport report;
     try {
         std::vector<ChangedBackup> backups;

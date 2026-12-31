@@ -5,6 +5,7 @@
 #include <cstdlib>
 #include <fstream>
 #include <functional>
+#include <future>
 #include <map>
 #include <optional>
 #include <string>
@@ -700,6 +701,49 @@ private slots:
         QCOMPARE(Backups::List(world->folders, save.key).size(), std::size_t{1});
     }
 
+    void restoreKeepsTheVersionItReusesAsBackup() {
+        WriteFile(save.path / "a.sav", "older");
+        const auto older = Backups::BackUpChanged(world->folders, save, Keep).version->id;
+        WriteFile(save.path / "a.sav", "newer");
+        const auto newer = Backups::BackUpChanged(world->folders, save, Keep).version->id;
+        WriteFile(save.path / "a.sav", "older");
+        const auto restored = Backups::Restore(world->folders, save, newer, 1);
+        QVERIFY(!restored.error);
+        QCOMPARE(restored.version->id, older);
+        QCOMPARE(ReadFile(save.path / "a.sav"), std::string{"newer"});
+        QVERIFY(!Backups::Restore(world->folders, save, older, 1).error);
+        QCOMPARE(ReadFile(save.path / "a.sav"), std::string{"older"});
+    }
+
+    void lateBackupStaysBehindANewerOne() {
+        std::unique_ptr<Backups::PlaySession> session;
+        auto options = SessionOptions();
+        options.keep = 1;
+        QVERIFY(!Backups::PlaySession::Begin(options, {}, session));
+        QVERIFY(session->WaitForCopy(std::chrono::seconds(30)));
+        WriteFile(save.path / "a.sav", "first session");
+        std::promise<void> wrote;
+        std::promise<void> release;
+        std::atomic_bool first{true};
+        Files::SetStepHookForTest([&](std::string_view step) {
+            if (step == "wrote the backup" && first.exchange(false)) {
+                wrote.set_value();
+                release.get_future().wait();
+            }
+        });
+        std::thread late([&] { session->Finish(); });
+        wrote.get_future().wait();
+        WriteFile(save.path / "a.sav", "second session");
+        const auto newer = Backups::BackUpChanged(world->folders, save, 1);
+        release.set_value();
+        late.join();
+        QVERIFY(!newer.error);
+        const auto versions = Backups::List(world->folders, save.key);
+        QCOMPARE(versions.size(), std::size_t{1});
+        QCOMPARE(versions.front().id, newer.version->id);
+        QCOMPARE(Leftovers(*world), QStringList{});
+    }
+
     void failedBackupRemovesNoOldOnes() {
 #ifdef _WIN32
         QSKIP("Needs a file size limit");
@@ -862,6 +906,25 @@ private slots:
         const Backups::Folders gone{world->folders.state, root / "gone"};
         QVERIFY(Backups::Move(target, gone.backups, [] { QFAIL("moved"); }));
         QCOMPARE(Backups::List(target, save.key).size(), versions.size() + 0);
+    }
+
+    void versionsStayAsTheyAreDuringAMove() {
+        WriteOldSave(save.path);
+        const auto id = Backups::BackUpChanged(world->folders, save, Keep).version->id;
+        const Backups::Folders target{world->folders.state, root / "new place"};
+        fs::create_directories(target.backups);
+        ErrorCode change{};
+        ErrorCode remove{};
+        ErrorCode free_up{};
+        QVERIFY(!Backups::Move(world->folders, target.backups, [&] {
+            change = Backups::Change(world->folders, save.key, id, "pinned", true).code;
+            remove = Backups::Remove(world->folders, save, id).code;
+            free_up = Backups::FreeUp(world->folders).code;
+        }));
+        QVERIFY(change == ErrorCode::Busy);
+        QVERIFY(remove == ErrorCode::Busy);
+        QVERIFY(free_up == ErrorCode::Busy);
+        QCOMPARE(Backups::List(target, save.key).size(), std::size_t{1});
     }
 
     void freesUpSpace() {

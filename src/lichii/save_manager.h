@@ -58,7 +58,8 @@ private:
     void Report(QtCommon::SaveBackups::PlayReport report, bool before);
 
     std::shared_ptr<QtCommon::SaveBackups::PlaySession> session;
-    std::weak_ptr<QtCommon::SaveBackups::PlaySession> last_session;
+    /// The last one at the end. Their backups may still run.
+    std::vector<std::weak_ptr<QtCommon::SaveBackups::PlaySession>> ended_sessions;
     std::shared_future<void> last_copied;
     QThreadPool pool;
     int tasks = 0;
