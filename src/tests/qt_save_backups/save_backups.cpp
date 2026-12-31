@@ -12,6 +12,7 @@
 #include <map>
 #include <optional>
 #include <random>
+#include <set>
 #include <string>
 #include <thread>
 
@@ -453,6 +454,37 @@ private slots:
         QCOMPARE(Leftovers(*world), QStringList{});
     }
 
+    void repairHoldsTheBackupItReliesOn() {
+        WriteOldSave(save.path);
+        QVERIFY(!Backups::BackUp(world->folders, save, {}).error);
+        WriteNewSave(save.path);
+        QCOMPARE(RunUntil(QStringLiteral("restore"), root, QStringLiteral("moved the old save")),
+                 9);
+        const auto safety = Backups::Latest(world->folders, save.key)->id;
+        WriteFile(save.path / "played.sav", "since then");
+        std::thread other;
+        bool there = false;
+        Files::SetStepHookForTest([&](std::string_view step) {
+            if (step != "repair removes the old save") {
+                return;
+            }
+            std::atomic_bool ended{false};
+            other = std::thread([&] {
+                void(Backups::Remove(world->folders, save, safety));
+                ended = true;
+            });
+            for (int i = 0; i < 50 && !ended; ++i) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(10));
+            }
+            there = fs::exists(Archive(safety));
+        });
+        QVERIFY(Files::Repair(world->folders.state).empty());
+        QVERIFY(other.joinable());
+        other.join();
+        QVERIFY(there);
+        QCOMPARE(Leftovers(*world), QStringList{});
+    }
+
     void stoppedRepairNeverPutsBackAPart() {
         WriteOldSave(save.path);
         QVERIFY(!Backups::BackUp(world->folders, save, {}).error);
@@ -576,6 +608,42 @@ private slots:
         }
         // The ZIP, its three folders, the record twice with its folder, and the swap itself.
         QVERIFY(failures >= 6);
+    }
+
+    /// A new folder is gone after a power cut if the one it is in wasn't synced.
+    void newFoldersLast() {
+        const Backups::Folders folders{root / "user" / "state", root / "drive" / "backups"};
+        fs::create_directories(folders.backups);
+        WriteOldSave(save.path);
+        const auto id = Backups::BackUp(folders, save, {}).version->id;
+        std::set<fs::path> synced;
+        Files::SetSyncHookForTest([&](const fs::path& path, bool folder) {
+            if (folder) {
+                synced.insert(path);
+            }
+            return 0;
+        });
+        std::set<fs::path> before_change;
+        Files::SetStepHookForTest([&](std::string_view step) {
+            if (step == "moved the old save" || step == "unpacked the version") {
+                before_change = synced;
+            }
+        });
+        const auto versions = Archive(id, folders).parent_path();
+        QVERIFY(!Backups::Delete(folders, save, Keep).error);
+        for (const auto& folder :
+             {versions, versions.parent_path(), folders.backups, root / "drive",
+              folders.state / "unfinished", folders.state, root / "user"}) {
+            QVERIFY2(before_change.contains(folder), folder.string().c_str());
+        }
+
+        fs::remove_all(world->saves / "user");
+        synced.clear();
+        QVERIFY(!Backups::Restore(folders, save, id, Keep).error);
+        for (auto folder = save.path.parent_path(); folder != root; folder = folder.parent_path()) {
+            QVERIFY2(before_change.contains(NativePath(folder, PathUsage::Tree)),
+                     folder.string().c_str());
+        }
     }
 
     void foldersThatCantBeSynced() {
@@ -947,6 +1015,34 @@ private slots:
         QVERIFY(before.failed.front().second.code == ErrorCode::BackupFolderMissing);
         QCOMPARE(after.failed.size(), std::size_t{1});
         QVERIFY(!fs::exists(world->folders.backups));
+    }
+
+    void gameWithoutLocksWarnsThePlayer() {
+        WriteOldSave(save.path);
+        fs::remove_all(world->folders.state);
+        WriteFile(world->folders.state, "not a folder");
+        std::vector<Backups::Error> told;
+        for (const bool from_home_menu : {false, true}) {
+            for (const bool back_up : {true, false}) {
+                auto options = SessionOptions();
+                options.title_id = from_home_menu ? 0x0100000000001000 : save.key.title_id;
+                options.back_up = back_up;
+                options.before = [&told](const Backups::PlayReport& report) {
+                    for (const auto& [which, error] : report.failed) {
+                        told.push_back(error);
+                    }
+                };
+                std::unique_ptr<Backups::PlaySession> session;
+                QVERIFY(!Backups::PlaySession::Begin(std::move(options), {}, session));
+                if (from_home_menu) {
+                    session->AddTitle(save.key.title_id);
+                }
+                QVERIFY(session->WaitForCopy({}));
+                QCOMPARE(told.size(), std::size_t{back_up ? 1U : 0U});
+                QVERIFY(told.empty() || told.front().code == ErrorCode::WriteFailed);
+                told.clear();
+            }
+        }
     }
 
     void slowCopyIsGivenUp() {
@@ -1424,7 +1520,11 @@ private:
     }
 
     fs::path Archive(const std::string& id) const {
-        for (const auto& entry : fs::recursive_directory_iterator(world->folders.backups)) {
+        return Archive(id, world->folders);
+    }
+
+    static fs::path Archive(const std::string& id, const Backups::Folders& folders) {
+        for (const auto& entry : fs::recursive_directory_iterator(folders.backups)) {
             if (entry.path().filename() == id + ".zip") {
                 return entry.path();
             }

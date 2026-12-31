@@ -116,6 +116,9 @@ bool IsSafeRelative(std::string_view path);
 /// Waits until the disk has a file or the entries of a folder. True as well where the file system
 /// can't do that for folders: there a power cut right after a change can still undo it.
 bool Sync(const std::filesystem::path& path, bool folder);
+/// The same for a folder and that many folders above it. A new folder only lasts with the one it
+/// is in.
+bool SyncFolders(std::filesystem::path folder, int above);
 bool WriteDurably(const std::filesystem::path& path, std::string_view text);
 
 /// Held by this process until it is destroyed or the process ends, however it ends.
@@ -165,6 +168,10 @@ struct ChangeLock {
 };
 Error TakeChangeLock(const std::filesystem::path& state, u64 title_id, ChangeLock& out);
 
+/// Held to add, change or remove versions of one save, or to rely on one.
+Error LockVersions(const std::filesystem::path& state, const SaveKey& key, FileLock& out,
+                   std::chrono::milliseconds wait, const std::atomic_bool* cancel = nullptr);
+
 /// Puts a new folder in the place of a save, or removes the save. The caller holds the lock.
 class Replacement final {
 public:
@@ -192,7 +199,7 @@ private:
     std::filesystem::path staging;
     std::filesystem::path old;
     std::filesystem::path backup;
-    u64 title_id = 0;
+    SaveKey key;
     Tree current;
     bool remove = false;
     bool active = false;

@@ -155,7 +155,7 @@ fs::path JournalFolder(const fs::path& state) {
 }
 
 struct Journal {
-    u64 title_id = 0;
+    SaveKey key;
     fs::path live;
     fs::path staging;
     fs::path old;
@@ -202,7 +202,7 @@ std::optional<Journal> ReadJournal(const fs::path& path) {
         LOG_WARNING(Frontend, "Incomplete save change record '{}'", Text(path));
     }
     return Journal{
-        .title_id = ParseTitle(text("title")),
+        .key = {ParseTitle(text("title")), text("owner")},
         .live = FromUtf8(text("live")),
         .staging = FromUtf8(text("staging")),
         .old = FromUtf8(text("old")),
@@ -226,7 +226,7 @@ bool MarkChecked(const fs::path& path) {
 }
 
 /// True once the save is whole and in its place, and nothing is left beside it.
-bool RepairOne(const fs::path& path, const Journal& journal) {
+bool RepairOne(const fs::path& state, const fs::path& path, const Journal& journal) {
     std::error_code ec;
     if (!fs::is_directory(NativePath(journal.live.parent_path()), ec)) {
         // The drive with the saves is not there now.
@@ -255,6 +255,8 @@ bool RepairOne(const fs::path& path, const Journal& journal) {
     }
     // Only a checked delete goes on. Half of `old` may be gone by then.
     const bool put_back = !has_live && has_old && !(journal.remove && journal.checked);
+    // Nobody removes the backup between the look at it and the end of the old save.
+    FileLock versions;
     if (put_back) {
         if (!Rename(journal.old, journal.live)) {
             return false;
@@ -262,6 +264,9 @@ bool RepairOne(const fs::path& path, const Journal& journal) {
     } else if (has_old) {
         Tree tree;
         const bool had_progress = Scan(journal.old, tree) || !tree.IsEmpty();
+        if (had_progress && LockVersions(state, journal.key, versions, std::chrono::seconds(3))) {
+            return false;
+        }
         if (had_progress && !(in_backup && Exists(journal.backup))) {
             LOG_ERROR(Frontend, "Keeping '{}': no backup has it", Text(journal.old));
             return false;
@@ -560,6 +565,16 @@ bool Sync(const fs::path& path, bool folder) {
 #endif
 }
 
+bool SyncFolders(fs::path folder, int above) {
+    for (; above >= 0; --above) {
+        if (!Sync(folder, true)) {
+            return false;
+        }
+        folder = folder.parent_path();
+    }
+    return true;
+}
+
 bool WriteDurably(const fs::path& path, std::string_view text) {
     auto temporary = path;
     temporary += ".new";
@@ -692,6 +707,16 @@ Error TakeChangeLock(const fs::path& state, u64 title_id, ChangeLock& out) {
     return {};
 }
 
+Error LockVersions(const fs::path& state, const SaveKey& key, FileLock& out,
+                   std::chrono::milliseconds wait, const std::atomic_bool* cancel) {
+    const auto path = state / "locks" / fmt::format("{:016X}-{}.versions", key.title_id, key.owner);
+    const auto outcome = out.TryFor(path, true, wait, cancel);
+    if (outcome == FileLock::Outcome::Locked) {
+        return {};
+    }
+    return {cancel != nullptr && *cancel ? ErrorCode::Cancelled : ErrorCode::Busy, path};
+}
+
 Replacement::~Replacement() {
     if (!active) {
         return;
@@ -710,7 +735,8 @@ Replacement::~Replacement() {
 bool Replacement::WriteRecord(bool checked) const {
     const nlohmann::json record{
         {"action", remove ? "remove" : "replace"},
-        {"title", fmt::format("{:016X}", title_id)},
+        {"title", fmt::format("{:016X}", key.title_id)},
+        {"owner", key.owner},
         {"live", Text(live)},
         {"staging", Text(staging)},
         {"old", Text(old)},
@@ -725,7 +751,7 @@ Error Replacement::Begin(const fs::path& state, const Save& save, const fs::path
                          const Tree& current_, bool remove_) {
     std::error_code ec;
     backup = backup_;
-    title_id = save.key.title_id;
+    key = save.key;
     current = current_;
     live = Host(save.path);
     remove = remove_;
@@ -736,8 +762,19 @@ Error Replacement::Begin(const fs::path& state, const Save& save, const fs::path
             return {ErrorCode::SaveFolderMissing, save.path};
         }
     } else {
-        fs::create_directories(live.parent_path(), ec);
+        const auto parent = live.parent_path();
+        int missing = 0;
+        for (auto at = parent; !at.empty() && !Exists(at); at = at.parent_path()) {
+            ++missing;
+        }
+        fs::create_directories(parent, ec);
         if (ec) {
+            return {ErrorCode::WriteFailed, save.path};
+        }
+        if (missing > 0 && !SyncFolders(parent, missing)) {
+            for (auto at = parent; missing > 0; --missing, at = at.parent_path()) {
+                fs::remove(at, ec);
+            }
             return {ErrorCode::WriteFailed, save.path};
         }
     }
@@ -750,7 +787,7 @@ Error Replacement::Begin(const fs::path& state, const Save& save, const fs::path
     }
 
     fs::create_directories(NativePath(journal.parent_path()), ec);
-    if (!WriteRecord(false)) {
+    if (!SyncFolders(state, 1) || !WriteRecord(false)) {
         return {ErrorCode::WriteFailed, journal};
     }
     active = true;
@@ -817,13 +854,13 @@ std::vector<u64> Repair(const fs::path& state) {
     ForEachJournal(state, [&](const fs::path& path, const Journal& journal) {
         ReachedStep("found a record");
         ChangeLock lock;
-        if (TakeChangeLock(state, journal.title_id, lock)) {
+        if (TakeChangeLock(state, journal.key.title_id, lock)) {
             return;
         }
         // Another window may have finished this change and stopped in a new one meanwhile.
         const auto now = ReadJournal(path);
-        if (now && !RepairOne(path, *now) && IsMissing(*now)) {
-            unfinished.push_back(now->title_id);
+        if (now && !RepairOne(state, path, *now) && IsMissing(*now)) {
+            unfinished.push_back(now->key.title_id);
         }
     });
     return unfinished;
@@ -832,8 +869,8 @@ std::vector<u64> Repair(const fs::path& state) {
 Error RepairTitle(const fs::path& state, u64 title_id) {
     Error error;
     ForEachJournal(state, [&](const fs::path& path, const Journal& journal) {
-        if (BaseTitle(journal.title_id) == BaseTitle(title_id) && !RepairOne(path, journal) &&
-            IsMissing(journal)) {
+        if (BaseTitle(journal.key.title_id) == BaseTitle(title_id) &&
+            !RepairOne(state, path, journal) && IsMissing(journal)) {
             error = {ErrorCode::Unfinished, journal.live};
         }
     });

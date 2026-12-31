@@ -156,6 +156,8 @@ private:
     };
 
     explicit PlaySession(Options options);
+    /// Lets the player know that this game gets no backups.
+    void TellUnprotected(u64 title_id, const Error& error);
     Launch& Start(u64 title_id, FrontendCommon::SaveFiles::GameLock lock);
     void BackUpBefore(Launch& launch);
     bool WaitFor(Launch& launch, std::chrono::milliseconds limit, std::stop_token stop);
