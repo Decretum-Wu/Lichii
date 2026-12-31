@@ -93,6 +93,46 @@ InputCommon::MouseButton GRenderWindow::QtButtonToMouseButton(Qt::MouseButton) {
 
 namespace {
 
+struct ProfileTestContext {
+    bool Initialize() {
+        using namespace Common::FS;
+        if (!temp.isValid()) {
+            return false;
+        }
+        const auto root = QDir(temp.path()).filesystemPath();
+        if (!std::filesystem::create_directories(root / "config")) {
+            return false;
+        }
+        SetEdenPath(EdenPath::EdenDir, root);
+        SetEdenPath(EdenPath::ConfigDir, root / "config");
+        ProfileMigration::MarkFresh(FrontendCommon::ProfileImportStateDirectory());
+        Settings::SetConfiguringGlobal(true);
+        input.Initialize();
+        initialized = true;
+        return true;
+    }
+
+    ~ProfileTestContext() {
+        using namespace Common::FS;
+        if (initialized) {
+            input.Shutdown();
+        }
+        Settings::SetConfiguringGlobal(configuring_global);
+        Settings::RestoreGlobalState(false);
+        Settings::values.players = saved;
+        SetEdenPath(EdenPath::EdenDir, eden);
+        SetEdenPath(EdenPath::ConfigDir, config);
+    }
+
+    QTemporaryDir temp;
+    const std::filesystem::path eden = Common::FS::GetEdenPath(Common::FS::EdenPath::EdenDir);
+    const std::filesystem::path config = Common::FS::GetEdenPath(Common::FS::EdenPath::ConfigDir);
+    const decltype(Settings::values.players) saved = Settings::values.players;
+    const bool configuring_global = Settings::IsConfiguringGlobal();
+    InputCommon::InputSubsystem input;
+    bool initialized = false;
+};
+
 QAbstractButton* FindButton(QWidget& parent, const QString& text) {
     for (auto* button : parent.findChildren<QAbstractButton*>()) {
         if (button->isVisible() && (button->text() == text || button->accessibleName() == text)) {
@@ -367,32 +407,10 @@ private slots:
 
     void ControlsRemembersSelectedProfile() {
         QFETCH(bool, running);
-        using namespace Common::FS;
-        QTemporaryDir temp;
-        QVERIFY(temp.isValid());
-        const auto root = QDir(temp.path()).filesystemPath();
-        const auto eden = GetEdenPath(EdenPath::EdenDir);
-        const auto config = GetEdenPath(EdenPath::ConfigDir);
+        ProfileTestContext context;
+        QVERIFY(context.Initialize());
         auto& players = Settings::values.players;
-        const auto saved = players;
-        const bool configuring_global = Settings::IsConfiguringGlobal();
-        SCOPE_EXIT {
-            Settings::SetConfiguringGlobal(configuring_global);
-            Settings::RestoreGlobalState(false);
-            players = saved;
-            SetEdenPath(EdenPath::EdenDir, eden);
-            SetEdenPath(EdenPath::ConfigDir, config);
-        };
-        QVERIFY(std::filesystem::create_directories(root / "config"));
-        SetEdenPath(EdenPath::EdenDir, root);
-        SetEdenPath(EdenPath::ConfigDir, root / "config");
-        ProfileMigration::MarkFresh(FrontendCommon::ProfileImportStateDirectory());
-        Settings::SetConfiguringGlobal(true);
-        InputCommon::InputSubsystem input;
-        input.Initialize();
-        SCOPE_EXIT {
-            input.Shutdown();
-        };
+        auto& input = context.input;
         Core::System system;
         QtConfig global;
         InputProfiles profiles;
@@ -464,6 +482,131 @@ private slots:
         Settings::RestoreGlobalState(running);
         QCOMPARE(controller->GetButtonParam(Settings::NativeButton::A).Get("code", 0),
                  int(running ? Qt::Key_D : Qt::Key_C));
+    }
+
+    void GlobalControlsPreserveUneditedGameBindings() {
+        ProfileTestContext context;
+        QVERIFY(context.Initialize());
+        auto& players = Settings::values.players;
+        auto& input = context.input;
+        Core::System system;
+        QtConfig global;
+        InputProfiles profiles;
+        auto& defaults = players.GetValue(true);
+        constexpr auto a = Settings::NativeButton::A;
+        constexpr auto b = Settings::NativeButton::B;
+        defaults[0].buttons[a] = InputCommon::GenerateKeyboardParam(Qt::Key_E);
+        defaults[0].buttons[b] = InputCommon::GenerateKeyboardParam(Qt::Key_F);
+        const auto stick = defaults[0].analogs[0];
+        const auto motion = defaults[0].motions[0];
+        defaults[1].buttons[a] = InputCommon::GenerateKeyboardParam(Qt::Key_G);
+        defaults[1].connected = true;
+        QVERIFY(profiles.CreateProfile("Named", 0));
+        global.SaveAllValues();
+        {
+            QtConfig game{"game", Config::ConfigType::PerGameConfig};
+            auto& first = players.GetValue()[0];
+            first.profile_name = "Named";
+            first.buttons[a] = InputCommon::GenerateKeyboardParam(Qt::Key_H);
+            first.buttons[b] = InputCommon::GenerateKeyboardParam(Qt::Key_I);
+            first.analogs[0] = InputCommon::GenerateAnalogParamFromKeys(
+                Qt::Key_I, Qt::Key_K, Qt::Key_J, Qt::Key_L, Qt::Key_Control, 0.3f);
+            first.motions[0] = InputCommon::GenerateKeyboardParam(Qt::Key_M);
+            game.SaveAllValues();
+        }
+        system.HIDCore().ReloadInputDevices();
+        auto* p1 = system.HIDCore().GetEmulatedControllerByIndex(0);
+        auto* p2 = system.HIDCore().GetEmulatedControllerByIndex(1);
+        const auto code = [](const std::string& binding) {
+            return Common::ParamPackage{binding}.Get("code", 0);
+        };
+        for (int visit = 0; visit < 4; ++visit) {
+            ConfigureInputPlayer first(nullptr, 0, nullptr, &input, &profiles, system.HIDCore(),
+                                       true);
+            ConfigureInputPlayer second(nullptr, 1, nullptr, &input, &profiles, system.HIDCore(),
+                                        true);
+            if (visit == 1 || visit == 2) {
+                p1->SetButtonParam(
+                    a, Common::ParamPackage{InputCommon::GenerateKeyboardParam(Qt::Key_J)});
+                p2->SetButtonParam(
+                    a, Common::ParamPackage{InputCommon::GenerateKeyboardParam(Qt::Key_U)});
+            }
+            if (visit == 1) {
+                first.RestoreConfiguration();
+                second.RestoreConfiguration();
+            } else {
+                first.ApplyConfiguration();
+                second.ApplyConfiguration();
+                defaults[0].vibration_strength = 78;
+                global.SaveAllValues();
+            }
+            QCOMPARE(code(defaults[0].buttons[a]), int(visit < 2 ? Qt::Key_E : Qt::Key_J));
+            QCOMPARE(code(defaults[0].buttons[b]), int{Qt::Key_F});
+            QCOMPARE(defaults[0].analogs[0], stick);
+            QCOMPARE(defaults[0].motions[0], motion);
+            QCOMPARE(code(defaults[1].buttons[a]), int(visit < 2 ? Qt::Key_G : Qt::Key_U));
+            QCOMPARE(p1->GetButtonParam(a).Get("code", 0), int(visit < 2 ? Qt::Key_H : Qt::Key_J));
+            QCOMPARE(p1->GetButtonParam(b).Get("code", 0), int{Qt::Key_I});
+            QCOMPARE(p2->GetButtonParam(a).Get("code", 0), int(visit < 2 ? Qt::Key_G : Qt::Key_U));
+            QCOMPARE(players.GetValue()[0].vibration_strength, 78);
+            QCOMPARE(players.GetValue()[0].profile_name, std::string{"Named"});
+        }
+        Settings::RestoreGlobalState(false);
+        system.HIDCore().ReloadInputDevices();
+        QCOMPARE(p1->GetButtonParam(b).Get("code", 0), int{Qt::Key_F});
+        QtConfig reloaded;
+        QCOMPARE(code(defaults[0].buttons[a]), int{Qt::Key_J});
+        QCOMPARE(code(defaults[0].buttons[b]), int{Qt::Key_F});
+        QCOMPARE(code(defaults[1].buttons[a]), int{Qt::Key_U});
+        QtConfig game{"game", Config::ConfigType::PerGameConfig};
+        QCOMPARE(code(players.GetValue()[0].buttons[a]), int{Qt::Key_H});
+        QCOMPARE(code(players.GetValue()[0].buttons[b]), int{Qt::Key_I});
+        QCOMPARE(code(players.GetValue()[1].buttons[a]), int{Qt::Key_U});
+    }
+
+    void SaveProfileKeepsCancelBaseline_data() {
+        QTest::addColumn<bool>("handheld");
+        QTest::newRow("player one") << false;
+        QTest::newRow("handheld") << true;
+    }
+
+    void SaveProfileKeepsCancelBaseline() {
+        QFETCH(bool, handheld);
+        ProfileTestContext context;
+        QVERIFY(context.Initialize());
+        auto& players = Settings::values.players;
+        auto& input = context.input;
+        Core::System system;
+        QtConfig global;
+        InputProfiles profiles;
+        constexpr auto a = Settings::NativeButton::A;
+        auto& first = players.GetValue()[0];
+        first.buttons[a] = InputCommon::GenerateKeyboardParam(Qt::Key_J);
+        first.controller_type = Settings::ControllerType::LeftJoycon;
+        QVERIFY(profiles.CreateProfile("Preview", 0));
+        first.connected = !handheld;
+        first.controller_type = Settings::ControllerType::ProController;
+        auto& active = players.GetValue()[handheld ? 8 : 0];
+        if (handheld) {
+            active.connected = true;
+            active.controller_type = Settings::ControllerType::Handheld;
+        }
+        active.buttons[a] = InputCommon::GenerateKeyboardParam(Qt::Key_E);
+        system.HIDCore().ReloadInputDevices();
+        auto* pad = system.HIDCore().GetEmulatedControllerByIndex(handheld ? 8 : 0);
+        ConfigureInputPlayer page(nullptr, 0, nullptr, &input, &profiles, system.HIDCore(), false);
+        auto* combo = page.findChild<QComboBox*>(QStringLiteral("comboProfiles"));
+        auto* save = page.findChild<QPushButton*>(QStringLiteral("buttonProfilesSave"));
+        QVERIFY(combo && save);
+        Spotlight::SettingsPage::SetComboIndex(combo, 0);
+        QCOMPARE(pad->GetButtonParam(a).Get("code", 0), int{Qt::Key_J});
+        if (handheld) {
+            QCOMPARE(pad->GetNpadStyleIndex(true), Core::HID::NpadStyleIndex::Handheld);
+        }
+        save->click();
+        page.RestoreConfiguration();
+        QCOMPARE(pad->GetButtonParam(a).Get("code", 0), int{Qt::Key_E});
+        QVERIFY(first.profile_name.empty());
     }
 
     void MousePanningUsesPendingMouseMode_data() {

@@ -146,7 +146,9 @@ private:
 
     /// Load configuration settings.
     void LoadConfiguration();
-    void SaveControllerConfiguration();
+    void SaveControllerConfiguration(std::size_t index);
+    enum class ProfileAction { Create, Load, Save };
+    bool RunProfileAction(ProfileAction action, const std::string& name);
 
     /// Called when the button was pressed.
     void HandleClick(QPushButton* button, std::size_t button_id,
