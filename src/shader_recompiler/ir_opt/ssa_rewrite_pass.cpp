@@ -24,6 +24,7 @@
 #include <variant>
 #include <vector>
 
+#include <boost/container/flat_map.hpp>
 #include <boost/container/small_vector.hpp>
 
 #include "shader_recompiler/frontend/ir/basic_block.h"
@@ -197,7 +198,12 @@ public:
                     IR::Inst* phi{&*block->PrependNewInst(block->begin(), IR::Opcode::Phi)};
                     phi->SetFlags(IR::TypeOf(UndefOpcode(variable)));
 
-                    incomplete_phis[block].insert_or_assign(variable, phi);
+                    auto& phis{incomplete_phis[block]};
+                    if (const auto it{phis.find(variable)}; it != phis.end()) {
+                        it->second = phi;
+                    } else {
+                        phis.emplace(variable, phi);
+                    }
                     stack.back().result = IR::Value{&*phi};
                 } else if (const std::span imm_preds = block->ImmPredecessors();
                            imm_preds.size() == 1) {
@@ -367,7 +373,8 @@ private:
     }
 
     // TODO: Windows dies with stack exhaustion?
-    std::unordered_map<IR::Block*, std::map<Variant, IR::Inst*>> incomplete_phis;
+    Common::unordered_map<IR::Block*, boost::container::flat_map<Variant, IR::Inst*>>
+        incomplete_phis;
     DefTable current_def;
     // ReadVariable never nests, so its walk stack can be shared
     std::vector<ReadState> read_stack;
