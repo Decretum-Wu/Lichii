@@ -58,6 +58,7 @@
 #include "lichii/nup_dialogs.h"
 #include "lichii/pc_trial.h"
 #include "lichii/recommended_settings_dialog.h"
+#include "lichii/save_manager.h"
 #include "lichii/save_recovery_dialog.h"
 #include "lichii/settings_transfer_dialog.h"
 #include "lichii/util/settings_archive.h"
@@ -814,6 +815,7 @@ MainWindow::MainWindow(bool has_broken_vulkan)
 
     // The config decides which NAND holds the users, so they are read again now that it is loaded.
     QtCommon::system->GetProfileManager().ResetUserSaveFile();
+    save_manager->Start();
     SaveRecoveryDialog::Run(this);
 
     if (Settings::values.use_dev_keys.GetValue()) {
@@ -1404,6 +1406,31 @@ void MainWindow::InitializeWidgets() {
                                                          : Hint::Kind::Screenshot,
                                  this);
     connect(this, &MainWindow::EmulationStopping, screenshot_notice, &QWidget::hide);
+    save_notice = new Hint(screenshot_notice->isWindow() ? Hint::Kind::Screenshot
+                                                         : Hint::Kind::EmbeddedScreenshot,
+                           this);
+    save_manager = new SaveManager(this);
+    connect(save_manager, &SaveManager::PlayBackupFinished, this,
+            [this](const QtCommon::SaveBackups::PlayReport& report, bool before) {
+                const auto reason = report.failed.empty()
+                                        ? QString{}
+                                        : SaveManager::Explain(report.failed.front().second);
+                if (!isVisible() || (reason.isEmpty() && (before || report.made.empty()))) {
+                    return;
+                }
+                if (!before) {
+                    save_notice->ShowSaveBackup(this, reason);
+                } else if (render_window->isVisible()) {
+                    save_notice->ShowSaveBackup(render_window, reason);
+                } else {
+                    save_warning = reason;
+                }
+            });
+    connect(save_manager, &SaveManager::Idle, this, [this] {
+        if (close_pending) {
+            close();
+        }
+    });
     bug_reporter = new BugReporter(
         *QtCommon::system, render_window, this, AutomaticReportsAnswer(),
         UISettings::values.update_channel.GetValue() == Settings::UpdateChannel::Nightly);
@@ -1605,6 +1632,9 @@ void MainWindow::InitializeWidgets() {
             render_window->setFocus();
             OnToggleStatusBar();
             UpdateOnlineSpeedLock();
+            if (!save_warning.isEmpty()) {
+                save_notice->ShowSaveBackup(render_window, std::exchange(save_warning, {}));
+            }
         }
     });
 
@@ -3716,11 +3746,19 @@ void MainWindow::BootGame(const QString& filename, Service::AM::FrontendAppletPa
                               device < vk_device_records.size() ? vk_device_records[device].name
                                                                 : std::string{});
     }
+    save_warning.clear();
+    if (const auto reason = save_manager->BeginPlay(title_id); !reason.isEmpty()) {
+        bug_reporter->ClearGame();
+        Spotlight::StartupPrompt::Notify(this, Spotlight::StartupPrompt::Tone::Warning,
+                                         tr("The save isn't ready"), reason);
+        return;
+    }
     QElapsedTimer load_timer;
     load_timer.start();
     refused_guest_memory = Common::HostMemory::RefusedCommits();
     if (!LoadROM(filename, params)) {
         bug_reporter->ClearGame();
+        save_manager->AbortPlay();
         LOG_ERROR(Frontend, "Core load failed: elapsed_ms={}", load_timer.elapsed());
         return;
     }
@@ -3816,6 +3854,12 @@ void MainWindow::BootGame(const QString& filename, Service::AM::FrontendAppletPa
 
     // Create and start the emulation thread
     QtCommon::emu_thread = std::make_unique<EmuThread>();
+    QtCommon::emu_thread->SetBeforeGame([saves = save_manager->Session()](std::stop_token stop) {
+        QElapsedTimer waited;
+        waited.start();
+        const bool copied = saves->WaitForCopy(std::chrono::seconds(10), stop);
+        LOG_INFO(Frontend, "Waited {} ms for the save copy: ready={}", waited.elapsed(), copied);
+    });
     emit EmulationStarting();
     QtCommon::emu_thread->start();
 
@@ -3844,14 +3888,19 @@ void MainWindow::BootGame(const QString& filename, Service::AM::FrontendAppletPa
         render_window->Exit();
     });
 
-    QtCommon::system->RegisterApplicationChangedCallback([this](u64 changed_program_id) {
-        if (QtCommon::emu_thread)
-            QtCommon::emu_thread->RequestDiskShaderCacheReload(changed_program_id);
+    QtCommon::system->RegisterApplicationChangedCallback(
+        [this, weak_saves = std::weak_ptr{save_manager->Session()}](u64 changed_program_id) {
+            if (QtCommon::emu_thread)
+                QtCommon::emu_thread->RequestDiskShaderCacheReload(changed_program_id);
+            if (const auto saves = weak_saves.lock(); saves && changed_program_id != 0) {
+                saves->AddTitle(changed_program_id);
+            }
 
-        QMetaObject::invokeMethod(
-            this, [this, changed_program_id] { this->OnApplicationChanged(changed_program_id); },
-            Qt::QueuedConnection);
-    });
+            QMetaObject::invokeMethod(
+                this,
+                [this, changed_program_id] { this->OnApplicationChanged(changed_program_id); },
+                Qt::QueuedConnection);
+        });
 
     connect(render_window, &GRenderWindow::Closed, this, &MainWindow::OnStopGame);
     connect(render_window, &GRenderWindow::MouseActivity, this, &MainWindow::OnMouseActivity);
@@ -4165,6 +4214,7 @@ void MainWindow::OnEmulationStopped() {
         QtCommon::emu_thread->wait();
         QtCommon::emu_thread.reset();
     }
+    save_manager->EndPlay();
 
     if (shutdown_dialog) {
         shutdown_dialog->deleteLater();
@@ -9301,6 +9351,17 @@ void MainWindow::closeEvent(QCloseEvent* event) {
         }
         if (OnShutdownBegin()) {
             OnShutdownBeginDialog({});
+        }
+        return;
+    }
+    if (save_manager->IsBusy()) {
+        LOG_INFO(Frontend, "Waiting for a save backup before closing");
+        event->ignore();
+        if (!shutdown_dialog) {
+            shutdown_dialog =
+                new Spotlight::StoppingOverlay(render_window, tr("Lichii closes when it is done"),
+                                               this, tr("Backing up your save…"));
+            QTimer::singleShot(30000, save_manager, &SaveManager::Cancel);
         }
         return;
     }

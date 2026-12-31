@@ -80,6 +80,7 @@ class QMenu;
 class QHBoxLayout;
 class WaitTreeWidget;
 class PerformanceOverlay;
+class SaveManager;
 namespace Spotlight {
 class FullscreenHint;
 class InGameBar;
@@ -700,6 +701,10 @@ private:
     BugReporter* bug_reporter{};
     PerformanceOverlay* perf_overlay = nullptr;
     Spotlight::FullscreenHint* screenshot_notice = nullptr;
+    Spotlight::FullscreenHint* save_notice = nullptr;
+    SaveManager* save_manager = nullptr;
+    /// Shown when the loading screen is gone.
+    QString save_warning;
 #ifdef HAS_RESHADE
     ConfigurePostProcessing* post_processing_dialog = nullptr;
 #endif
