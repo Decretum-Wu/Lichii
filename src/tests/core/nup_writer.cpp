@@ -2874,6 +2874,88 @@ TEST_CASE("NUP mounts sibling program/1/romfs when exefs_dir already points to p
     CHECK(Read(tree->GetFile("dummy.bin")) == "dummy");
 }
 
+TEST_CASE("NUP mounts the romfs beside a base program's ExeFS", "[nup][boot-inputs]") {
+    constexpr u64 Switch1Id = 0x0100ABCD00010000ULL;
+    constexpr u64 EditionId = 0x0400ABCD00010001ULL;
+    TempDir t;
+    const auto root = t.path / "Game";
+    std::string main(0x100, '\0');
+    main.replace(0, 4, "NSO0");
+    main[0x40] = '0';
+    Put(root / "base/exefs/main", main);
+    Put(root / "base/exefs/main.npdm", BootNpdm(Switch1Id, false));
+    Put(root / "base/romfs/game.bin", "game data");
+    main[0x40] = '1';
+    Put(root / "updates/65536/program/1/exefs/main", main);
+    Put(root / "updates/65536/program/1/exefs/main.npdm", BootNpdm(EditionId, true));
+    Put(root / "updates/65536/program/1/romfs/Empty", "empty");
+    Put(root / "dlc/0100ABCD00011001/0/romfs/addon.bin", "addon data");
+
+    const auto archive = t.path / "Game.nup";
+    REQUIRE(FileSys::Nup::PackDump(root, archive) == FileSys::Nup::PackResult::Success);
+
+    FileSys::RealVfsFilesystem vfs;
+    FileSys::NupContainer packed{vfs.OpenFile(archive.string(), FileSys::OpenMode::Read)};
+    REQUIRE(packed.GetStatus() == Loader::ResultStatus::Success);
+    REQUIRE(packed.GetPackages().size() == 3);
+    const auto exefs_index = packed.FindPackageSubdirectoryIndex(1, "program/1/exefs");
+    REQUIRE(exefs_index.has_value());
+
+    // A multi-program Switch 2 Edition NUP: the Switch 2 program is a Base package that records
+    // program/1/exefs but no RomFS, while program/1/romfs sits next to that ExeFS.
+    const auto patched = PatchArchive(ReadAll(archive), [&](std::string& bytes, u64 toc) {
+        const auto edition = toc + 0x30 + 0x40;
+        SetLe(bytes, edition + 0x00, EditionId, 8);
+        SetLe(bytes, edition + 0x14, 0, 4);
+        bytes[edition + 0x18] = 0; // PackageKind::Base
+        SetLe(bytes, edition + 0x0C, *exefs_index, 4);
+        SetLe(bytes, edition + 0x10, 0xFFFFFFFFULL, 4);
+    });
+
+    FileSys::NupContainer container{patched};
+    REQUIRE(container.GetStatus() == Loader::ResultStatus::Success);
+    const auto& packages = container.GetPackages();
+    REQUIRE(packages.size() == 3);
+    CHECK(packages[1].kind == FileSys::NupContainer::PackageKind::Base);
+    CHECK(packages[1].title_id == EditionId);
+    CHECK(packages[1].version == 0);
+
+    Loader::AppLoader_NUP loader{patched};
+    u64 program_id{};
+    REQUIRE(loader.ReadProgramId(program_id) == Loader::ResultStatus::Success);
+    CHECK(program_id == EditionId);
+    std::string display_version;
+    (void)loader.ReadDisplayVersion(display_version);
+    CHECK(display_version.empty());
+
+    FileSys::VirtualFile romfs;
+    REQUIRE(loader.ReadRomFS(romfs) == Loader::ResultStatus::Success);
+    const auto tree = FileSys::ExtractRomFS(romfs);
+    REQUIRE(tree != nullptr);
+    REQUIRE(tree->GetFile("Empty") != nullptr);
+    CHECK(Read(tree->GetFile("Empty")) == "empty");
+
+    Core::System system{Service::Account::ProfileStorage::Scratch};
+    system.SetFilesystem(std::make_shared<FileSys::RealVfsFilesystem>());
+    system.SetContentProvider(std::make_unique<FileSys::ContentProviderUnion>());
+    FileSys::RomFSFactory factory{loader, system.GetContentProvider(),
+                                  system.GetFileSystemController()};
+    constexpr auto type = FileSys::ContentRecordType::Program;
+    const auto program0 = factory.OpenPatchedRomFSWithProgramIndex(EditionId, 0, type);
+    REQUIRE(program0 != nullptr);
+    const auto tree0 = FileSys::ExtractRomFS(program0);
+    REQUIRE(tree0 != nullptr);
+    REQUIRE(tree0->GetFile("game.bin") != nullptr);
+    CHECK(Read(tree0->GetFile("game.bin")) == "game data");
+    const auto program1 = factory.OpenPatchedRomFSWithProgramIndex(EditionId, 1, type);
+    REQUIRE(program1 != nullptr);
+    const auto tree1 = FileSys::ExtractRomFS(program1);
+    REQUIRE(tree1 != nullptr);
+    REQUIRE(tree1->GetFile("Empty") != nullptr);
+    CHECK(Read(tree1->GetFile("Empty")) == "empty");
+    CHECK(tree1->GetFile("game.bin") == nullptr);
+}
+
 TEST_CASE("Jamboree Edition starts its pipe launcher and follows ExecuteProgram",
           "[nup][boot-inputs][jamboree]") {
     constexpr u64 LauncherId = 0x0100965017338000ULL;

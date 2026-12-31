@@ -1041,6 +1041,7 @@ bool NupContainer::Parse() {
         return false;
     }
 
+    ResolveSiblingRomFS();
     for (auto& package : packages) {
         if (!ParseMeta(package)) {
             status = Loader::ResultStatus::ErrorNUPBadFormat;
@@ -1099,6 +1100,44 @@ bool NupContainer::ValidateDirTree() const {
         }
     }
     return true;
+}
+
+void NupContainer::ResolveSiblingRomFS() {
+    // Some packers record program/<index>/exefs of a Switch 2 Edition but not the romfs next to it.
+    // Updates pointing at one of those program paths already mount the sibling through
+    // embedded_program_path in SelectProgram.
+    const auto is_embedded_update = [this](const PackageInfo& package) {
+        if (package.kind != PackageKind::Update || package.exefs_dir == NoDir) {
+            return false;
+        }
+        for (const auto path : EditionProgramPaths) {
+            if (FindSubdirectoryIndex(package.root_dir, fmt::format("{}/exefs", path)) ==
+                package.exefs_dir) {
+                return true;
+            }
+        }
+        return false;
+    };
+    for (auto& package : packages) {
+        if (package.kind == PackageKind::Addon || package.exefs_dir == NoDir ||
+            package.romfs_dir != NoDir || is_embedded_update(package)) {
+            continue;
+        }
+        for (u32 parent = 0; parent < dirs.size(); ++parent) {
+            const auto siblings =
+                std::span{children}.subspan(dirs[parent].first_child, dirs[parent].child_count);
+            if (std::ranges::find(siblings, package.exefs_dir) == siblings.end()) {
+                continue;
+            }
+            const auto romfs = std::ranges::find_if(siblings, [this](u32 child) {
+                return child < dirs.size() && Common::ToLower(dirs[child].name) == "romfs";
+            });
+            if (romfs != siblings.end()) {
+                package.romfs_dir = *romfs;
+            }
+            break;
+        }
+    }
 }
 
 bool NupContainer::ParseMeta(PackageInfo& package) {
@@ -1647,12 +1686,8 @@ VirtualDir NupContainer::GetPackageDir(std::size_t package_index) {
     return BuildPackageDir(packages[package_index].root_dir, false);
 }
 
-std::optional<u32> NupContainer::FindPackageSubdirectoryIndex(std::size_t package_index,
-                                                              std::string_view path) const {
-    if (status != Loader::ResultStatus::Success || package_index >= packages.size()) {
-        return std::nullopt;
-    }
-    u32 index = packages[package_index].root_dir;
+std::optional<u32> NupContainer::FindSubdirectoryIndex(u32 root, std::string_view path) const {
+    u32 index = root;
     while (!path.empty()) {
         const auto separator = path.find('/');
         const auto name = path.substr(0, separator);
@@ -1678,6 +1713,14 @@ std::optional<u32> NupContainer::FindPackageSubdirectoryIndex(std::size_t packag
         path.remove_prefix(separator + 1);
     }
     return std::nullopt;
+}
+
+std::optional<u32> NupContainer::FindPackageSubdirectoryIndex(std::size_t package_index,
+                                                              std::string_view path) const {
+    if (status != Loader::ResultStatus::Success || package_index >= packages.size()) {
+        return std::nullopt;
+    }
+    return FindSubdirectoryIndex(packages[package_index].root_dir, path);
 }
 
 VirtualDir NupContainer::GetPackageSubdirectory(std::size_t package_index, std::string_view path) {
