@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "common/host_allocator.h"
 #include "common/literals.h"
 
 #include "common/memory_detect.h"
@@ -221,6 +222,7 @@ void Init(QWidget* root) {
 
     Common::Log::Initialize();
     Common::Log::Start();
+    Common::HostAllocatorInit();
 
     system->Initialize();
 #ifdef _WIN32
