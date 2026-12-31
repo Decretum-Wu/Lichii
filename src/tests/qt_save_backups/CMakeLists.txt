@@ -22,6 +22,7 @@ add_executable(save_manager_tests
 target_include_directories(save_manager_tests PRIVATE ../..)
 target_link_libraries(save_manager_tests PRIVATE
     qt_common frontend_common core common video_core Qt6::Core Qt6::Widgets Qt6::Test
+    ${PLATFORM_LIBRARIES}
 )
 # needed for vma
 if (NOT MSVC)
