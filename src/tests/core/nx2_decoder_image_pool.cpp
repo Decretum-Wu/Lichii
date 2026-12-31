@@ -90,6 +90,15 @@ TEST_CASE("NX2 movie decoder restarts catch-up even when a queued output resets 
     SECTION("Finalize") {
         call(115);
     }
+    SECTION("The queued acquisition follows a pause") {
+        advance(Service::Nx2MovieClock::PauseGap);
+    }
+    SECTION("A normal acquisition keeps the current catch-up attempt") {
+        REQUIRE(call(213) == 16'667'000U);
+        advance(64'000);
+        REQUIRE_FALSE(Access::DecodeNext(session, 50'001));
+        return;
+    }
     REQUIRE(call(213) == 16'667'000U);
     advance(64'000);
     REQUIRE(Access::DecodeNext(session, 50'001));

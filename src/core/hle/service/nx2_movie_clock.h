@@ -32,16 +32,18 @@ public:
     // move it: Kirby Air Riders takes a frame before it shows it and holds it until its own clock
     // reaches it, and following those acquires ran the clock ahead of the picture, so 563 of 588
     // frames came out late.
-    void Acquired(s64 now, u64 pts, s64 pause_end, u64 presents, s64 frame_interval = 0) {
+    bool Acquired(s64 now, u64 pts, s64 pause_end, u64 presents, s64 frame_interval = 0) {
         const s64 acquired_offset = now - static_cast<s64>(pts);
-        if (!offset || now - last_acquire > PauseGap || pause_end > last_acquire ||
-            pts < last_acquired_pts || acquired_offset - *offset > MaxCatchUp) {
+        const bool restart = !offset || now - last_acquire > PauseGap || pause_end > last_acquire ||
+                             pts < last_acquired_pts || acquired_offset - *offset > MaxCatchUp;
+        if (restart) {
             offset = acquired_offset;
         }
         last_acquire = now;
         last_acquired_pts = pts;
         last_acquire_presents = presents;
         last_acquire_interval = frame_interval > 0 ? frame_interval : 0;
+        return restart;
     }
 
     // Records the acquired frame's interval when the following frame is decoded while the client

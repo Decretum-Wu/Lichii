@@ -4280,9 +4280,13 @@ private:
             if (!m_outputs.empty()) {
                 output = m_outputs.front();
                 m_outputs.pop_front();
-                m_clock.Acquired(HostTimeUs(), output->pts, PauseEndUs(),
-                                 Core::g_nx2_present_count.load(std::memory_order_relaxed),
-                                 static_cast<s64>(output->frame_interval));
+                const bool restarted = m_clock.Acquired(
+                    HostTimeUs(), output->pts, PauseEndUs(),
+                    Core::g_nx2_present_count.load(std::memory_order_relaxed),
+                    static_cast<s64>(output->frame_interval));
+                if (restarted) {
+                    m_late_frames.Reset();
+                }
                 m_acquired_image = output->image;
             }
         }
