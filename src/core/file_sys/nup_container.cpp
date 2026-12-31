@@ -1118,6 +1118,36 @@ void NupContainer::ResolveSiblingRomFS() {
         }
         return false;
     };
+    const auto sibling_romfs = [this](std::span<const u32> siblings)
+        -> std::pair<bool, std::optional<u32>> {
+        std::optional<u32> exact;
+        bool ambiguous = false;
+        for (const u32 child : siblings) {
+            if (child >= dirs.size() || dirs[child].name != "romfs") {
+                continue;
+            }
+            if (!exact) {
+                exact = child;
+            } else if (*exact != child) {
+                ambiguous = true;
+            }
+        }
+        if (ambiguous || exact) {
+            return {ambiguous, exact};
+        }
+        std::optional<u32> folded;
+        for (const u32 child : siblings) {
+            if (child >= dirs.size() || Common::ToLower(dirs[child].name) != "romfs") {
+                continue;
+            }
+            if (!folded) {
+                folded = child;
+            } else if (*folded != child) {
+                ambiguous = true;
+            }
+        }
+        return {ambiguous, folded};
+    };
     for (auto& package : packages) {
         if (package.kind == PackageKind::Addon || package.exefs_dir == NoDir ||
             package.romfs_dir != NoDir || is_embedded_update(package)) {
@@ -1152,10 +1182,8 @@ void NupContainer::ResolveSiblingRomFS() {
                 continue;
             }
             found_parent = true;
-            const auto romfs = std::ranges::find_if(siblings, [this](u32 child) {
-                return child < dirs.size() && Common::ToLower(dirs[child].name) == "romfs";
-            });
-            if (romfs == siblings.end()) {
+            const auto [parent_ambiguous, romfs] = sibling_romfs(siblings);
+            if (parent_ambiguous || !romfs) {
                 ambiguous = true;
                 continue;
             }

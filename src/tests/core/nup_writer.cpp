@@ -3083,6 +3083,90 @@ TEST_CASE("NUP resolves a shared ExeFS only when its parents agree on romfs", "[
     }
 }
 
+TEST_CASE("NUP prefers an exact romfs sibling over case variants", "[nup]") {
+    constexpr u64 BaseId = 0x0100ABCD00010000ULL;
+    enum class Names { Exact, CaseOnly, Repeated };
+    Names names = Names::Exact;
+    SECTION("exact romfs wins over a case variant") {}
+    SECTION("case-only variants without an exact match stay unresolved") {
+        names = Names::CaseOnly;
+    }
+    SECTION("repeated references to one directory resolve") {
+        names = Names::Repeated;
+    }
+    TempDir t;
+    const auto root = t.path / "Game";
+    Put(root / "base/exefs/main", "base main");
+    Put(root / "base/exefs/main.npdm", Npdm(BaseId));
+    Put(root / "base/romfs/top.bin", "top romfs");
+    Put(root / "base/parent/exefs/main", "parent main");
+    Put(root / "base/parent/exefs/main.npdm", Npdm(BaseId));
+    if (names == Names::Exact) {
+        Put(root / "base/parent/ROMFS/upper.bin", "upper romfs");
+        Put(root / "base/parent/romfs/lower.bin", "lower romfs");
+    } else if (names == Names::CaseOnly) {
+        Put(root / "base/parent/RomFS/first.bin", "first romfs");
+        Put(root / "base/parent/ROMFS/second.bin", "second romfs");
+    } else {
+        Put(root / "base/parent/RomFS/shared.bin", "shared romfs");
+        Put(root / "base/parent/other/placeholder", "placeholder");
+    }
+    const auto archive = t.path / "Game.nup";
+    REQUIRE(FileSys::Nup::PackDump(root, archive) == FileSys::Nup::PackResult::Success);
+
+    FileSys::RealVfsFilesystem vfs;
+    FileSys::NupContainer packed{vfs.OpenFile(archive.string(), FileSys::OpenMode::Read)};
+    REQUIRE(packed.GetStatus() == Loader::ResultStatus::Success);
+    REQUIRE(packed.GetPackages().size() == 1);
+    const auto exefs = packed.FindPackageSubdirectoryIndex(0, "parent/exefs");
+    REQUIRE(exefs.has_value());
+    const auto shared = packed.FindPackageSubdirectoryIndex(0, "parent/RomFS");
+    const auto other = packed.FindPackageSubdirectoryIndex(0, "parent/other");
+    if (names == Names::Repeated) {
+        REQUIRE(shared.has_value());
+        REQUIRE(other.has_value());
+    }
+
+    const auto patched = PatchArchive(ReadAll(archive), [&](std::string& bytes, u64 toc) {
+        const u64 packages = Le(bytes, toc + 0x04, 4);
+        const u64 dirs = Le(bytes, toc + 0x08, 8);
+        const u64 files = Le(bytes, toc + 0x10, 8);
+        const u64 dir_records = toc + 0x30 + packages * 0x40;
+        const u64 children = dir_records + dirs * 0x18 + files * 0x50;
+        if (names == Names::Repeated) {
+            for (u64 dir = 0; dir < dirs; ++dir) {
+                const auto dir_record = dir_records + dir * 0x18;
+                const u64 first = Le(bytes, dir_record + 0x08, 4);
+                const u64 count = Le(bytes, dir_record + 0x0C, 4);
+                for (u64 slot = 0; slot < count; ++slot) {
+                    const u64 at = children + (first + slot) * sizeof(u32);
+                    if (Le(bytes, at, 4) == *other) {
+                        SetLe(bytes, at, *shared, 4);
+                    }
+                }
+            }
+        }
+        SetLe(bytes, toc + 0x30 + 0x0C, *exefs, 4);
+        SetLe(bytes, toc + 0x30 + 0x10, 0xFFFFFFFFULL, 4);
+    });
+
+    FileSys::NupContainer container{patched};
+    REQUIRE(container.GetStatus() == Loader::ResultStatus::Success);
+    const auto romfs = container.GetRomFSDir(0);
+    if (names == Names::Exact) {
+        REQUIRE(romfs != nullptr);
+        REQUIRE(romfs->GetFile("lower.bin") != nullptr);
+        CHECK(Read(romfs->GetFile("lower.bin")) == "lower romfs");
+        CHECK(romfs->GetFile("upper.bin") == nullptr);
+    } else if (names == Names::CaseOnly) {
+        CHECK(romfs == nullptr);
+    } else {
+        REQUIRE(romfs != nullptr);
+        REQUIRE(romfs->GetFile("shared.bin") != nullptr);
+        CHECK(Read(romfs->GetFile("shared.bin")) == "shared romfs");
+    }
+}
+
 TEST_CASE("Jamboree Edition starts its pipe launcher and follows ExecuteProgram",
           "[nup][boot-inputs][jamboree]") {
     constexpr u64 LauncherId = 0x0100965017338000ULL;
