@@ -898,12 +898,20 @@ TEST_CASE("Guest buffer recovery releases arena uploads only after their stamp c
     CHECK(refusals != 0);
     CHECK(release_for_retry.load() == VK_NULL_HANDLE);
     CHECK(h->scheduler->RecordingEpoch() == epoch);
-    const auto readback = runtime.DownloadStagingBuffer(4096);
-    runtime.ClearBuffer(buffer.Handle(), Size - 4096, 4096, 0x5a5a5a5a);
-    const VideoCommon::BufferCopy copy{Size - 4096, readback.offset, 4096};
-    runtime.CopyBuffer(readback.buffer, buffer.Handle(), {&copy, 1}, true, false);
-    h->scheduler->Finish();
-    CHECK(std::ranges::all_of(readback.mapped_span.first(4096), [](u8 b) { return b == 0x5a; }));
+    constexpr size_t Bytes = 4096;
+    const auto readback = h->allocator->CreateBuffer(
+        {.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
+         .size = Bytes,
+         .usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+         .sharingMode = VK_SHARING_MODE_EXCLUSIVE},
+        Vulkan::MemoryUsage::Download);
+    runtime.ClearBuffer(buffer.Handle(), Size - Bytes, Bytes, 0x5a5a5a5a);
+    const VideoCommon::BufferCopy copy{Size - Bytes, 0, Bytes};
+    runtime.CopyBuffer(*readback, buffer.Handle(), {&copy, 1}, true, false);
+    runtime.FinishForHostRead();
+    readback.Invalidate();
+    REQUIRE(readback.Mapped().size() == Bytes);
+    CHECK(std::ranges::all_of(readback.Mapped(), [](u8 b) { return b == 0x5a; }));
 }
 
 TEST_CASE("An ASTC array is transcoded in the batches the device has memory for",
