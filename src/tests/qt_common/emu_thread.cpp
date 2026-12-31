@@ -66,5 +66,7 @@ TEST_CASE("Pause still holds when the worker never saw the intervening resume", 
     thread.wait();
 }
 
+#if !defined(QT_STATICPLUGIN) || defined(__APPLE__)
 #define VMA_IMPLEMENTATION
 #include "video_core/vulkan_common/vma.h"
+#endif
