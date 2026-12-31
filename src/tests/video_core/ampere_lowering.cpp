@@ -593,10 +593,24 @@ TEST_CASE("Ampere generic loads read their global address", "[video_core][ampere
     CHECK(sum.instructions[2] == 0xeed420000107fa04ULL);
 
     // LD.E.64 R4, [R2+0x8].
-    const auto pair = lower(Instruction{{0x02047980, 0x00000800, 0x0010ab00, 0}});
+    const auto pair = lower(Instruction{{0x02047980, 0x00000008, 0x0010ab00, 0}});
     INFO(pair.error);
     REQUIRE(static_cast<bool>(pair));
     CHECK(pair.instructions.front() == 0xeed5200000870204ULL);
+
+    // The register form carries a signed 32-bit offset; offsets that fit Maxwell's 24-bit field
+    // keep it, and wider ones are refused.
+    constexpr u64 load_base = 0xeed5200000070204ULL;
+    for (const s32 offset : {4, 0x48, -4, 0x7fffff, -0x800000}) {
+        const auto shifted = lower(Instruction{{0x02047980, static_cast<u32>(offset),
+                                               0x0010ab00, 0}});
+        INFO(shifted.error);
+        REQUIRE(static_cast<bool>(shifted));
+        CHECK(shifted.instructions.front() ==
+              (load_base | (u64{static_cast<u32>(offset) & 0xffffff} << 20)));
+    }
+    for (const s32 offset : {0x800000, -0x800001})
+        CHECK_FALSE(lower(Instruction{{0x02047980, static_cast<u32>(offset), 0x0010ab00, 0}}));
 
     // An odd uniform pair, a 32-bit address and an unknown modifier.
     for (const Instruction& invalid : {Instruction{{0xff037980, 0x00001007, 0x0c10a900, 0}},
