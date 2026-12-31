@@ -139,6 +139,9 @@ int StopAt(const QStringList& arguments) {
             std::_Exit(9);
         }
     });
+    if (arguments[2] == QStringLiteral("repair")) {
+        return Files::Repair(world.folders.state).empty() ? 0 : 2;
+    }
     const auto save = world.SaveOf();
     const auto versions = Backups::List(world.folders, save.key);
     const auto outcome = arguments[2] == QStringLiteral("restore")
@@ -439,10 +442,32 @@ private slots:
                  9);
         WriteFile(save.path / "played.sav", "since then");
         const auto played = Read(save.path);
+        // The repair stops as well, when it has removed a part of the old save.
+        QCOMPARE(
+            RunUntil(QStringLiteral("repair"), root, QStringLiteral("repair removes the old save")),
+            9);
+        fs::remove_all(OldName(save.path) / "slot_00");
         // The backup has exactly what the old save held, so nothing is lost with it.
         QVERIFY(Files::Repair(world->folders.state).empty());
         QVERIFY(Read(save.path) == played);
         QCOMPARE(Leftovers(*world), QStringList{});
+    }
+
+    void stoppedRepairNeverPutsBackAPart() {
+        WriteOldSave(save.path);
+        QVERIFY(!Backups::BackUp(world->folders, save, {}).error);
+        const auto old = Read(save.path);
+        for (const auto* const step : {"moved the old save", "checked the old save"}) {
+            QCOMPARE(RunUntil(QStringLiteral("delete"), root, QString::fromLatin1(step)), 9);
+            if (RunUntil(QStringLiteral("repair"), root,
+                         QStringLiteral("repair removes the old save")) == 9) {
+                fs::remove_all(OldName(save.path) / "slot_00");
+                QVERIFY(Files::Repair(world->folders.state).empty());
+            }
+            const auto repaired = Read(save.path);
+            QVERIFY(repaired == old || repaired == (Snapshot{{"missing", ""}}));
+            QCOMPARE(Leftovers(*world), QStringList{});
+        }
     }
 
     void recordStaysWhenTheSaveCantBePutBack() {
@@ -1368,6 +1393,8 @@ private slots:
             }
             WriteFile(save.path / ("file" + std::to_string(i)), noise);
         }
+        // A file as new as the copy counts as changed.
+        QTest::qSleep(200);
         for (const char* round : {"first start", "nothing changed", "one file changed"}) {
             if (std::string_view{round} == "one file changed") {
                 WriteFile(save.path / "file0", "changed");
