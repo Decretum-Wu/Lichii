@@ -133,6 +133,23 @@ static bool DeleteExistingNca(const VirtualDir& dir, const ExistingNca& existing
     return parent != nullptr && parent->DeleteFile(name);
 }
 
+static bool DeleteAllExistingNcas(const VirtualDir& dir, const NcaID& id, bool* found = nullptr) {
+    bool any = false;
+    bool removed = true;
+    for (const auto& path : GetNcaRelativePaths(id)) {
+        const auto existing = FindExistingNcaAt(dir, path);
+        if (!existing) {
+            continue;
+        }
+        any = true;
+        removed &= DeleteExistingNca(dir, *existing);
+    }
+    if (found != nullptr) {
+        *found = any;
+    }
+    return any && removed;
+}
+
 static std::string GetCNMTName(TitleType type, u64 title_id) {
     static constexpr std::array<const char*, 9> TITLE_TYPE_NAMES{
         "SystemProgram",
@@ -968,11 +985,67 @@ InstallResult RegisteredCache::InstallMeta(const NSP& nsp, const NCA& meta_nca,
         return InstallResult::ErrorBaseInstall;
     }
 
-    const auto result = RemoveExistingEntry(title_id);
+    std::vector<NcaID> old_ids;
+    if (HasEntry(title_id, ContentRecordType::Meta)) {
+        LOG_INFO(Loader,
+                 "Previously installed entry (v{}) for title_id={:016X} detected! "
+                 "Attempting to remove...",
+                 GetEntryVersion(title_id).value_or(0), title_id);
+        old_ids = {
+            GetNcaIDFromMetadata(title_id, ContentRecordType::Meta).value_or(NcaID{}),
+            GetNcaIDFromMetadata(title_id, ContentRecordType::Program).value_or(NcaID{}),
+            GetNcaIDFromMetadata(title_id, ContentRecordType::Data).value_or(NcaID{}),
+            GetNcaIDFromMetadata(title_id, ContentRecordType::Control).value_or(NcaID{}),
+            GetNcaIDFromMetadata(title_id, ContentRecordType::HtmlDocument).value_or(NcaID{}),
+            GetNcaIDFromMetadata(title_id, ContentRecordType::LegalInformation).value_or(NcaID{}),
+        };
+    }
+
+    std::vector<std::string> old_meta_files;
+    if (const auto meta_dir = dir->GetDirectoryRelative("yuzu_meta")) {
+        for (u8 i = 0; i < 0x10; i++) {
+            const auto filename = GetCNMTName(TitleType::Update, title_id + i);
+            if (meta_dir->GetFile(filename) != nullptr) {
+                old_meta_files.push_back(filename);
+            }
+        }
+    }
+
+    bool had_existing = !old_meta_files.empty();
+    for (const auto& id : old_ids) {
+        if (FindExistingNca(dir, id)) {
+            had_existing = true;
+            break;
+        }
+    }
+
+    struct InstalledNca {
+        NcaID id;
+        bool preexisting = false;
+    };
+    std::vector<InstalledNca> installed;
+
+    const auto rollback_new = [this, &installed] {
+        for (auto it = installed.rbegin(); it != installed.rend(); ++it) {
+            if (!it->preexisting) {
+                DeleteAllExistingNcas(dir, it->id);
+            }
+        }
+    };
+    const auto install_nca = [this, &copy, overwrite_if_exists,
+                              &installed](const NCA& nca, const NcaID& id) {
+        const bool preexisting = FindExistingNca(dir, id).has_value();
+        const auto result = RawInstallNCA(nca, copy, overwrite_if_exists, id);
+        if (result == InstallResult::Success) {
+            installed.push_back({id, preexisting});
+        }
+        return result;
+    };
 
     // Install Metadata File
-    const auto meta_result = RawInstallNCA(meta_nca, copy, overwrite_if_exists, meta_id_data);
+    const auto meta_result = install_nca(meta_nca, meta_id_data);
     if (meta_result != InstallResult::Success) {
+        rollback_new();
         return meta_result;
     }
 
@@ -984,26 +1057,49 @@ InstallResult RegisteredCache::InstallMeta(const NSP& nsp, const NCA& meta_nca,
         }
         const auto nca = GetNCAFromNSPForID(nsp, record.nca_id);
         if (nca == nullptr) {
+            rollback_new();
             return InstallResult::ErrorCopyFailed;
         }
         if (nca->GetStatus() == Loader::ResultStatus::ErrorMissingBKTRBaseRomFS &&
             nca->GetTitleId() != title_id) {
             // Create fake cnmt for patch to multiprogram application
+            const bool preexisting = FindExistingNca(dir, record.nca_id).has_value();
             const auto sub_nca_result =
                 InstallEntry(*nca, cnmt.GetHeader(), record, overwrite_if_exists, copy);
             if (sub_nca_result != InstallResult::Success) {
+                rollback_new();
                 return sub_nca_result;
             }
+            installed.push_back({record.nca_id, preexisting});
             continue;
         }
-        const auto nca_result = RawInstallNCA(*nca, copy, overwrite_if_exists, record.nca_id);
+        const auto nca_result = install_nca(*nca, record.nca_id);
         if (nca_result != InstallResult::Success) {
+            rollback_new();
             return nca_result;
         }
     }
 
+    for (const auto& id : old_ids) {
+        const bool replaced = std::ranges::any_of(installed, [&id](const InstalledNca& entry) {
+            return entry.id == id;
+        });
+        if (!replaced) {
+            DeleteAllExistingNcas(dir, id);
+        }
+    }
+    if (!old_meta_files.empty()) {
+        if (const auto meta_dir = dir->GetDirectoryRelative("yuzu_meta")) {
+            for (const auto& filename : old_meta_files) {
+                if (meta_dir->GetFile(filename) != nullptr) {
+                    meta_dir->DeleteFile(filename);
+                }
+            }
+        }
+    }
+
     Refresh();
-    if (result) {
+    if (had_existing) {
         return InstallResult::OverwriteExisting;
     }
     return InstallResult::Success;
@@ -1071,17 +1167,7 @@ bool RegisteredCache::RemoveExistingEntry(u64 title_id) const {
     bool removed_data = false;
 
     const auto delete_nca = [this](const NcaID& id) {
-        bool found = false;
-        bool removed = true;
-        for (const auto& path : GetNcaRelativePaths(id)) {
-            const auto existing = FindExistingNcaAt(dir, path);
-            if (!existing) {
-                continue;
-            }
-            found = true;
-            removed &= DeleteExistingNca(dir, *existing);
-        }
-        return found && removed;
+        return DeleteAllExistingNcas(dir, id);
     };
 
     // If an entry exists in the registered cache, remove it
@@ -1130,15 +1216,7 @@ bool RegisteredCache::RemoveExistingEntry(u64 title_id) const {
 
 bool RegisteredCache::Delete(const NcaID& id) const {
     bool found = false;
-    bool removed = true;
-    for (const auto& path : GetNcaRelativePaths(id)) {
-        const auto existing = FindExistingNcaAt(dir, path);
-        if (!existing) {
-            continue;
-        }
-        found = true;
-        removed &= DeleteExistingNca(dir, *existing);
-    }
+    const bool removed = DeleteAllExistingNcas(dir, id, &found);
     return found ? removed : true;
 }
 

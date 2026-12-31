@@ -111,6 +111,36 @@ SyntheticNca MakeSyntheticNca(u64 title_id, u8 marker) {
     return out;
 }
 
+struct InstallTitle {
+    std::string meta_name;
+    std::string content_name;
+    std::vector<u8> meta_bytes;
+    std::vector<u8> content_bytes;
+};
+
+InstallTitle MakeInstallTitle(u64 title_id, TitleType type, u32 version, char meta_digit,
+                              char content_digit) {
+    CNMTHeader header{};
+    header.title_id = title_id;
+    header.title_version = version;
+    header.type = type;
+    header.table_offset = sizeof(OptionalHeader);
+    header.number_content_entries = 1;
+    ContentRecord record{};
+    record.nca_id = Common::HexStringToArray<16>(std::string(32, content_digit));
+    record.type = type == TitleType::AOC ? ContentRecordType::Data : ContentRecordType::Program;
+    const CNMT cnmt{header, {}, {record}, {}};
+    const auto content_type =
+        type == TitleType::AOC ? NcaHeader::ContentType::Data : NcaHeader::ContentType::Program;
+    return {
+        std::string(32, meta_digit) + ".cnmt.nca",
+        std::string(32, content_digit) + ".nca",
+        MakeDiscoveryNca(title_id, NcaHeader::ContentType::Meta,
+                         MakePfs0WithFiles({{"title.cnmt", cnmt.Serialize()}})),
+        MakeDiscoveryNca(title_id, content_type, MakePfs0WithFiles({{"main", {0}}})),
+    };
+}
+
 std::string NcaDirName(const NcaID& id) {
     std::array<u8, 32> hash{};
     u32 length = 0;
@@ -376,6 +406,107 @@ TEST_CASE("A failed NCA replace keeps the installed copy and reports failure",
                     }
                     if (old_path != canonical_path || is_folder) {
                         CHECK(test.root->GetFileRelative(canonical_path) == nullptr);
+                    }
+                    CheckNoTemporaryEntries(test.root);
+                }
+            }
+        }
+    }
+}
+
+TEST_CASE("A container install keeps the installed title until the replacement succeeds",
+          "[core][file_sys][nand_install]") {
+    constexpr u64 Base = 0x0100ABCD00010000ULL;
+    constexpr u64 Update = Base | 0x800;
+    const auto old_title = MakeInstallTitle(Update, TitleType::Update, 0x10000, 'b', '2');
+    const auto new_title = MakeInstallTitle(Update, TitleType::Update, 0x20000, 'd', '4');
+    const auto old_meta_id = Common::HexStringToArray<16>(std::string(32, 'b'));
+    const auto old_content_id = Common::HexStringToArray<16>(std::string(32, '2'));
+    const auto new_meta_id = Common::HexStringToArray<16>(std::string(32, 'd'));
+    const auto new_content_id = Common::HexStringToArray<16>(std::string(32, '4'));
+
+    for (const bool flat : {true, false}) {
+        const auto layout_name = flat ? "old title is stored flat"
+                                      : "old title is stored in the two-digit directory";
+        DYNAMIC_SECTION(layout_name) {
+            for (const bool fail : {true, false}) {
+                const auto outcome_name =
+                    fail ? "the content copy fails" : "the container install succeeds";
+                DYNAMIC_SECTION(outcome_name) {
+                    const Tests::TempDir temp{"lichii-registered-container"};
+                    TestCache test{temp};
+                    const auto old_meta_path =
+                        flat ? NcaRelativePath(old_meta_id, false, false, true)
+                             : NcaRelativePath(old_meta_id, false, true, false);
+                    const auto old_content_path =
+                        flat ? NcaRelativePath(old_content_id, false, false, false)
+                             : NcaRelativePath(old_content_id, false, true, false);
+                    WriteFile(test.root, old_meta_path, old_title.meta_bytes);
+                    WriteFile(test.root, old_content_path, old_title.content_bytes);
+                    test.cache.Refresh();
+                    REQUIRE(test.cache.HasEntry(Update, ContentRecordType::Meta));
+                    REQUIRE(test.cache.GetEntryVersion(Update) == 0x10000);
+
+                    int copies = 0;
+                    const auto fail_second_copy = [&copies](const VirtualFile& src,
+                                                           const VirtualFile& dest,
+                                                           std::size_t block_size) {
+                        if (++copies == 1) {
+                            return VfsRawCopy(src, dest, block_size);
+                        }
+                        if (!dest->Resize(src->GetSize())) {
+                            return false;
+                        }
+                        std::vector<u8> partial(std::min<std::size_t>(src->GetSize(), 16), 0xEE);
+                        dest->Write(partial.data(), partial.size(), 0);
+                        return false;
+                    };
+                    const auto container = std::make_shared<VectorVfsFile>(
+                        MakePfs0WithFiles({{new_title.meta_name, new_title.meta_bytes},
+                                           {new_title.content_name, new_title.content_bytes}}),
+                        "update.nsp");
+                    const VfsCopyFunction copy =
+                        fail ? VfsCopyFunction{fail_second_copy} : VfsCopyFunction{&VfsRawCopy};
+                    const auto result =
+                        ContentManager::InstallContainer(test.cache, container, copy);
+
+                    const auto new_meta_path = NcaRelativePath(new_meta_id, false, true, false);
+                    const auto new_content_path =
+                        NcaRelativePath(new_content_id, false, true, false);
+                    if (fail) {
+                        CHECK(result == ContentManager::InstallResult::Failure);
+                        const auto kept_meta = test.root->GetFileRelative(old_meta_path);
+                        const auto kept_content = test.root->GetFileRelative(old_content_path);
+                        REQUIRE(kept_meta != nullptr);
+                        REQUIRE(kept_content != nullptr);
+                        CHECK(kept_meta->ReadAllBytes() == old_title.meta_bytes);
+                        CHECK(kept_content->ReadAllBytes() == old_title.content_bytes);
+                        CHECK(test.root->GetFileRelative(new_meta_path) == nullptr);
+                        CHECK(test.root->GetFileRelative(new_content_path) == nullptr);
+                        test.cache.Refresh();
+                        REQUIRE(test.cache.HasEntry(Update, ContentRecordType::Meta));
+                        CHECK(test.cache.GetEntryVersion(Update) == 0x10000);
+                        const auto entry =
+                            test.cache.GetEntryRaw(Update, ContentRecordType::Program);
+                        REQUIRE(entry != nullptr);
+                        CHECK(entry->ReadAllBytes() == old_title.content_bytes);
+                    } else {
+                        CHECK(result == ContentManager::InstallResult::Overwrite);
+                        CHECK(test.root->GetFileRelative(old_meta_path) == nullptr);
+                        CHECK(test.root->GetFileRelative(old_content_path) == nullptr);
+                        const auto installed_meta = test.root->GetFileRelative(new_meta_path);
+                        const auto installed_content =
+                            test.root->GetFileRelative(new_content_path);
+                        REQUIRE(installed_meta != nullptr);
+                        REQUIRE(installed_content != nullptr);
+                        CHECK(installed_meta->ReadAllBytes() == new_title.meta_bytes);
+                        CHECK(installed_content->ReadAllBytes() == new_title.content_bytes);
+                        REQUIRE(test.cache.HasEntry(Update, ContentRecordType::Meta));
+                        CHECK(test.cache.GetEntryVersion(Update) == 0x20000);
+                        const auto entry =
+                            test.cache.GetEntryRaw(Update, ContentRecordType::Program);
+                        REQUIRE(entry != nullptr);
+                        CHECK(entry->ReadAllBytes() == new_title.content_bytes);
                     }
                     CheckNoTemporaryEntries(test.root);
                 }
