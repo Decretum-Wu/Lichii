@@ -251,6 +251,9 @@ TEST_CASE("A split Joy-Con pair keeps both hands' input", "[hid][npad][joycon_sp
     players[0].motions[1] = "engine:joycon,port:0,pad:2,motion:1";
     players[1] = {};
     players[1].connected = false;
+    players[1].controller_type = Settings::ControllerType::RightJoycon;
+    players[1].buttons[Settings::NativeButton::SLRight] = "engine:joycon,port:0,pad:2,button:2";
+    players[1].buttons[Settings::NativeButton::SRRight] = "engine:joycon,port:0,pad:2,button:3";
 
     Core::System system;
     REQUIRE(system.Initialize());
@@ -344,6 +347,16 @@ TEST_CASE("A split Joy-Con pair keeps both hands' input", "[hid][npad][joycon_sp
         CHECK(l.battery_level_left == NpadBatteryLevel::Low);
         CHECK(r.battery_level_right == NpadBatteryLevel::High);
     };
+    check(first, second);
+    pair->SetButton(right, 2, true);
+    pair->SetButton(right, 3, true);
+    sample();
+    using Core::HID::NpadButton;
+    CHECK(second.joy_right_lifo.ReadCurrentEntry().state.npad_buttons.raw ==
+          (NpadButton::A | NpadButton::RightSL | NpadButton::RightSR));
+    CHECK(first.joy_left_lifo.ReadCurrentEntry().state.npad_buttons.raw == NpadButton::Right);
+    pair->SetButton(right, 2, false);
+    pair->SetButton(right, 3, false);
     check(first, second);
     REQUIRE(npad->SwapNpadAssignment(kernel, aruid, p1, p2).IsSuccess());
     check(second, first);

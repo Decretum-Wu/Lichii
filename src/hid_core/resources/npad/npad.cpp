@@ -469,7 +469,12 @@ void NPad::RequestPadStateUpdate(Kernel::KernelCore& kernel, u64 aruid, Core::HI
     auto& trigger_entry = controller.npad_trigger_state;
     const auto* source = controller.device->GetSplitSource();
     const auto* input = source ? source : controller.device;
-    const auto button_state = input->GetNpadButtons();
+    using btn = Core::HID::NpadButton;
+    auto button_state = input->GetNpadButtons();
+    if (source) {
+        constexpr auto rail_buttons = btn::LeftSL | btn::LeftSR | btn::RightSL | btn::RightSR;
+        button_state.raw |= controller.device->GetNpadButtons().raw & rail_buttons;
+    }
     const auto stick_state = input->GetSticks();
     const bool dual = controller_type == Core::HID::NpadStyleIndex::JoyconDual;
     const bool split = source || controller.device->GetSplitTarget();
@@ -495,7 +500,6 @@ void NPad::RequestPadStateUpdate(Kernel::KernelCore& kernel, u64 aruid, Core::HI
         }
     }
 
-    using btn = Core::HID::NpadButton;
     pad_entry.npad_buttons.raw = btn::None;
     if (right) {
         constexpr btn right_button_mask = btn::A | btn::B | btn::X | btn::Y | btn::StickR | btn::R |
