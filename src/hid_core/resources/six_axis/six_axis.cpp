@@ -59,9 +59,8 @@ void SixAxis::OnUpdate(const Core::Timing::CoreTiming& core_timing) {
                 continue;
             }
 
-            const auto* source = controller.device->GetSplitSource();
+            const auto [source, split_side] = controller.device->GetJoyconSplit();
             const auto motion_state = (source ? source : controller.device)->GetMotions();
-            const auto split_side = controller.device->GetSplitSide();
             auto& sixaxis_fullkey_state = controller.sixaxis_fullkey_state;
             auto& sixaxis_handheld_state = controller.sixaxis_handheld_state;
             auto& sixaxis_dual_left_state = controller.sixaxis_dual_left_state;

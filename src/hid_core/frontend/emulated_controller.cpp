@@ -1122,7 +1122,8 @@ void EmulatedController::SetButton(const Common::Input::CallbackStatus& callback
     {
         std::scoped_lock reconnect_lock{input_reconnect_mutex};
         const auto player_index = Service::HID::NpadIdTypeToIndex(npad_id_type);
-        if (!input_reconnect_blocked && Settings::values.players.GetValue()[player_index].connected) {
+        if (!input_reconnect_blocked && !split_source &&
+            Settings::values.players.GetValue()[player_index].connected) {
             Connect();
         }
     }
@@ -1861,9 +1862,8 @@ void EmulatedController::SetLedPattern() {
 }
 
 void EmulatedController::SetGyroscopeZeroDriftMode(GyroscopeZeroDriftMode mode) {
-    auto* source = GetSplitSource();
+    const auto [source, side] = GetJoyconSplit();
     auto& motions = (source ? source : this)->controller.motion_values;
-    const auto side = GetSplitSide();
     for (std::size_t i = 0; i < motions.size(); ++i) {
         if (side != DeviceIndex::None && i != static_cast<std::size_t>(side)) {
             continue;
@@ -1896,7 +1896,7 @@ void EmulatedController::ReconnectForSupportedStyles() {
     if (!is_connected) {
         return;
     }
-    if ((GetSplitSource() || GetSplitTarget()) && IsControllerSupported()) {
+    if (split_source && IsControllerSupported()) {
         return;
     }
 
@@ -2026,10 +2026,13 @@ void EmulatedController::Connect(bool use_temporary_value) {
         trigger_guard.Cancel();
         return;
     }
+    if (split_source == this && GetJoyconSplit().side == DeviceIndex::None) {
+        ClearJoyconSplit();
+    }
     is_connected = true;
 }
 
-void EmulatedController::Disconnect() {
+void EmulatedController::Disconnect(bool preserve_split) {
     auto trigger_guard = SCOPE_GUARD {
         TriggerOnChange(ControllerTriggerType::Disconnected, !is_configuring);
     };
@@ -2041,7 +2044,9 @@ void EmulatedController::Disconnect() {
         trigger_guard.Cancel();
         return;
     }
-    ClearJoyconSplit();
+    if (!preserve_split && GetJoyconSplit().side != DeviceIndex::None) {
+        ClearJoyconSplit();
+    }
     is_connected = false;
 }
 
@@ -2053,37 +2058,78 @@ void EmulatedController::SplitJoyconsTo(EmulatedController& other, DeviceIndex k
     if (!has_joycon_pair || original_npad_type != NpadStyleIndex::JoyconDual) {
         return;
     }
-    ClearJoyconSplit();
-    other.ClearJoyconSplit();
-    split_side = keep;
-    other.split_side = keep == DeviceIndex::Left ? DeviceIndex::Right : DeviceIndex::Left;
-    split_target = &other;
+    std::scoped_lock split_lock{split_mutex};
+    ClearJoyconSplitLocked();
+    other.ClearJoyconSplitLocked();
+    split_seats = {this, &other};
+    if (keep == DeviceIndex::Right) {
+        std::swap(split_seats[0], split_seats[1]);
+    }
+    split_source = this;
     other.split_source = this;
 }
 
+void EmulatedController::SwapJoyconSeats(EmulatedController& other) {
+    if (&other == this || (!split_source && !other.split_source)) {
+        return;
+    }
+    std::scoped_lock lock{load_mutex, other.load_mutex};
+    std::scoped_lock split_lock{split_mutex};
+    auto* first = split_source.load();
+    auto* second = other.split_source.load();
+    if (!first && !second) {
+        return;
+    }
+    if (first != second && (first || IsConnected()) && (second || other.IsConnected())) {
+        ClearJoyconSplitLocked();
+        other.ClearJoyconSplitLocked();
+        return;
+    }
+    auto* source = first ? first : second;
+    for (auto*& seat : source->split_seats) {
+        if (seat == this) {
+            seat = &other;
+        } else if (seat == &other) {
+            seat = this;
+        }
+    }
+    const auto linked = [source](const EmulatedController* device) {
+        return device == source || device == source->split_seats[0] ||
+               device == source->split_seats[1];
+    };
+    split_source = linked(this) ? source : nullptr;
+    other.split_source = linked(&other) ? source : nullptr;
+}
+
 void EmulatedController::ClearJoyconSplit() {
-    auto* self = this;
-    if (auto* source = split_source.exchange(nullptr)) {
-        source->split_target.compare_exchange_strong(self, nullptr);
+    std::scoped_lock lock{split_mutex};
+    ClearJoyconSplitLocked();
+}
+
+void EmulatedController::ClearJoyconSplitLocked() {
+    if (auto* source = split_source.load()) {
+        for (auto*& seat : source->split_seats) {
+            seat->split_source = nullptr;
+            seat = nullptr;
+        }
+        source->split_source = nullptr;
     }
-    if (auto* target = split_target.exchange(nullptr)) {
-        self = this;
-        target->split_source.compare_exchange_strong(self, nullptr);
+}
+
+EmulatedController::JoyconSplit EmulatedController::GetJoyconSplit() const {
+    if (!split_source) {
+        return {};
     }
-}
-
-EmulatedController* EmulatedController::GetSplitSource() const {
-    auto* source = split_source.load();
-    return source && source->split_target == this ? source : nullptr;
-}
-
-EmulatedController* EmulatedController::GetSplitTarget() const {
-    auto* target = split_target.load();
-    return target && target->split_source == this ? target : nullptr;
-}
-
-DeviceIndex EmulatedController::GetSplitSide() const {
-    return GetSplitSource() || GetSplitTarget() ? split_side.load() : DeviceIndex::None;
+    std::scoped_lock lock{split_mutex};
+    if (auto* source = split_source.load()) {
+        if (source->split_seats[0] == this) {
+            return {source, DeviceIndex::Left};
+        }
+        if (source->split_seats[1] == this) {
+            return {source, DeviceIndex::Right};
+        }
+    }
+    return {};
 }
 
 bool EmulatedController::IsConnected(bool get_temporary_value) const {

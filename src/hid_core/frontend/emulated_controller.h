@@ -219,11 +219,14 @@ public:
     /// Sets the NpadStyleIndex for this controller
     void SetNpadStyleIndex(NpadStyleIndex npad_type_);
     void CommitNpadStyleIndex(NpadStyleIndex style);
+    struct JoyconSplit {
+        EmulatedController* source{};
+        DeviceIndex side{DeviceIndex::None};
+    };
     void SplitJoyconsTo(EmulatedController& other, DeviceIndex keep);
+    void SwapJoyconSeats(EmulatedController& other);
     void ClearJoyconSplit();
-    EmulatedController* GetSplitSource() const;
-    EmulatedController* GetSplitTarget() const;
-    DeviceIndex GetSplitSide() const;
+    JoyconSplit GetJoyconSplit() const;
     void SetInputReconnectBlocked(bool blocked);
     /// Disconnects the controller on purpose for a JoyCon2Link Direct Join (P2 leaves the joined
     /// layout). While reconnects are blocked, a deferred supported-style reconnect replayed on
@@ -254,7 +257,7 @@ public:
     void Connect(bool use_temporary_value = false);
 
     /// Sets the connected status to false
-    void Disconnect();
+    void Disconnect(bool preserve_split = false);
 
     /**
      * Is the emulated connected
@@ -644,6 +647,12 @@ private:
 
     NpadButton GetTurboButtonMask() const;
 
+    void ClearJoyconSplitLocked();
+    static inline std::mutex split_mutex;
+    bool has_joycon_pair{};
+    std::atomic<EmulatedController*> split_source{};
+    std::array<EmulatedController*, 2> split_seats{};
+
     const NpadIdType npad_id_type;
     NpadStyleTag supported_style_tag{NpadStyleSet::All};
     u32 turbo_button_state{0};
@@ -663,10 +672,6 @@ private:
     // Atomically synched values
     std::atomic<HID::NpadStyleIndex> npad_type{HID::NpadStyleIndex::None};
     std::atomic<HID::NpadStyleIndex> original_npad_type{HID::NpadStyleIndex::None};
-    bool has_joycon_pair{};
-    std::atomic<DeviceIndex> split_side{DeviceIndex::None};
-    std::atomic<EmulatedController*> split_source{};
-    std::atomic<EmulatedController*> split_target{};
     // Temporary values to avoid doing changes while the controller is in configuring mode
     std::atomic<HID::NpadStyleIndex> tmp_npad_type{HID::NpadStyleIndex::None};
     std::atomic<bool> tmp_is_connected{false};

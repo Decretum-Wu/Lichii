@@ -224,6 +224,7 @@ TEST_CASE("A split Joy-Con pair keeps both hands' input", "[hid][npad][joycon_sp
     using Core::HID::NpadStyleSet;
     struct Pair final : InputCommon::InputEngine {
         Pair() : InputEngine{"joycon"} {}
+        using InputEngine::SetAxis;
         using InputEngine::SetBattery;
         using InputEngine::SetButton;
         using InputEngine::SetMotion;
@@ -247,6 +248,8 @@ TEST_CASE("A split Joy-Con pair keeps both hands' input", "[hid][npad][joycon_sp
     players[0].controller_type = Settings::ControllerType::DualJoyconDetached;
     players[0].buttons[Settings::NativeButton::DRight] = "engine:joycon,port:0,pad:1,button:0";
     players[0].buttons[Settings::NativeButton::A] = "engine:joycon,port:0,pad:2,button:1";
+    players[0].analogs[Settings::NativeAnalog::RStick] =
+        "engine:joycon,port:0,pad:2,axis_x:0,axis_y:1";
     players[0].motions[0] = "engine:joycon,port:0,pad:1,motion:0";
     players[0].motions[1] = "engine:joycon,port:0,pad:2,motion:1";
     players[1] = {};
@@ -254,6 +257,7 @@ TEST_CASE("A split Joy-Con pair keeps both hands' input", "[hid][npad][joycon_sp
     players[1].controller_type = Settings::ControllerType::RightJoycon;
     players[1].buttons[Settings::NativeButton::SLRight] = "engine:joycon,port:0,pad:2,button:2";
     players[1].buttons[Settings::NativeButton::SRRight] = "engine:joycon,port:0,pad:2,button:3";
+    players[2] = {};
 
     Core::System system;
     REQUIRE(system.Initialize());
@@ -375,6 +379,98 @@ TEST_CASE("A split Joy-Con pair keeps both hands' input", "[hid][npad][joycon_sp
     pair->SetButton(right, 2, false);
     pair->SetButton(right, 3, false);
     check(first, second);
+    SECTION("Moving a hand to a vacant seat keeps the original pair live") {
+        constexpr auto p3 = NpadIdType::Player3;
+        constexpr auto p4 = NpadIdType::Player4;
+        const auto& third = shared->npad.npad_entry[2].internal_state;
+        const auto& fourth = shared->npad.npad_entry[3].internal_state;
+        const PadIdentifier independent{.port = 1, .pad = 2};
+        players[3] = {};
+        players[3].controller_type = Settings::ControllerType::RightJoycon;
+        players[3].connected = true;
+        players[3].buttons[Settings::NativeButton::B] = "engine:joycon,port:1,pad:2,button:4";
+        players[3].motions[1] = "engine:joycon,port:1,pad:2,motion:1";
+        hid.GetEmulatedController(p4)->ReloadFromSettings();
+        pair->SetButton(independent, 4, true);
+        pair->SetMotion(independent, 1, {.gyro_x = 0.625f, .delta_timestamp = 15000});
+        REQUIRE_FALSE(hid.GetEmulatedController(p3)->IsConnected());
+        REQUIRE(npad->SwapNpadAssignment(kernel, aruid, p1, p3).IsSuccess());
+        check(third, second);
+        for (int entry = 0; entry < 2; ++entry) {
+            REQUIRE(npad->Activate(overlay).IsSuccess());
+            REQUIRE(npad->SetSupportedNpadStyleSet(kernel, overlay, lobby | singles).IsSuccess());
+            REQUIRE(npad->StartLrAssignmentMode(overlay).IsSuccess());
+            pair->SetButton(right, 1, false);
+            pair->SetAxis(right, 0, 0.4f);
+            pair->SetMotion(right, 1, {.gyro_x = 0.5f, .delta_timestamp = 15000});
+            pair->SetBattery(right, BatteryLevel::Low);
+            sample();
+            CHECK(first.style_tag.raw == NpadStyleSet::None);
+            CHECK_FALSE(hid.GetEmulatedController(p1)->IsConnected());
+            const auto& right_pad = second.joy_right_lifo.ReadCurrentEntry().state;
+            CHECK(right_pad.npad_buttons.raw == NpadButton::None);
+            CHECK(right_pad.r_stick.x > 0);
+            CHECK(second.sixaxis_right_lifo.lifo.ReadCurrentEntry().state.gyro[0] == 0.5f);
+            CHECK(second.battery_level_right == NpadBatteryLevel::Low);
+            CHECK(fourth.joy_right_lifo.ReadCurrentEntry().state.npad_buttons.raw == NpadButton::B);
+            CHECK(fourth.sixaxis_right_lifo.lifo.ReadCurrentEntry().state.gyro[0] == 0.625f);
+            REQUIRE(npad->StopLrAssignmentMode(overlay).IsSuccess());
+            npad->ReleaseSupportedNpadStyleSet(overlay);
+            pair->SetButton(right, 1, true);
+            pair->SetAxis(right, 0, 0.0f);
+            pair->SetMotion(right, 1, {.gyro_x = -0.75f, .delta_timestamp = 15000});
+            pair->SetBattery(right, BatteryLevel::Medium);
+            check(third, second);
+            CHECK_FALSE(hid.GetEmulatedController(p1)->IsConnected());
+        }
+        REQUIRE(npad->SetSupportedNpadStyleSet(kernel, aruid, lobby | singles).IsSuccess());
+        npad->SetNpadMode(kernel, aruid, other, p3, NpadJoyDeviceType::Left,
+                          NpadJoyAssignmentMode::Dual);
+        sample();
+        CHECK(third.joy_dual_lifo.ReadCurrentEntry().state.connection_status.raw == 0x05);
+        CHECK(second.sixaxis_right_lifo.lifo.ReadCurrentEntry().state.gyro[0] == -0.75f);
+        npad->SetNpadMode(kernel, aruid, other, p3, NpadJoyDeviceType::Left,
+                          NpadJoyAssignmentMode::Single);
+        check(third, second);
+        REQUIRE(npad->SwapNpadAssignment(kernel, aruid, p1, p3).IsSuccess());
+        check(first, second);
+        CHECK(third.style_tag.raw == NpadStyleSet::None);
+        REQUIRE(npad->SwapNpadAssignment(kernel, aruid, p1, p3).IsSuccess());
+        check(third, second);
+        REQUIRE(npad->DisconnectNpad(kernel, aruid, p2).IsSuccess());
+        REQUIRE(npad->DisconnectNpad(kernel, aruid, p3).IsSuccess());
+        pair->SetButton(right, 1, false);
+        pair->SetButton(right, 1, true);
+        CHECK(hid.GetEmulatedController(p1)->IsConnected());
+        CHECK_FALSE(hid.GetEmulatedController(p2)->IsConnected());
+        CHECK_FALSE(hid.GetEmulatedController(p3)->IsConnected());
+        REQUIRE(npad->DisconnectNpad(kernel, aruid, p1).IsSuccess());
+        REQUIRE(npad->SetSupportedNpadStyleSet(kernel, aruid, lobby | singles).IsSuccess());
+        npad->AddNewControllerAt(kernel, aruid, Core::HID::NpadStyleIndex::JoyconDual, p1);
+        REQUIRE(npad->SetNpadMode(kernel, aruid, other, p1, NpadJoyDeviceType::Left,
+                                  NpadJoyAssignmentMode::Single));
+        REQUIRE(other == p2);
+        npad->SetNpadMode(kernel, aruid, other, p2, NpadJoyDeviceType::Right,
+                          NpadJoyAssignmentMode::Single);
+        check(first, second);
+        CHECK_FALSE(hid.GetEmulatedController(p3)->IsConnected());
+        const PadIdentifier replacement{.port = 2, .pad = 2};
+        players[2].controller_type = Settings::ControllerType::RightJoycon;
+        players[2].connected = true;
+        players[2].buttons[Settings::NativeButton::B] = "engine:joycon,port:2,pad:2,button:5";
+        hid.GetEmulatedController(p3)->ReloadFromSettings();
+        REQUIRE(npad->SwapNpadAssignment(kernel, aruid, p3, p4).IsSuccess());
+        check(first, second);
+        CHECK(third.joy_right_lifo.ReadCurrentEntry().state.npad_buttons.raw == NpadButton::None);
+        CHECK(fourth.joy_right_lifo.ReadCurrentEntry().state.npad_buttons.raw == NpadButton::B);
+        pair->SetButton(independent, 4, false);
+        pair->SetButton(replacement, 5, true);
+        sample();
+        CHECK(third.joy_right_lifo.ReadCurrentEntry().state.npad_buttons.raw == NpadButton::B);
+        CHECK(fourth.joy_right_lifo.ReadCurrentEntry().state.npad_buttons.raw == NpadButton::None);
+        REQUIRE(npad->DisconnectNpad(kernel, aruid, p3).IsSuccess());
+        REQUIRE(npad->DisconnectNpad(kernel, aruid, p4).IsSuccess());
+    }
     using Core::HID::GyroscopeZeroDriftMode;
     using Core::HID::NpadStyleIndex;
     const Core::HID::SixAxisSensorHandle left_handle{.npad_type = NpadStyleIndex::JoyconLeft,
