@@ -49,6 +49,7 @@
 #include "qt_common/game_list/model.h"
 #include "qt_common/qt_common.h"
 #include "qt_common/util/content.h"
+#include "qt_common/util/game.h"
 
 #if !defined(QT_STATICPLUGIN) || defined(__APPLE__)
 #define VMA_IMPLEMENTATION
@@ -898,9 +899,56 @@ void CheckLaunchRegistersBaseForUpdate(const QString& root) {
     Settings::values.ext_content_from_game_dirs.SetValue(previous);
 }
 
+#ifdef Q_OS_LINUX
+void CheckShortcutArtwork(const QString& root) {
+    using namespace QtCommon::Game;
+    const QString applications = root + QStringLiteral("/applications");
+    Check(GetShortcutPath(ShortcutTarget::Applications) == applications.toStdString());
+    Check(QDir{}.mkpath(applications));
+    const QString game = root + QStringLiteral("/Café 日本.nsp");
+    constexpr u64 ProgramId = 0x01000000000A0000ULL;
+    Check(Common::FS::GetEdenPath(Common::FS::EdenPath::EdenDir).parent_path() ==
+          QDir{root}.filesystemPath());
+    WriteBytes(game, MakeGame(ProgramId, 0x44, false));
+    QtCommon::vfs = std::make_shared<RealVfsFilesystem>();
+    QtCommon::provider = std::make_unique<ManualContentProvider>();
+    QtCommon::system = std::make_unique<Core::System>(Service::Account::ProfileStorage::Scratch);
+    QtCommon::SetupContentProviders();
+
+    const auto create = [&] {
+        const auto arguments = fmt::format("-g \"{}\"", game.toStdString());
+        CreateShortcut(game.toStdString(), ProgramId, "Café 日本", ShortcutTarget::Applications,
+                       arguments, false);
+        QFile link{applications + QStringLiteral("/Café 日本.desktop")};
+        Check(link.open(QIODevice::ReadOnly));
+        const auto entry = link.readAll();
+        Check(entry.contains(arguments.c_str()));
+        Check(link.remove());
+        return entry;
+    };
+
+    Check(!create().contains("Icon="));
+    Check(!QDir{root + QStringLiteral("/icons/hicolor/256x256")}.exists());
+    QImage art{32, 32, QImage::Format_RGB32};
+    art.fill(Qt::green);
+    Check(SaveCustomArtwork(ProgramId, art));
+    const auto entry = create();
+    const QString icon = root + QStringLiteral("/icons/hicolor/256x256/eden-01000000000A0000.png");
+    Check(entry.contains(QStringLiteral("Icon=%1\n").arg(icon).toUtf8()));
+    Check(QImage{icon}.pixelColor(0, 0) == Qt::green);
+    Check(RemoveCustomArtwork(ProgramId));
+    Check(!create().contains("Icon="));
+    Check(!SaveIconToFile(QDir{applications}.filesystemPath(), art));
+
+    QtCommon::system.reset();
+    QtCommon::provider.reset();
+    QtCommon::vfs.reset();
+}
+#endif
+
 } // namespace
 
-// The application's dialogs, which linking content.cpp needs. No test here opens one.
+// The application's dialogs. Decline the fullscreen prompt when creating a shortcut.
 namespace QtCommon::Frontend {
 StandardButton ShowMessage(Icon, const QString&, const QString&, StandardButtons, QObject*) {
     return NoButton;
@@ -1018,5 +1066,8 @@ int main(int argc, char** argv) {
     Check(QDir{}.mkpath(deep));
     CheckLaunchRegistersBaseForUpdate(deep);
     CheckNonBootableNcaFoldersHidden(deep);
+#ifdef Q_OS_LINUX
+    CheckShortcutArtwork(root.path());
+#endif
     return 0;
 }
