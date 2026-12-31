@@ -25,6 +25,7 @@
 #include "common/fs/path_util.h"
 #include "common/fs/symlink.h"
 #include "common/logging.h"
+#include "common/string_util.h"
 #include "core/file_sys/savedata_factory.h"
 #include "frontend_common/save_files.h"
 
@@ -335,8 +336,16 @@ fs::path FindSave(const fs::path& save_root, const SaveKey& key) {
             return std::move(save.path);
         }
     }
-    return Host(save_root) / "user" / "save" / "0000000000000000" / key.owner /
-           fmt::format("{:016X}", key.title_id);
+    const auto root = Host(save_root) / "user" / "save";
+    // Deleting a save in the newer layout leaves the folder of its title.
+    const auto newer = (key.IsShared() ? root / "device"
+                                       : root / "account" / Common::ToLower(Reversed(key.owner))) /
+                       fmt::format("{:016X}", BaseTitle(key.title_id));
+    std::error_code ec;
+    if (fs::is_directory(newer, ec)) {
+        return newer / "0";
+    }
+    return root / "0000000000000000" / key.owner / fmt::format("{:016X}", key.title_id);
 }
 
 Error Scan(const fs::path& root, Tree& out) {

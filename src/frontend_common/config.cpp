@@ -540,6 +540,7 @@ void Config::ReadDataStorageValues() {
 
     const auto save_dir_setting = ReadStringSetting(std::string("save_directory"));
     if (save_dir_setting.empty()) {
+        missing_save_directory.clear();
         SetEdenPath(EdenPath::SaveDir, GetEdenPathString(EdenPath::NANDDir));
     } else {
         // A drive that is unplugged now must not make Lichii forget the folder.

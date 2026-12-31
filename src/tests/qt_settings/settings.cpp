@@ -1510,6 +1510,18 @@ private slots:
         QVERIFY(Config::FindSaveDirectoryAgain());
         QVERIFY(GetEdenPath(EdenPath::SaveDir) == root / "drive");
         QVERIFY(Config::MissingSaveDirectory().empty());
+
+        // Resetting the settings forgets the missing folder too.
+        std::filesystem::rename(root / "drive", root / "unplugged");
+        {
+            QtConfig config{"qt-config", Config::ConfigType::GlobalConfig};
+            QCOMPARE(Config::MissingSaveDirectory(), drive);
+        }
+        std::filesystem::remove(file);
+        {
+            QtConfig config{"qt-config", Config::ConfigType::GlobalConfig};
+            QVERIFY(Config::MissingSaveDirectory().empty());
+        }
     }
 
     void ShowConsoleBadgesPersistence() {

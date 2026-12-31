@@ -207,6 +207,30 @@ private slots:
         QCOMPARE(Leftovers(*world), QStringList{});
     }
 
+    void deletedSaveComesBackInItsLayout() {
+        // A game with several programs asks for its own id and opens the newer layout first.
+        const auto user = world->saves / "user" / "save";
+        const std::vector<std::pair<Files::SaveKey, fs::path>> newer{
+            {{0x0400F2C0115B6000, Mila},
+             user / "account" / "ffeeddccbbaa99887766554433221100" / "0400F2C0115B6000" / "0"},
+            {{0x0400F2C0115B6000, Everyone}, user / "device" / "0400F2C0115B6000" / "0"},
+        };
+        for (const auto& [key, path] : newer) {
+            WriteFile(path / "a", "x");
+            const Backups::Save there{key, Files::FindSave(world->saves, key)};
+            QVERIFY(there.path == path);
+            const auto deleted = Backups::Delete(world->folders, there, Keep);
+            QVERIFY(!deleted.error);
+            QVERIFY(!fs::exists(path));
+            const Backups::Save gone{key, Files::FindSave(world->saves, key)};
+            QVERIFY(gone.path == path);
+            QVERIFY(!Backups::Restore(world->folders, gone, deleted.version->id, Keep).error);
+            QVERIFY(fs::exists(path / "a"));
+        }
+        QVERIFY(world->SaveOf(Mila, 0x0100000000010000).path ==
+                user / "0000000000000000" / Mila / "0100000000010000");
+    }
+
     void failedBackupChangesNothing_data() {
         QTest::addColumn<int>("way");
         QTest::newRow("backup folder missing") << 0;
