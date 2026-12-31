@@ -124,6 +124,7 @@ PlayTimeManager::PlayTimeManager() : running_program_id() {
 }
 
 PlayTimeManager::~PlayTimeManager() {
+    Stop();
     // Only an instance that changed the database saves it here. pdm:qry keeps one that reads the
     // file at boot and never changes it; saving that one when the services close wrote the boot
     // time play times over the session the frontend's instance had just saved.
@@ -149,10 +150,21 @@ void PlayTimeManager::SetProgramId(u64 program_id) {
 }
 
 void PlayTimeManager::Start() {
+    if (play_time_thread.joinable()) {
+        return;
+    }
     play_time_thread = std::jthread([&](std::stop_token stop_token) { AutoTimestamp(stop_token); });
 }
 
 void PlayTimeManager::Stop() {
+    if (!play_time_thread.joinable()) {
+        return;
+    }
+    {
+        std::scoped_lock lock{database_mutex};
+        stopped_at = std::chrono::steady_clock::now();
+        play_time_thread.request_stop();
+    }
     play_time_thread = {};
 }
 
@@ -165,19 +177,21 @@ void PlayTimeManager::AutoTimestamp(std::stop_token stop_token) {
 
     auto timestamp = steady_clock::now();
 
-    const auto GetDuration = [&]() -> u64 {
-        const auto last_timestamp = std::exchange(timestamp, steady_clock::now());
-        const auto duration = std::chrono::duration_cast<seconds>(timestamp - last_timestamp);
-        return static_cast<u64>(duration.count());
-    };
-
-    while (!stop_token.stop_requested()) {
+    bool stopped = false;
+    while (!stopped) {
         Common::StoppableTimedWait(stop_token, 30s);
 
         std::scoped_lock lock{save_mutex};
         {
             std::scoped_lock database_lock{database_mutex};
-            database[running_program_id] += GetDuration();
+            stopped = stop_token.stop_requested();
+            const auto end = stopped ? stopped_at : steady_clock::now();
+            const auto elapsed = std::chrono::duration_cast<seconds>(end - timestamp);
+            if (elapsed <= 0s) {
+                return;
+            }
+            database[running_program_id] += static_cast<u64>(elapsed.count());
+            timestamp = end;
         }
         modified = true;
         Save();

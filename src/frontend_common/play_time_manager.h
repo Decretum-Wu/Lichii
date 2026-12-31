@@ -5,6 +5,7 @@
 
 #pragma once
 
+#include <chrono>
 #include <map>
 #include <mutex>
 
@@ -53,6 +54,7 @@ private:
     std::mutex save_mutex;
     mutable std::mutex database_mutex;
     PlayTimeDatabase database;
+    std::chrono::steady_clock::time_point stopped_at;
     u64 running_program_id{};
     /// Set under save_mutex once this instance changes the database.
     bool modified = false;
