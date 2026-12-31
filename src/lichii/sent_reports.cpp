@@ -592,7 +592,7 @@ QString What(const SentReport& report) {
                        : ReportNews::tr("Graphics driver stopped");
     }
     return kind == "launch_failed"   ? ReportNews::tr("Didn’t start")
-           : kind == "out_of_memory" ? ReportNews::tr("Out of graphics memory")
+           : kind == "out_of_memory" ? AutomaticReportView::MemoryProblem(report.automatic)
                                      : ReportNews::tr("Crashed");
 }
 

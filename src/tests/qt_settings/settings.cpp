@@ -1697,6 +1697,32 @@ private slots:
               QStringLiteral("Lichii timed out waiting for graphics query results"));
     }
 
+    void MemoryRequestFailed() {
+        const auto check = [](const nlohmann::json& memory, const QString& problem) {
+            BugReports::SentReport report;
+            report.automatic = {{"kind", "out_of_memory"}};
+            if (!memory.empty()) {
+                report.automatic["memory"] = memory;
+            }
+            QCOMPARE(ReportText::What(report), problem);
+            AutomaticReportView view(report.automatic, {}, {}, nullptr);
+            QVERIFY(std::ranges::any_of(view.findChildren<QLabel*>(), [&](const auto* label) {
+                return label->text() == problem;
+            }));
+        };
+        check({{"refused_pc_kib", 1024},
+               {"graphics_used_mib", 4100},
+               {"graphics_available_mib", 4096}},
+              QStringLiteral("PC memory request failed"));
+        check({{"refused_graphics_kib", 1024}, {"pc_left_mib", 0}},
+              QStringLiteral("Graphics memory request failed"));
+        check({{"refused_pc_kib", 64}, {"refused_graphics_kib", 1024}},
+              QStringLiteral("Memory request failed"));
+        check({{"graphics_used_mib", 4096}, {"graphics_available_mib", 4096}},
+              QStringLiteral("Memory request failed"));
+        check({}, QStringLiteral("Memory request failed"));
+    }
+
     // A player who said yes earlier is told what reports have now, on the card or in Big Picture.
     void AutomaticReportsNotice() {
         QWidget window;
