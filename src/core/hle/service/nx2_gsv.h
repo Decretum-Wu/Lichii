@@ -2517,10 +2517,7 @@ private:
                         std::chrono::duration_cast<std::chrono::nanoseconds>(elapsed),
                         pacing->interval);
                 }
-                const long long frame = to_us(elapsed);
-                m_stats.frame_us += frame;
-                m_stats.max_frame_us = (std::max)(m_stats.max_frame_us, frame);
-                m_stats.hitches += frame > 100'000 ? 1 : 0;
+                m_stats.intervals.Add(to_us(elapsed));
                 // Requested guest duration per present (handling mixed-rate and mid-window
                 // transitions): against actual frame time, its speed vs real time.
                 const u32 asked_vblanks = std::clamp<u32>(w[12] >> 16, 1, 4);
@@ -2536,10 +2533,11 @@ private:
                          "blocked on the GPU fence {} us (max {}), composite {} us, vblank "
                          "pacing {} us, {} ran a frame ahead, {} vblanks asked ({}% of real "
                          "time, display {} Hz)",
-                         m_stats.frame_us / 599, m_stats.max_frame_us, m_stats.hitches,
+                         m_stats.intervals.MeanUs(), m_stats.intervals.max_us,
+                         m_stats.intervals.hitches,
                          m_stats.fence_us / 600, m_stats.max_fence_us, m_stats.composite_us / 600,
                          m_stats.pace_us / 600, m_stats.ran_ahead, m_stats.vblanks,
-                         Nx2RealTimeSpeedPercent(m_stats.requested_us, m_stats.frame_us),
+                         Nx2RealTimeSpeedPercent(m_stats.requested_us, m_stats.intervals.total_us),
                          m_active_display_hz);
                 m_stats = {.last_present = entered};
             }
@@ -2624,8 +2622,9 @@ private:
     bool m_patient_waits{};
     std::chrono::steady_clock::time_point m_present_start{};
     struct PresentStats {
-        long long frame_us{}, fence_us{}, composite_us{}, pace_us{}, max_fence_us{};
-        long long max_frame_us{}, hitches{}, vblanks{}, requested_us{};
+        Nx2PresentIntervals intervals{};
+        long long fence_us{}, composite_us{}, pace_us{}, max_fence_us{};
+        long long vblanks{}, requested_us{};
         u32 presents{}, ran_ahead{};
         std::chrono::steady_clock::time_point last_present{};
     } m_stats{};
