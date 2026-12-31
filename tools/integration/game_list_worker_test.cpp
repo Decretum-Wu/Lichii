@@ -802,6 +802,34 @@ void CheckActiveUpdateLabel(const QString& root) {
     model.RefreshContent();
     check_row(u"1.1", u"Update (1.1)\n[D] Update (NAND) (1.2)");
 
+    const QString external = library + QStringLiteral("/external");
+    Check(QDir{}.mkpath(external));
+    constexpr u64 Update = GetUpdateTitleID(Base);
+    const auto control = NSP{update}.GetNCAFile(Update, ContentRecordType::Control, TitleType::Update);
+    Check(control != nullptr);
+    CNMTHeader header{};
+    header.title_id = Update;
+    header.title_version = 3;
+    header.type = TitleType::Update;
+    header.table_offset = sizeof(OptionalHeader);
+    header.number_content_entries = 1;
+    ContentRecord record{};
+    record.nca_id.fill(0x11);
+    record.type = ContentRecordType::Control;
+    const CNMT cnmt{header, {}, {record}, {}};
+    const auto meta = MakeNca(Update, NcaHeader::ContentType::Meta,
+                              MakePfs0({{"update.cnmt", cnmt.Serialize()}}));
+    WriteBytes(external + QStringLiteral("/control.nsp"),
+               MakePfs0({{"meta.cnmt.nca", meta},
+                         {std::string(32, '1') + ".nca", control->ReadAllBytes()}}));
+    Settings::values.external_content_dirs = {external.toStdString()};
+    model.RefreshContent();
+    check_row(u"1.2", u"[D] Update (1.2)\nUpdate (NAND) (1.2)");
+    Settings::values.disabled_addons[Base] = {"Update (NAND)"};
+    model.PopulateAsync(UISettings::values.game_dirs);
+    check_row(u"1.0", u"[D] Update (1.2)\n[D] Update (NAND) (1.2)");
+    Settings::values.disabled_addons.erase(Base);
+    Settings::values.external_content_dirs.clear();
     UISettings::values.game_dirs.clear();
     UISettings::values.cache_game_list.SetValue(false);
     Common::FS::SetEdenPath(EdenPath::NANDDir, old_nand);

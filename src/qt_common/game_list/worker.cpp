@@ -203,19 +203,16 @@ QString FormatPatchNameVersions(const FileSys::PatchManager& patch_manager,
     QString out;
     FileSys::VirtualFile update_raw;
     loader.ReadUpdateRaw(update_raw);
-    bool has_enabled_update = false;
-    for (const auto& patch : patch_manager.GetPatches(update_raw)) {
+    using UpdateView = FileSys::PatchManager::UpdateView;
+    const auto view = updatable ? UpdateView::Selected : UpdateView::Configured;
+    for (const auto& patch : patch_manager.GetPatches(update_raw, view)) {
         const bool is_update = patch.type == FileSys::PatchType::Update;
         if (!updatable && is_update) {
             continue;
         }
 
-        const bool enabled = patch.enabled && !(is_update && has_enabled_update);
-        if (is_update && enabled) {
-            has_enabled_update = true;
-        }
         const QString type =
-            QString::fromStdString(enabled ? patch.name : "[D] " + patch.name);
+            QString::fromStdString(patch.enabled ? patch.name : "[D] " + patch.name);
 
         if (patch.version.empty()) {
             out.append(QStringLiteral("%1\n").arg(type));
