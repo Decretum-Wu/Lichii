@@ -45,6 +45,8 @@
 #include "tests/core/system_test_context.h"
 #include "tests/video_core/vulkan_test_device.h"
 #include "video_core/renderer_vulkan/blit_image.h"
+#include "video_core/renderer_vulkan/present/fxaa.h"
+#include "video_core/renderer_vulkan/present/util.h"
 #include "video_core/renderer_vulkan/vk_buffer_cache.h"
 #include "video_core/renderer_vulkan/vk_compute_pass.h"
 #include "video_core/renderer_vulkan/vk_descriptor_pool.h"
@@ -160,6 +162,8 @@ std::atomic<bool> no_storage_images{};
 // So do images of this format that are larger than a render target of the guest.
 constexpr u32 TargetSize = 512;
 std::atomic<VkFormat> no_scaled_copies{};
+std::atomic<VkResult> fxaa_failure{};
+std::atomic<u32> fxaa_requests{};
 // And the images a multisampled one is copied through. Not the sparse ones: those need no memory.
 std::atomic<bool> no_msaa_scratch{};
 PFN_vkGetDeviceProcAddr get_device_proc_addr{};
@@ -222,6 +226,10 @@ VKAPI_ATTR void VKAPI_CALL DestroyBuffer(VkDevice device, VkBuffer buffer,
 
 VKAPI_ATTR VkResult VKAPI_CALL CreateImage(VkDevice device, const VkImageCreateInfo* info,
                                            const VkAllocationCallbacks* callbacks, VkImage* image) {
+    if (info->format == VK_FORMAT_R16G16B16A16_SFLOAT && fxaa_failure != VK_SUCCESS &&
+        fxaa_requests++ != 0) {
+        return fxaa_failure;
+    }
     if ((no_storage_images && info->usage == VK_IMAGE_USAGE_STORAGE_BIT) ||
         (info->format == no_scaled_copies && info->extent.width > TargetSize)) {
         ++refusals;
@@ -360,6 +368,8 @@ struct Harness {
         release_for_retry = VK_NULL_HANDLE;
         no_storage_images = false;
         no_scaled_copies = VK_FORMAT_UNDEFINED;
+        fxaa_failure = VK_SUCCESS;
+        fxaa_requests = 0;
         no_msaa_scratch = false;
         watch = {};
     }
@@ -772,6 +782,53 @@ struct ErrorLines {
 };
 
 } // Anonymous namespace
+
+TEST_CASE("FXAA keeps the source when its second image gets no memory",
+          "[video_core][vulkan][upload_staging_memory][fxaa]") {
+    const auto h = std::make_unique<Harness>();
+    const auto& device = *h->device;
+    auto& allocator = *h->allocator;
+    auto& scheduler = *h->scheduler;
+    constexpr VkExtent2D extent{64, 32};
+    constexpr auto format = VK_FORMAT_R8G8B8A8_UNORM;
+    auto input = Vulkan::CreateWrappedImage(allocator, extent, format);
+    auto view = Vulkan::CreateWrappedImageView(device, input, format);
+    const std::vector<u8> pixels(extent.width * extent.height * 4, 128);
+    Vulkan::UploadImage(device, allocator, scheduler, input, extent, format, pixels);
+    scheduler.Finish();
+    const auto result = GENERATE(VK_ERROR_OUT_OF_HOST_MEMORY, VK_ERROR_OUT_OF_DEVICE_MEMORY,
+                                 VK_ERROR_DEVICE_LOST);
+    CAPTURE(result);
+    views_destroyed = 0;
+    fxaa_failure = result;
+    if (result == VK_ERROR_DEVICE_LOST) {
+        try {
+            Vulkan::FXAA pass(device, allocator, 2, extent);
+            FAIL("Device loss must propagate");
+        } catch (const Vulkan::vk::Exception& error) {
+            CHECK(error.GetResult() == result);
+        }
+        return;
+    }
+    Vulkan::FXAA pass(device, allocator, 2, extent);
+    REQUIRE(fxaa_requests >= 2);
+    CHECK(views_destroyed == 1);
+    const u32 requests = fxaa_requests;
+    VkImage image = *input;
+    VkImageView image_view = *view;
+    for (size_t i = 0; i < 2; ++i) {
+        pass.Draw(device, scheduler, i, &image, &image_view);
+        CHECK(image == *input);
+        CHECK(image_view == *view);
+    }
+    CHECK(fxaa_requests == requests);
+    fxaa_failure = VK_SUCCESS;
+    Vulkan::FXAA next(device, allocator, 2, extent);
+    next.Draw(device, scheduler, 1, &image, &image_view);
+    scheduler.Finish();
+    CHECK(image != *input);
+    CHECK(image_view != *view);
+}
 
 TEST_CASE("An upload buffer without memory is logged, but not at every try",
           "[video_core][vulkan][upload_staging_memory]") {
