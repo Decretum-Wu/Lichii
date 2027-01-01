@@ -184,23 +184,25 @@ void AutoAssignController(Core::HID::HIDCore& hid_core,
         return;
     }
 
+    // A source that isn't a controller, or a binding the user set up for this controller, stays.
+    const auto keeps = [&device](const Common::ParamPackage& param) {
+        return !IsControllerEngine(param.Get("engine", "")) || MatchesDevice(param, device);
+    };
+
     Core::HID::ButtonParams new_buttons{};
     Core::HID::StickParams new_sticks{};
     Core::HID::ControllerMotionParams new_motions{};
     for (std::size_t index = 0; index < new_buttons.size(); ++index) {
         const auto param = Common::ParamPackage{player.buttons[index]};
-        new_buttons[index] =
-            IsControllerEngine(param.Get("engine", "")) ? Common::ParamPackage{} : param;
+        new_buttons[index] = keeps(param) ? param : Common::ParamPackage{};
     }
     for (std::size_t index = 0; index < new_sticks.size(); ++index) {
         const auto param = Common::ParamPackage{player.analogs[index]};
-        new_sticks[index] =
-            IsControllerEngine(param.Get("engine", "")) ? Common::ParamPackage{} : param;
+        new_sticks[index] = keeps(param) ? param : Common::ParamPackage{};
     }
     for (std::size_t index = 0; index < new_motions.size(); ++index) {
         const auto param = Common::ParamPackage{player.motions[index]};
-        new_motions[index] =
-            IsControllerEngine(param.Get("engine", "")) ? Common::ParamPackage{} : param;
+        new_motions[index] = keeps(param) ? param : Common::ParamPackage{};
     }
 
     for (const auto& [index, mapping] : buttons) {
@@ -210,8 +212,7 @@ void AutoAssignController(Core::HID::HIDCore& hid_core,
     }
     for (const auto& [index, mapping] : input_subsystem.GetAnalogMappingForDevice(device)) {
         const auto slot = static_cast<std::size_t>(index);
-        if (slot >= new_sticks.size() ||
-            !IsControllerEngine(Common::ParamPackage{player.analogs[slot]}.Get("engine", ""))) {
+        if (slot >= new_sticks.size() || keeps(Common::ParamPackage{player.analogs[slot]})) {
             continue;
         }
         auto param = mapping;
@@ -220,8 +221,7 @@ void AutoAssignController(Core::HID::HIDCore& hid_core,
     }
     for (const auto& [index, mapping] : input_subsystem.GetMotionMappingForDevice(device)) {
         const auto slot = static_cast<std::size_t>(index);
-        if (slot >= new_motions.size() ||
-            !IsControllerEngine(Common::ParamPackage{player.motions[slot]}.Get("engine", ""))) {
+        if (slot >= new_motions.size() || keeps(Common::ParamPackage{player.motions[slot]})) {
             continue;
         }
         auto param = mapping;

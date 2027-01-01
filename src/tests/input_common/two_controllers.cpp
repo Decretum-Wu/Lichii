@@ -476,6 +476,9 @@ TEST_CASE("A controller named only by a stick comes back when it reconnects", "[
     setup.Give(NpadIdType::Player1, *first);
     setup.players[1].connected = false;
     setup.players[0].buttons.fill("engine:any");
+    Common::ParamPackage inverted{setup.players[0].analogs[0]};
+    inverted.Set("invert_x", "-");
+    setup.players[0].analogs[0] = inverted.Serialize();
     const auto saved_p1 = setup.Saved(NpadIdType::Player1);
 
     first.reset();
@@ -495,7 +498,7 @@ TEST_CASE("A controller named only by a stick comes back when it reconnects", "[
         CHECK(setup.system.HIDCore()
                   .GetEmulatedController(NpadIdType::Player1)
                   ->GetSticks()
-                  .left.x > 0);
+                  .left.x < 0);
         first->HoldLeftStick(false);
         setup.CheckSavedUnchanged(NpadIdType::Player1, saved_p1);
     }
