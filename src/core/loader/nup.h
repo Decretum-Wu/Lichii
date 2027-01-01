@@ -48,6 +48,7 @@ public:
     void RegisterContent(FileSys::ManualContentProvider& provider) const;
 
     ResultStatus VerifyIntegrity(std::function<bool(size_t, size_t)> progress_callback) override;
+    void CancelReads() override;
 
     ResultStatus ReadRomFS(FileSys::VirtualFile& out_file) override;
     ResultStatus ReadProgramRomFS(

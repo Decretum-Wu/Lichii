@@ -139,10 +139,16 @@ public:
     /// Zstd members larger than half of `memory_cache_cap` are decompressed to a temporary file
     /// in `spill_dir` (the cache directory by default) instead of being held in memory. Each takes
     /// its decoded size from the container's spill budget when it starts, and one that would go
-    /// past it, or leave less than SpillFreeSpaceMargin free on the disk, fails to read.
+    /// past it, or leave less than SpillFreeSpaceMargin free on the disk, fails to read. A read far
+    /// into one of 64 MiB or more is served in place instead, if its frame is mostly stored blocks;
+    /// it is then only unpacked, in the background, if a good part is in compressed blocks.
     explicit NupContainer(VirtualFile file_, std::size_t memory_cache_cap = DefaultCacheCap,
                           std::filesystem::path spill_dir_ = {});
     ~NupContainer();
+
+    /// Ends reads that wait for a compressed member to be unpacked, here and in any thread. They
+    /// and later ones return nothing. Called when the game stops.
+    void CancelReads();
 
     Loader::ResultStatus GetStatus() const {
         return status;

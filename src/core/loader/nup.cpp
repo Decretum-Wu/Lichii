@@ -361,6 +361,10 @@ ResultStatus AppLoader_NUP::VerifyIntegrity(
     return nup->VerifyIntegrity(std::move(progress_callback));
 }
 
+void AppLoader_NUP::CancelReads() {
+    nup->CancelReads();
+}
+
 ResultStatus AppLoader_NUP::ReadRomFS(FileSys::VirtualFile& out_file) {
     auto base_romfs =
         boot_base_package ? nup->GetRomFSDir(*boot_base_package) : FileSys::VirtualDir{};

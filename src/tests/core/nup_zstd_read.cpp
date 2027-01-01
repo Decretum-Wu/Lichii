@@ -5,9 +5,12 @@
 #include <array>
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <random>
 #include <span>
@@ -17,7 +20,9 @@
 #include <vector>
 
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 #include <openssl/evp.h>
+#define ZSTD_STATIC_LINKING_ONLY
 #include <zstd.h>
 #ifdef __linux__
 #include <sys/stat.h>
@@ -27,6 +32,7 @@
 #include "common/zstd_compression.h"
 #include "core/file_sys/nup_container.h"
 #include "core/file_sys/vfs/vfs_vector.h"
+#include "core/file_sys/zstd_seek.h"
 
 namespace {
 
@@ -1132,4 +1138,330 @@ TEST_CASE("Verifying a NUP with an impossible member size fails without reading 
     Loader::ResultStatus status{};
     REQUIRE_NOTHROW(status = nup.VerifyIntegrity({}));
     REQUIRE(status == Loader::ResultStatus::ErrorIntegrityVerificationFailed);
+}
+
+namespace {
+
+/// A container whose reads past `gate` of the file wait until it opens, except those of the thread
+/// named as the reader, which are only noted.
+class GatedFile final : public FileSys::VectorVfsFile {
+public:
+    using VectorVfsFile::VectorVfsFile;
+
+    std::size_t Read(u8* out, std::size_t length, std::size_t offset) const override {
+        {
+            std::unique_lock lock{mutex};
+            bytes_read += length;
+            if (offset + length > gate) {
+                if (std::this_thread::get_id() == reader) {
+                    reader_passed = true;
+                } else {
+                    reached = true;
+                    changed.notify_all();
+                    changed.wait(lock, [this] { return open; });
+                }
+            }
+        }
+        return VectorVfsFile::Read(out, length, offset);
+    }
+
+    void WaitUntilReached() const {
+        std::unique_lock lock{mutex};
+        changed.wait(lock, [this] { return reached; });
+    }
+
+    void Open() const {
+        std::scoped_lock lock{mutex};
+        open = true;
+        changed.notify_all();
+    }
+
+    mutable std::mutex mutex;
+    mutable std::condition_variable changed;
+    mutable std::size_t bytes_read{};
+    mutable bool reader_passed{};
+    mutable bool reached{};
+    mutable bool open{};
+    std::size_t gate{~std::size_t{}};
+    std::thread::id reader{};
+};
+
+std::vector<u8> Noise(std::size_t size, u64 seed) {
+    std::vector<u8> out(size);
+    std::mt19937_64 rng{seed};
+    for (std::size_t i = 0; i < size; i += 8) {
+        const u64 value = rng();
+        std::memcpy(out.data() + i, &value, std::min<std::size_t>(8, size - i));
+    }
+    return out;
+}
+
+// One zstd frame written in pieces of `piece` bytes, as a packer that streams its input does.
+std::vector<u8> Stream(std::span<const u8> data, int level, int window_log, std::size_t piece,
+                       bool checksum = false, bool split_blocks = true) {
+    const std::unique_ptr<ZSTD_CCtx, decltype(&ZSTD_freeCCtx)> context{ZSTD_createCCtx(),
+                                                                       &ZSTD_freeCCtx};
+    ZSTD_CCtx_setParameter(context.get(), ZSTD_c_compressionLevel, level);
+    ZSTD_CCtx_setParameter(context.get(), ZSTD_c_checksumFlag, checksum ? 1 : 0);
+    if (window_log != 0) {
+        ZSTD_CCtx_setParameter(context.get(), ZSTD_c_windowLog, window_log);
+    }
+    if (!split_blocks) {
+        ZSTD_CCtx_setParameter(context.get(), ZSTD_c_blockSplitterLevel, 1);
+    }
+    ZSTD_CCtx_setPledgedSrcSize(context.get(), data.size());
+    std::vector<u8> out(ZSTD_compressBound(data.size()) + 1024 + data.size() / 64);
+    ZSTD_outBuffer output{out.data(), out.size(), 0};
+    std::size_t at = 0;
+    std::size_t left = 1;
+    while (left != 0) {
+        const std::size_t length = std::min(piece, data.size() - at);
+        ZSTD_inBuffer input{data.data() + at, length, 0};
+        const bool end = at + length == data.size();
+        left = ZSTD_compressStream2(context.get(), &output, &input,
+                                    end ? ZSTD_e_end : ZSTD_e_continue);
+        REQUIRE(!ZSTD_isError(left));
+        at += input.pos;
+        left = end ? left : 1;
+    }
+    out.resize(output.pos);
+    return out;
+}
+
+// Runs of one byte, compressible bytes, text and noise, so a frame has every kind of block.
+std::vector<u8> Mixed(std::size_t size, u64 seed) {
+    std::mt19937_64 rng{seed};
+    std::vector<u8> out;
+    while (out.size() < size) {
+        const std::size_t length = 1 + rng() % (300 * 1024);
+        switch (rng() % 5) {
+        case 0:
+            out.insert(out.end(), length, static_cast<u8>(rng()));
+            break;
+        case 1: {
+            const auto part = Content(length, rng());
+            out.insert(out.end(), part.begin(), part.end());
+            break;
+        }
+        case 2:
+            for (std::size_t i = 0; i < length / 8; ++i) {
+                const std::string text = std::to_string(rng() % 5000) + " entry\n";
+                out.insert(out.end(), text.begin(), text.end());
+            }
+            break;
+        default: {
+            const auto part = Noise(length, rng());
+            out.insert(out.end(), part.begin(), part.end());
+        }
+        }
+    }
+    out.resize(size);
+    return out;
+}
+
+FileSys::ZstdSeekReader::ReadFn MemoryReader(const std::vector<u8>& data) {
+    return [&data](u64 position, std::span<u8> out) {
+        if (position > data.size() || out.size() > data.size() - position) {
+            return false;
+        }
+        std::copy_n(data.begin() + static_cast<std::ptrdiff_t>(position), out.size(), out.begin());
+        return true;
+    };
+}
+
+bool SeekReadsMatch(FileSys::ZstdSeekReader& reader, const std::vector<u8>& content, u64 seed,
+                    int count) {
+    std::mt19937_64 rng{seed};
+    std::vector<u8> buffer;
+    for (int i = 0; i < count; ++i) {
+        const std::size_t offset = rng() % content.size();
+        const std::size_t length = std::min<std::size_t>(1 + rng() % (i % 8 == 0 ? 700000 : 5000),
+                                                         content.size() - offset);
+        buffer.assign(length, 0);
+        const auto read = reader.Read(offset, buffer);
+        if (!read || *read != length ||
+            !std::equal(buffer.begin(), buffer.end(),
+                        content.begin() + static_cast<std::ptrdiff_t>(offset))) {
+            return false;
+        }
+    }
+    return true;
+}
+
+} // namespace
+
+TEST_CASE("A large stored NUP member is read in place, not unpacked", "[nup][nup-read][nup-seek]") {
+    // Data zstd can't shrink, as most packed game files are, with some it can in between.
+    auto content = Noise(std::size_t{80} << 20, 1);
+    for (std::size_t at = std::size_t{3} << 20; at + (1 << 20) < content.size(); at += 9 << 20) {
+        const auto part = Content(300 * 1024, at);
+        std::copy(part.begin(), part.end(), content.begin() + static_cast<std::ptrdiff_t>(at));
+    }
+    // Whether zstd cuts the blocks smaller, as its newer versions do, or not.
+    const bool split_blocks = GENERATE(false, true);
+    const auto extent = Stream(content, 3, 0, content.size(), false, split_blocks);
+    const auto backing = std::make_shared<GatedFile>(BuildNup({Member{extent, content.size(), 1}}));
+    TempDir t;
+    NupContainer nup{backing, std::size_t{1} << 20, t.path};
+    REQUIRE(nup.GetStatus() == Loader::ResultStatus::Success);
+    const auto file = nup.OpenFile(0);
+
+    // What a game does first: the start of the file, then an entry far into it.
+    CHECK(ReadMatches(file, content, 0, 4096));
+    CHECK(ReadMatches(file, content, content.size() - 5000, 5000));
+    if (!split_blocks) {
+        // Little more than the block headers was read to find that entry.
+        CHECK(backing->bytes_read < extent.size() / 2);
+    }
+    // Into and across the compressed parts.
+    for (std::size_t at = std::size_t{3} << 20; at + (1 << 20) < content.size(); at += 9 << 20) {
+        CHECK(ReadMatches(file, content, at - 70000, 200000));
+        CHECK(ReadMatches(file, content, at + 250 * 1024, 100000));
+    }
+#if defined(_WIN32) || defined(__linux__)
+    CHECK(SpillBytes(t.path) < content.size() / 20);
+#endif
+    CHECK(file->ReadAllBytes() == content);
+}
+
+#if defined(_WIN32) || defined(__linux__)
+TEST_CASE("A NUP member read in place is unpacked too if much of it is compressed",
+          "[nup][nup-read][nup-seek]") {
+    // An eighth in compressed blocks: few enough to read in place, too many to leave it at that.
+    auto content = Noise(std::size_t{80} << 20, 2);
+    for (std::size_t at = 0; at + (4 << 20) <= content.size(); at += 4 << 20) {
+        const auto part = Content(1 << 20, at);
+        std::copy(part.begin(), part.end(), content.begin() + static_cast<std::ptrdiff_t>(at));
+    }
+    const auto extent = Stream(content, 3, 0, content.size());
+    {
+        FileSys::ZstdSeekReader reader{MemoryReader(extent), extent.size(), content.size()};
+        REQUIRE(reader.BuildIndex({}, 2) == FileSys::ZstdSeekReader::State::Ready);
+        REQUIRE(reader.CompressedBytes() > extent.size() / 16);
+    }
+    TempDir t;
+    NupContainer nup{
+        std::make_shared<FileSys::VectorVfsFile>(BuildNup({Member{extent, content.size(), 1}})),
+        std::size_t{1} << 20, t.path};
+    REQUIRE(nup.GetStatus() == Loader::ResultStatus::Success);
+    const auto file = nup.OpenFile(0);
+    CHECK(ReadMatches(file, content, content.size() - 5000, 5000));
+    // No further read asks for it.
+    while (SpillBytes(t.path) < content.size()) {
+        std::this_thread::sleep_for(std::chrono::milliseconds{1});
+    }
+    CHECK(file->ReadAllBytes() == content);
+}
+#endif
+
+TEST_CASE("A read of a large compressed NUP member waits only for its own bytes",
+          "[nup][nup-read][nup-seek]") {
+    const auto content = Content(std::size_t{96} << 20, 5);
+    const auto extent = Zstd(content);
+    const auto backing = std::make_shared<GatedFile>(BuildNup({Member{extent, content.size(), 1}}));
+    TempDir t;
+    NupContainer nup{backing, std::size_t{1} << 20, t.path};
+    REQUIRE(nup.GetStatus() == Loader::ResultStatus::Success);
+    const auto file = nup.OpenFile(0);
+    // Nothing past three quarters of the container is there until the read below is answered. The
+    // reading thread itself is let through and noted, so the old reader fails instead of hanging.
+    backing->gate = backing->GetSize() / 4 * 3;
+    backing->reader = std::this_thread::get_id();
+    CHECK(ReadMatches(file, content, content.size() / 2, 5000));
+    REQUIRE_FALSE(backing->reader_passed);
+    // The rest is unpacked meanwhile, for the reads that come later.
+    backing->WaitUntilReached();
+    backing->Open();
+    CHECK(ReadMatches(file, content, content.size() - 5000, 5000));
+    CHECK(file->ReadAllBytes() == content);
+}
+
+TEST_CASE("Stopping the game ends a read that waits for a NUP member",
+          "[nup][nup-read][nup-seek]") {
+    const auto content = Content(std::size_t{96} << 20, 6);
+    const auto backing = std::make_shared<GatedFile>(BuildNup({ZstdMember(content)}));
+    TempDir t;
+    NupContainer nup{backing, std::size_t{1} << 20, t.path};
+    REQUIRE(nup.GetStatus() == Loader::ResultStatus::Success);
+    const auto file = nup.OpenFile(0);
+    backing->gate = backing->GetSize() / 4 * 3;
+    std::vector<u8> buffer(5000);
+    std::size_t read = 1;
+    std::thread game{
+        [&] { read = file->Read(buffer.data(), buffer.size(), content.size() - 5000); }};
+    backing->WaitUntilReached();
+    nup.CancelReads();
+    backing->Open();
+    game.join();
+    CHECK(read == 0);
+    CHECK(file->Read(buffer.data(), buffer.size(), content.size() - 5000) == 0);
+    // What was unpacked before still reads.
+    CHECK(ReadMatches(file, content, 1000, 5000));
+}
+
+TEST_CASE("A zstd frame reads the same in place as decoded", "[nup][nup-read][nup-seek]") {
+    using FileSys::ZstdSeekReader;
+    const std::array levels{-5, 1, 3, 9, 19};
+    const std::array windows{0, 17, 21, 0, 18};
+    for (std::size_t round = 0; round < 20; ++round) {
+        INFO("round " << round);
+        const auto content = Mixed(1 + (round * 977777) % 5000000, round + 1);
+        const auto stored =
+            Stream(content, levels[round % 5], windows[(round / 5 + round) % 5],
+                   round % 2 == 0 ? content.size() : 100000 + round * 7919, round % 4 == 1);
+        ZstdSeekReader reader{MemoryReader(stored), stored.size(), content.size(),
+                              round % 3 == 0 ? std::size_t{1} << 20 : std::size_t{64} << 20};
+        REQUIRE(reader.BuildIndex({}, 1 + round % 4, false) == ZstdSeekReader::State::Ready);
+        REQUIRE(SeekReadsMatch(reader, content, round, 60));
+        std::vector<u8> all(content.size() + 10);
+        REQUIRE(reader.Read(0, all) == content.size());
+        all.resize(content.size());
+        REQUIRE(all == content);
+    }
+}
+
+TEST_CASE("A damaged zstd frame is not read past its ends", "[nup][nup-read][nup-seek]") {
+    using FileSys::ZstdSeekReader;
+    const auto content = Mixed(1500000, 77);
+    const auto stored = Stream(content, 3, 0, content.size());
+    std::mt19937_64 rng{5};
+    for (int round = 0; round < 200; ++round) {
+        auto damaged = stored;
+        for (int i = 0; i < 4; ++i) {
+            damaged[rng() % damaged.size()] = static_cast<u8>(rng());
+        }
+        if (round % 10 == 0) {
+            damaged.resize(rng() % damaged.size());
+        }
+        ZstdSeekReader reader{MemoryReader(damaged), damaged.size(), content.size()};
+        const auto state = reader.BuildIndex({}, 2, false);
+        std::vector<u8> all(content.size());
+        const auto read = reader.Read(0, all);
+        REQUIRE((state == ZstdSeekReader::State::Ready || !read));
+    }
+}
+
+TEST_CASE("Reads in place wait for the index and end when it is cancelled",
+          "[nup][nup-read][nup-seek]") {
+    using FileSys::ZstdSeekReader;
+    const auto content = Mixed(3000000, 9);
+    const auto stored = Stream(content, 3, 0, content.size());
+    std::vector<u8> tail(1000);
+    {
+        ZstdSeekReader reader{MemoryReader(stored), stored.size(), content.size()};
+        std::optional<std::size_t> read;
+        std::thread waiting{[&] { read = reader.Read(content.size() - 1000, tail); }};
+        const auto state = reader.BuildIndex({}, 2, false);
+        waiting.join();
+        CHECK(state == ZstdSeekReader::State::Ready);
+        CHECK(read == std::size_t{1000});
+        CHECK(std::equal(tail.begin(), tail.end(), content.end() - 1000));
+    }
+    ZstdSeekReader reader{MemoryReader(stored), stored.size(), content.size()};
+    std::optional<std::size_t> read{1};
+    std::thread waiting{[&] { read = reader.Read(0, tail); }};
+    reader.Cancel();
+    waiting.join();
+    CHECK_FALSE(read);
+    CHECK(reader.BuildIndex({}, 2, false) == ZstdSeekReader::State::Stopped);
 }

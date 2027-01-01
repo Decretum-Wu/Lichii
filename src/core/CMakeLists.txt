@@ -212,6 +212,8 @@ add_library(core STATIC
     file_sys/vfs/vfs_vector.h
     file_sys/xts_archive.cpp
     file_sys/xts_archive.h
+    file_sys/zstd_seek.cpp
+    file_sys/zstd_seek.h
     frontend/applets/cabinet.cpp
     frontend/applets/cabinet.h
     frontend/applets/controller.cpp

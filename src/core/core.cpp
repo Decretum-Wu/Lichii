@@ -911,6 +911,11 @@ struct System::Impl {
         core_timing.SyncPause(false);
         Network::CancelPendingSocketOperations();
         kernel.SuspendEmulation(true);
+        // A file service that waits for a compressed file to be unpacked would hold up the stop
+        // for minutes. The guest no longer runs, so it can't use what the cancelled read returns.
+        if (app_loader) {
+            app_loader->CancelReads();
+        }
         const bool guest_cores_started = cpu_manager.GuestCoresStarted();
         if (service_manager && !guest_cores_started) {
             // Services on host threads that still wait for one on the guest cores give up (after

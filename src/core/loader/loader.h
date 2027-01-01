@@ -226,6 +226,10 @@ public:
         return ResultStatus::ErrorIntegrityVerificationNotImplemented;
     }
 
+    /// Ends reads of the game's files that could hold up a stop, from any thread. Reads that would
+    /// have to wait return nothing from then on.
+    virtual void CancelReads() {}
+
     /**
      * Get the code (typically .code section) of the application
      *

@@ -18,7 +18,9 @@
 #include <optional>
 #include <random>
 #include <span>
+#include <stop_token>
 #include <string_view>
+#include <thread>
 #include <unordered_map>
 
 #include <fmt/format.h>
@@ -44,12 +46,14 @@
 #include "common/settings.h"
 #include "common/string_util.h"
 #include "common/swap.h"
+#include "common/thread.h"
 #include "core/file_sys/common_funcs.h"
 #include "core/file_sys/content_archive.h"
 #include "core/file_sys/control_metadata.h"
 #include "core/file_sys/program_metadata.h"
 #include "core/file_sys/update_switch.h"
 #include "core/file_sys/vfs/vfs_offset.h"
+#include "core/file_sys/zstd_seek.h"
 
 namespace FileSys {
 namespace {
@@ -346,6 +350,14 @@ constexpr std::size_t DecoderCharge = 256 * 1024;
 /// Partly decoded spilled members that keep their decoder, and with it a window of up to
 /// 128 MiB; another one restarts from its first frame when read past its prefix again.
 constexpr std::size_t MaxSpillDecoders = 4;
+/// A spilled member from this size on is read in place where its frame allows it. Unpacking a
+/// smaller one takes well under a second.
+constexpr u64 InPlaceMinSize = u64{64} << 20;
+/// Threads that read the block headers of such a member. They mostly wait for the disk.
+constexpr std::size_t IndexThreads = 16;
+/// With more than one part in this many of the extent in compressed blocks, which take
+/// milliseconds each to read in place, the member is unpacked as well and read from there.
+constexpr u64 InPlaceOnlyShare = 16;
 
 std::atomic<NupContainer::FreeSpaceProvider> free_space_provider{nullptr};
 
@@ -403,6 +415,11 @@ struct NupMember {
     Common::FS::IOFile file;
     // Reserved spill bytes for this member not yet written to disk (guarded by cache->mutex).
     u64 spill_unwritten{};
+
+    // Reads a large spilled member in place, made by the first read far past the prefix (guarded
+    // by mutex). The worker builds its index, or unpacks the member where that can't work.
+    std::shared_ptr<ZstdSeekReader> seek;
+    std::jthread worker;
 };
 
 /// Members of one container, shared by all files opened from it. In-memory members are charged
@@ -430,6 +447,34 @@ struct NupDecompressCache {
     u64 spill_budget{};
     u64 spill_reserved{};
     u64 spill_outstanding{};
+    std::atomic<bool> cancelled{};
+
+    ~NupDecompressCache() {
+        CancelReads();
+        // The workers use this cache, so they end before any of it goes.
+        for (auto& [file_index, member] : spills) {
+            member->worker = {};
+        }
+    }
+
+    /// Ends the reads that wait for a member, and every later one that would have to.
+    void CancelReads() {
+        std::vector<std::shared_ptr<NupMember>> members;
+        {
+            std::scoped_lock lock{mutex};
+            cancelled = true;
+            for (const auto& [file_index, member] : spills) {
+                members.push_back(member);
+            }
+        }
+        for (const auto& member : members) {
+            std::scoped_lock lock{member->mutex};
+            member->worker.request_stop();
+            if (member->seek) {
+                member->seek->Cancel();
+            }
+        }
+    }
 
     enum class SpillReserveStatus {
         Ok,
@@ -553,6 +598,13 @@ public:
           cache_index(cache_index_), spilled(cache->Spills(uncompressed_size)),
           spilled_member(spilled ? cache->Get(cache_index, uncompressed_size) : nullptr) {}
 
+    /// What the worker of a spilled member reads through. The cache and the member own the worker,
+    /// so this owns neither.
+    NupVfsFile(const NupVfsFile& file, NupDecompressCache& cache_)
+        : backing(file.backing), extent_offset(file.extent_offset), extent_size(file.extent_size),
+          uncompressed_size(file.uncompressed_size), name(file.name),
+          cache(std::shared_ptr<void>{}, &cache_), cache_index(file.cache_index), spilled(true) {}
+
     std::string GetName() const override {
         return name;
     }
@@ -590,7 +642,18 @@ public:
             // A read just past the decoded prefix, like the next chunk of a stream or the start of
             // a file, decodes only that far. A read further in decodes the whole member, as the
             // old reader did, so a random reader stalls once per member rather than repeatedly.
-            const u64 target = end - decoded <= NearDecode ? end : uncompressed_size;
+            // That can take minutes for a large member, so those are read in place. Where that
+            // can't work, the read waits only for its own bytes and the worker unpacks the rest.
+            const bool is_near = end - decoded <= NearDecode;
+            const bool large = spilled && uncompressed_size >= InPlaceMinSize;
+            if (large) {
+                if (const auto seek = InPlaceReader(*member, !is_near, offset, length)) {
+                    if (const auto read = seek->Read(offset, std::span{data, length})) {
+                        return *read;
+                    }
+                }
+            }
+            const u64 target = is_near || large ? end : uncompressed_size;
             if (!DecodeTo(*member, end, target)) {
                 return 0;
             }
@@ -628,12 +691,74 @@ private:
         PermanentFailure,
     };
 
+    /// The member's reader in place, if it has one or `start` asks for it.
+    std::shared_ptr<ZstdSeekReader> InPlaceReader(NupMember& member, bool start, u64 offset,
+                                                  u64 length) const {
+        std::scoped_lock lock{member.mutex};
+        if (member.seek || !start || member.failed || cache->cancelled) {
+            return member.seek;
+        }
+        LOG_INFO(
+            Loader,
+            "NUP: the game reads {} bytes at {:#x} of {} ({} MiB, {} MiB stored), {} MiB of it "
+            "unpacked",
+            length, offset, name, uncompressed_size >> 20, extent_size >> 20,
+            member.decoded.load(std::memory_order_relaxed) >> 20);
+        member.seek = std::make_shared<ZstdSeekReader>(
+            [file = backing, base = extent_offset, size = extent_size](u64 position,
+                                                                       std::span<u8> out) {
+                return position <= size && out.size() <= size - position &&
+                       file->Read(out.data(), out.size(),
+                                  static_cast<std::size_t>(base + position)) == out.size();
+            },
+            extent_size, uncompressed_size);
+        member.worker = std::jthread{
+            [file = std::make_unique<const NupVfsFile>(*this, *cache), &member,
+             seek = member.seek](std::stop_token stop) { file->RunWorker(member, *seek, stop); }};
+        return member.seek;
+    }
+
+    void RunWorker(NupMember& member, ZstdSeekReader& seek, std::stop_token stop) const {
+        Common::SetCurrentThreadName("NupWorker");
+        const auto begin = std::chrono::steady_clock::now();
+        const auto elapsed = [&begin] {
+            return std::chrono::duration_cast<std::chrono::milliseconds>(
+                       std::chrono::steady_clock::now() - begin)
+                .count();
+        };
+        const auto state = seek.BuildIndex(stop, IndexThreads);
+        if (state == ZstdSeekReader::State::Ready) {
+            const u64 compressed = seek.CompressedBytes();
+            LOG_INFO(Loader,
+                     "NUP: reading {} in place, indexed in {} ms, {} MiB in compressed blocks",
+                     name, elapsed(), compressed >> 20);
+            if (compressed <= extent_size / InPlaceOnlyShare) {
+                return;
+            }
+        } else if (state == ZstdSeekReader::State::Unsuitable) {
+            LOG_WARNING(
+                Loader,
+                "NUP: {} can't be read in place, unpacking all {} MiB. The game waits until "
+                "what it reads is unpacked",
+                name, uncompressed_size >> 20);
+        } else {
+            return;
+        }
+        for (u64 tenth = 1; tenth <= 10; ++tenth) {
+            const u64 target = uncompressed_size / 10 * tenth + uncompressed_size % 10 * tenth / 10;
+            if (!DecodeTo(member, target, target)) {
+                return;
+            }
+            LOG_INFO(Loader, "NUP: unpacked {}% of {} after {} ms", tenth * 10, name, elapsed());
+        }
+    }
+
     /// Decodes the member up to `target` bytes one step at a time, waiting while another thread
     /// holds the decoder. False if fewer than `end` bytes can be decoded.
     bool DecodeTo(NupMember& member, u64 end, u64 target) const {
         std::unique_lock lock{member.mutex};
         while (member.decoded.load(std::memory_order_acquire) < target) {
-            if (member.failed) {
+            if (member.failed || cache->cancelled) {
                 return member.decoded.load(std::memory_order_acquire) >= end;
             }
             if (member.decoding) {
@@ -870,6 +995,10 @@ NupContainer::NupContainer(VirtualFile file_, std::size_t memory_cache_cap,
 }
 
 NupContainer::~NupContainer() = default;
+
+void NupContainer::CancelReads() {
+    cache->CancelReads();
+}
 
 bool NupContainer::Parse() {
     if (file->GetSize() < SuperblockSize) {
