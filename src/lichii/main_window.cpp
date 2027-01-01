@@ -9356,7 +9356,7 @@ void MainWindow::AutoAssignSingleController() {
     }
     last_controller_autodetect = now;
 
-    AutoAssignController(QtCommon::system->HIDCore(), *input_subsystem, controller_autodetect_key);
+    AutoAssignController(QtCommon::system->HIDCore(), *input_subsystem);
 }
 
 void MainWindow::HideMouseCursor() {

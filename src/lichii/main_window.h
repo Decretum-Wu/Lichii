@@ -590,7 +590,7 @@ private:
     void UpdateMenuIcons();
     void UpdateUISettings();
     void UpdateInputDrivers();
-    /// Binds Player 1 to the only connected controller when no input device is configured.
+    /// Keeps Player 1 or Handheld working on the only free controller while its saved one is away.
     void AutoAssignSingleController();
     void HideMouseCursor();
     void ShowMouseCursor();
@@ -643,7 +643,6 @@ private:
     std::unique_ptr<PlayTime::PlayTimeManager> play_time_manager;
     std::shared_ptr<InputCommon::InputSubsystem> input_subsystem;
     std::chrono::steady_clock::time_point last_controller_autodetect{};
-    std::string controller_autodetect_key;
 
 #ifdef ENABLE_UPDATE_CHECKER
     QFuture<UpdateChecker::CheckResult> update_future;

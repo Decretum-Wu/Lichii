@@ -151,6 +151,9 @@ private:
     enum class ProfileAction { Create, Load, Save };
     bool RunProfileAction(ProfileAction action, const std::string& name);
 
+    /// Shows what the controller uses now.
+    void ShowConfiguration();
+
     /// Called when the button was pressed.
     void HandleClick(QPushButton* button, std::size_t button_id,
                      std::function<void(const Common::ParamPackage&)> new_input_setter,
@@ -233,6 +236,8 @@ private:
     std::size_t player_index;
     bool debug;
     bool is_powered_on;
+    /// UpdateUI is setting the widgets from a temporary controller.
+    bool showing_temporary{};
 
     InputCommon::InputSubsystem* input_subsystem;
 
