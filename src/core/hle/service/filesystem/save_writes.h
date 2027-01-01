@@ -18,13 +18,14 @@ public:
     SaveWrites(const SaveWrites&) = delete;
     SaveWrites& operator=(const SaveWrites&) = delete;
 
-    /// Before a change. False once CloseWhenDone closed all saves: then nothing may change.
+    /// Before a change. False once CloseWhenDone closed all saves and this one has no changes yet.
     [[nodiscard]] bool Begin();
-    /// The game committed its changes.
+    /// The game's changes are committed.
     void Done();
 
-    /// For a game that is about to be ended: waits until no save is half written and refuses
-    /// changes from then on. False when the time ran out or `stop` was requested first.
+    /// For a game that is about to be ended: waits until no save is half written. From then on, or
+    /// when the time runs out, refuses changes to saves that have none yet. False when the time ran
+    /// out or `stop` was requested first; `stop` refuses nothing.
     static bool CloseWhenDone(std::chrono::milliseconds timeout, std::stop_token stop);
     /// For the next game.
     static void Reopen();

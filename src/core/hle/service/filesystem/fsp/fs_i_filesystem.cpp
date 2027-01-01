@@ -160,10 +160,11 @@ Result IFileSystem::GetEntryType(
 
 Result IFileSystem::Commit() {
     LOG_DEBUG(Service_FS, "called");
+    R_TRY(backend->Commit());
     if (save_writes) {
         save_writes->Done();
     }
-    R_RETURN(backend->Commit());
+    R_SUCCEED();
 }
 
 Result IFileSystem::GetFreeSpaceSize(
