@@ -209,6 +209,7 @@ add_executable(tests
     core/nup_validation.cpp
     core/fs_read_throttle.cpp
     core/fs_storage_read_bounds.cpp
+    core/fs_storage_read_errors.cpp
     core/npdm_kac.cpp
     core/nx_archive.cpp
     frontend_common/mod_manager.cpp
