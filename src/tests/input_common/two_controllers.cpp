@@ -469,6 +469,18 @@ TEST_CASE("The only controller is saved when the mapping names none", "[input_co
     CHECK(saved.Get("guid", "") == pad.Device().Get("guid", ""));
 }
 
+TEST_CASE("A stick on an absent controller keeps its saved mapping", "[input_common]") {
+    Setup setup;
+    const VirtualPad pad{setup.input, 1};
+    setup.players[1].connected = false;
+    setup.players[0].buttons.fill("engine:any");
+    setup.players[0].analogs[0] = "engine:sdl,guid:000000000000000000000000000000ff,port:0";
+    const auto saved_p1 = setup.Saved(NpadIdType::Player1);
+    setup.AutoAssign();
+    CHECK(setup.LiveUsesPad(NpadIdType::Player1, pad));
+    setup.CheckSavedUnchanged(NpadIdType::Player1, saved_p1);
+}
+
 TEST_CASE("A valid manual controller is not replaced by a second connected pad",
           "[input_common]") {
     Setup setup;

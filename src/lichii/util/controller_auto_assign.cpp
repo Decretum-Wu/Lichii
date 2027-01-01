@@ -218,9 +218,12 @@ void AutoAssignController(Core::HID::HIDCore& hid_core,
         new_motions[slot] = std::move(param);
     }
 
-    const bool names_controller = std::ranges::any_of(player.buttons, [](const auto& button) {
-        return IsConnectedControllerEngine(Common::ParamPackage{button}.Get("engine", ""));
-    });
+    const auto names_one = [](const std::string& input) {
+        return IsConnectedControllerEngine(Common::ParamPackage{input}.Get("engine", ""));
+    };
+    const bool names_controller = std::ranges::any_of(player.buttons, names_one) ||
+                                  std::ranges::any_of(player.analogs, names_one) ||
+                                  std::ranges::any_of(player.motions, names_one);
     if (!names_controller) {
         // No controller to wait for: this one becomes the saved one.
         const auto serialize = [](const Common::ParamPackage& param) { return param.Serialize(); };
