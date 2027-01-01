@@ -804,7 +804,7 @@ TEST_CASE("IStorage chunking benchmark", "[.bench]") {
         const s64 phys_offset = static_cast<s64>(i * 0x100);
         entries.push_back({static_cast<s64>(i) * BlockSize, phys_offset, CompressionType::Lz4,
                            0x100});
-        compressed_data[static_cast<size_t>(phys_offset)] = static_cast<u8>(0x10 + i);
+        compressed_data[static_cast<size_t>(phys_offset)] = static_cast<u8>(i % DamagedEntry);
     }
     const auto compressed = MakeCompressedSection(entries, std::move(compressed_data),
                                                   static_cast<s64>(Blocks) * BlockSize);
