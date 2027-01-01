@@ -31,7 +31,7 @@ namespace QtCommon::PasswordStore {
 namespace {
 
 std::wstring TargetOf(const QString& account) {
-    return (QStringLiteral("Lichii save sync/") + account).toStdWString();
+    return QStringLiteral("Lichii save sync/%1").arg(account).toStdWString();
 }
 
 } // Anonymous namespace

@@ -635,13 +635,25 @@ void SaveSyncPage::EnterServer(Sync::Settings next) {
         }
         self->busy.clear();
         self->Rebuild();
+        if (!SaveSyncManager::Instance()->Current().on) {
+            return;
+        }
         if (error) {
             self->ShowProblem(tr("That didn't work yet"), error);
             return;
         }
         self->KeepPassword(next, [](const Sync::Settings& kept) {
-            SaveSyncManager::Instance()->ChangeSettings(kept);
-            SaveSyncManager::Instance()->Sync(Sync::Direction::Both);
+            auto* const manager = SaveSyncManager::Instance();
+            // The player can have turned syncing off or changed something else meanwhile.
+            auto now = manager->Current();
+            if (!now.on) {
+                manager->ForgetPassword(kept);
+                return;
+            }
+            now.user = kept.user;
+            now.password_in_file = kept.password_in_file;
+            manager->ChangeSettings(now);
+            manager->Sync(Sync::Direction::Both);
         });
     });
 }
