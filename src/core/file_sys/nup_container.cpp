@@ -612,6 +612,12 @@ public:
         return member->file.ReadSpan(std::span{data, length});
     }
 
+    VfsFile::ReadPastEnd DescribeReadPastEnd(std::size_t, std::size_t) const override {
+        VfsFile::ReadPastEnd plan;
+        plan.chunkable = false;
+        return plan;
+    }
+
     std::size_t Write(const u8*, std::size_t, std::size_t) override {
         return 0;
     }

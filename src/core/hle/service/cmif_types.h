@@ -12,6 +12,8 @@
 
 namespace Service {
 
+class HLERequestContext;
+
 // clang-format off
 template <typename T>
 struct AutoOut {
@@ -234,6 +236,39 @@ using OutBuffer = Buffer<u8, BufferAttr_Out | A>;
 
 template <typename T, int A>
 using OutArray = Buffer<T, BufferAttr_Out | A>;
+
+/// An output buffer that is read and written in guest memory directly, so the service does not
+/// stage a copy of the whole buffer. The attributes are fixed to the Map Alias (B) descriptor,
+/// like an OutBuffer with BufferAttr_HipcMapAlias.
+class GuestOutBuffer {
+public:
+    using Type = u8;
+    static constexpr BufferAttr Attr = static_cast<BufferAttr>(
+        BufferAttr_Out | BufferAttr_HipcMapAlias | BufferAttr_HipcMapTransferAllowsNonSecure);
+
+    GuestOutBuffer() = default;
+    GuestOutBuffer(HLERequestContext& ctx, std::size_t index);
+
+    [[nodiscard]] std::size_t size() const noexcept {
+        return buffer_size;
+    }
+    [[nodiscard]] bool empty() const noexcept {
+        return buffer_size == 0;
+    }
+    explicit operator bool() const noexcept {
+        return buffer_size != 0;
+    }
+
+    /// Copies guest bytes in [offset, offset + out.size()) into out.
+    void Read(std::size_t offset, std::span<u8> out) const;
+    /// Copies data into guest bytes in [offset, offset + data.size()).
+    void Write(std::size_t offset, std::span<const u8> data) const;
+
+private:
+    HLERequestContext* context{};
+    std::size_t index{};
+    std::size_t buffer_size{};
+};
 
 template <typename T, int A>
 class InLargeData {

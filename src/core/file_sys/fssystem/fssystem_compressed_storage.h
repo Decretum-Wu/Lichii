@@ -657,6 +657,72 @@ private:
             R_SUCCEED();
         }
 
+        Result ValidateRead(s64 offset, s64 size) {
+            ASSERT(offset >= 0);
+            ASSERT(size >= 0);
+            ASSERT(this->IsInitialized());
+            R_SUCCEED_IF(size == 0);
+
+            BucketTree::Offsets table_offsets{};
+            R_TRY(m_table.GetOffsets(std::addressof(table_offsets)));
+            R_UNLESS(table_offsets.IsInclude(offset, size), ResultOutOfRange);
+
+            const s64 data_storage_size = m_data_storage->GetSize();
+            R_UNLESS(data_storage_size >= 0, ResultOutOfRange);
+            const size_t storage_size = static_cast<size_t>(data_storage_size);
+            R_UNLESS(m_data_storage->GetHeldSizeInRange(0, storage_size) == storage_size,
+                     ResultOutOfRange);
+
+            R_TRY(this->OperatePerEntry(
+                offset, size,
+                [&](bool* out_continuous, const Entry& entry, s64 virtual_data_size,
+                    s64 data_offset, s64 read_size) -> Result {
+                    const bool random =
+                        CompressionTypeUtility::IsRandomAccessible(entry.compression_type);
+                    s64 physical_offset;
+                    s64 physical_size;
+                    if (random) {
+                        R_UNLESS(entry.phys_offset >= 0 && entry.phys_offset <= data_storage_size &&
+                                     data_offset >= 0 &&
+                                     data_offset <= data_storage_size - entry.phys_offset,
+                                 ResultOutOfRange);
+                        physical_offset = entry.phys_offset + data_offset;
+                        physical_size = read_size;
+                    } else {
+                        physical_offset = entry.phys_offset;
+                        physical_size = entry.GetPhysicalSize();
+                    }
+
+                    if (CompressionTypeUtility::IsDataStorageAccessRequired(
+                            entry.compression_type)) {
+                        R_UNLESS(physical_offset >= 0 && physical_size >= 0,
+                                 ResultUnexpectedInCompressedStorageD);
+                        const u64 offset_u = static_cast<u64>(physical_offset);
+                        const u64 size_u = static_cast<u64>(physical_size);
+                        R_UNLESS(offset_u <= storage_size && size_u <= storage_size - offset_u,
+                                 ResultOutOfRange);
+                        if (!random) {
+                            R_UNLESS(virtual_data_size >= 0 &&
+                                         virtual_data_size <=
+                                             static_cast<s64>(std::numeric_limits<u32>::max()),
+                                     ResultUnexpectedInCompressedStorageD);
+                            R_UNLESS(physical_size <= static_cast<s64>(m_block_size_max),
+                                     ResultUnexpectedInCompressedStorageD);
+                            R_UNLESS(this->GetDecompressor(entry.compression_type) != nullptr,
+                                     ResultUnexpectedInCompressedStorageB);
+                        }
+                    } else {
+                        R_UNLESS(entry.compression_type == CompressionType::Zeros &&
+                                     entry.GetPhysicalSize() != 0,
+                                 ResultUnexpectedInCompressedStorageD);
+                    }
+
+                    *out_continuous = true;
+                    R_SUCCEED();
+                }));
+            R_SUCCEED();
+        }
+
     private:
         // Reads `size` bytes of the data storage at `offset`: all of them, or the read fails. An
         // uncompressed entry is checked against the data storage only where it starts
@@ -995,6 +1061,35 @@ public:
         } else {
             return 0;
         }
+    }
+
+    virtual ReadPastEnd DescribeReadPastEnd(size_t offset, size_t length) const override {
+        ReadPastEnd plan;
+        if (length == 0) {
+            return plan;
+        }
+        if (!m_core.GetDataStorage()->DescribeReadPastEnd(0, 1).chunkable) {
+            plan.chunkable = false;
+            return plan;
+        }
+        const size_t storage_size = GetSize();
+        if (offset >= storage_size) {
+            plan.action = ReadPastEnd::Action::NoWrite;
+            plan.count = 0;
+            return plan;
+        }
+        const size_t read_size = std::min<size_t>(length, storage_size - offset);
+        if (R_FAILED(m_core.ValidateRead(static_cast<s64>(offset), static_cast<s64>(read_size)))) {
+            plan.chunkable = false;
+            return plan;
+        }
+        plan.zero_count_on_empty_read = true;
+        if (length > storage_size - offset) {
+            plan.action = ReadPastEnd::Action::ReadThenStop;
+            plan.read_size = storage_size - offset;
+            plan.count_read_prefix = true;
+        }
+        return plan;
     }
 
 private:

@@ -28,6 +28,7 @@ public:
                   const void* iv, size_t iv_size, size_t block_size);
 
     virtual size_t Read(u8* buffer, size_t size, size_t offset) const override;
+    virtual ReadPastEnd DescribeReadPastEnd(size_t offset, size_t length) const override;
     virtual size_t GetSize() const override;
     virtual size_t GetHeldSizeInRange(size_t offset, size_t length) const override;
 

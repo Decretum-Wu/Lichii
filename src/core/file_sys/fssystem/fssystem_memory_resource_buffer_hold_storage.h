@@ -43,6 +43,12 @@ public:
         return m_storage->GetSize();
     }
 
+    virtual ReadPastEnd DescribeReadPastEnd(size_t offset, size_t length) const override {
+        ASSERT(m_storage != nullptr);
+
+        return m_storage->DescribeReadPastEnd(offset, length);
+    }
+
     virtual size_t Write(const u8* buffer, size_t size, size_t offset) override {
         // Check pre-conditions.
         ASSERT(m_storage != nullptr);

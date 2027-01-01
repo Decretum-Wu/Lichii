@@ -32,6 +32,10 @@ public:
         return m_integrity_storage.GetSize();
     }
 
+    virtual ReadPastEnd DescribeReadPastEnd(size_t offset, size_t length) const override {
+        return m_integrity_storage.DescribeReadPastEnd(offset, length);
+    }
+
 private:
     HierarchicalIntegrityVerificationStorage m_integrity_storage;
     Hash m_master_hash;

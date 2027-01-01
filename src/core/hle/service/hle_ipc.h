@@ -329,17 +329,18 @@ public:
     std::size_t WriteBuffer(const void* buffer, std::size_t size,
                             std::size_t buffer_index = 0) const;
 
-    /// Helper function to write buffer B
+    /// Helper function to write buffer B, starting at offset bytes into the descriptor
     std::size_t WriteBufferB(const void* buffer, std::size_t size,
-                             std::size_t buffer_index = 0) const;
+                             std::size_t buffer_index = 0, std::size_t offset = 0) const;
 
-    /// Helper function to write buffer C
+    /// Helper function to write buffer C, starting at offset bytes into the descriptor
     std::size_t WriteBufferC(const void* buffer, std::size_t size,
-                             std::size_t buffer_index = 0) const;
+                             std::size_t buffer_index = 0, std::size_t offset = 0) const;
 
-    /// Helper function to copy the guest's current contents of buffer B or C into out
-    void ReadWriteBufferContents(std::span<u8> out, bool buffer_b,
-                                 std::size_t buffer_index = 0) const;
+    /// Helper function to copy the guest's current contents of buffer B or C, starting at offset
+    /// bytes into the descriptor, into out
+    void ReadWriteBufferContents(std::span<u8> out, bool buffer_b, std::size_t buffer_index = 0,
+                                 std::size_t offset = 0) const;
 
     /* Helper function to write a buffer using the appropriate buffer descriptor
      *

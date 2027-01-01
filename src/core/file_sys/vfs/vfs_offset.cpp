@@ -63,6 +63,51 @@ std::size_t OffsetVfsFile::Read(u8* data, std::size_t length, std::size_t r_offs
     return file->Read(data, TrimToFit(length, r_offset), offset + r_offset);
 }
 
+VfsFile::ReadPastEnd OffsetVfsFile::DescribeReadPastEnd(std::size_t r_offset,
+                                                        std::size_t length) const {
+    if (length == 0) {
+        return {};
+    }
+    if (r_offset >= size) {
+        ReadPastEnd plan;
+        plan.action = ReadPastEnd::Action::NoWrite;
+        plan.count = 0;
+        return plan;
+    }
+    const std::size_t trimmed = TrimToFit(length, r_offset);
+    ReadPastEnd plan = file->DescribeReadPastEnd(offset + r_offset, trimmed);
+    if (length > trimmed) {
+        switch (plan.action) {
+        case ReadPastEnd::Action::Prefix:
+            plan.action = ReadPastEnd::Action::ReadThenStop;
+            plan.read_size = trimmed;
+            plan.count_read_prefix = true;
+            break;
+        case ReadPastEnd::Action::ZeroRange:
+            plan.zero_end = std::min(plan.zero_end, trimmed);
+            break;
+        case ReadPastEnd::Action::ReadAndZero:
+            plan.zero_end = std::min(plan.zero_end != 0 ? plan.zero_end : trimmed, trimmed);
+            break;
+        default:
+            break;
+        }
+    }
+    if (plan.action == ReadPastEnd::Action::ReadAndZero) {
+        plan.zero_end = std::min(plan.zero_end != 0 ? plan.zero_end : trimmed, trimmed);
+    }
+    if (plan.zero_all_on_failure) {
+        plan.failure_zero_end = std::min(plan.failure_zero_end != 0 ? plan.failure_zero_end
+                                                                    : trimmed,
+                                         trimmed);
+    }
+    if (plan.core_failure_zeroes) {
+        plan.core_failure_end = std::min(plan.core_failure_end, trimmed);
+        plan.core_failure_begin = std::min(plan.core_failure_begin, plan.core_failure_end);
+    }
+    return plan;
+}
+
 std::size_t OffsetVfsFile::Write(const u8* data, std::size_t length, std::size_t r_offset) {
     // Writes are left as they were: the filesystem service's append-only file
     // (VfsDirectoryServiceWrapper::OpenFile) is a window of size 0 at the file's end, and its

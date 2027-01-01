@@ -5,11 +5,73 @@
 
 #pragma once
 
+#include <limits>
+
 #include "common/alignment.h"
 #include "core/file_sys/fssystem/fs_i_storage.h"
 #include "core/file_sys/fssystem/fssystem_alignment_matching_storage_impl.h"
 
 namespace FileSys {
+
+inline IStorage::ReadPastEnd DescribeAlignmentReadPastEnd(VirtualFile base_storage, size_t offset,
+                                                          size_t length, size_t size,
+                                                          size_t data_align) {
+    IStorage::ReadPastEnd plan;
+    if (length == 0 || data_align == 0) {
+        return plan;
+    }
+    plan.chunkable = base_storage->DescribeReadPastEnd(0, 1).chunkable;
+    const size_t aligned_size = Common::AlignDown(size, data_align);
+    const size_t rem = offset % data_align;
+    const size_t diff = rem == 0 ? 0 : data_align - rem;
+    const size_t core_size =
+        length <= diff ? 0 : Common::AlignDown(length - diff, data_align);
+    const auto mark_core_failure = [&](size_t core_offset) {
+        if (core_size != 0 &&
+            base_storage->DescribeReadPastEnd(core_offset, core_size).zero_all_on_failure) {
+            plan.core_failure_zeroes = true;
+            plan.core_failure_begin = diff;
+            plan.core_failure_end = diff + core_size;
+        }
+    };
+    if (offset <= aligned_size && length <= aligned_size - offset) {
+        if (offset <= std::numeric_limits<size_t>::max() - diff) {
+            mark_core_failure(offset + diff);
+        }
+        return plan;
+    }
+    if (core_size > 0) {
+        if (offset > std::numeric_limits<size_t>::max() - diff) {
+            plan.action = IStorage::ReadPastEnd::Action::ZeroRange;
+            plan.zero_begin = diff;
+            plan.zero_end = diff + core_size;
+            plan.count = 0;
+            return plan;
+        }
+        const size_t core_offset = offset + diff;
+        if (core_offset > size || core_size > size - core_offset) {
+            plan.action = IStorage::ReadPastEnd::Action::ZeroRange;
+            plan.zero_begin = diff;
+            plan.zero_end = diff + core_size;
+            plan.count = 0;
+            return plan;
+        }
+        plan.action = IStorage::ReadPastEnd::Action::ReadThenStop;
+        plan.read_size = aligned_size - offset;
+        plan.count = 0;
+        mark_core_failure(core_offset);
+        return plan;
+    }
+    if (offset < aligned_size) {
+        plan.action = IStorage::ReadPastEnd::Action::ReadThenStop;
+        plan.read_size = aligned_size - offset;
+        plan.count = 0;
+        return plan;
+    }
+    plan.action = IStorage::ReadPastEnd::Action::NoWrite;
+    plan.count = 0;
+    return plan;
+}
 
 template <size_t DataAlign_, size_t BufferAlign_>
 class AlignmentMatchingStorage : public IStorage {
@@ -74,6 +136,13 @@ public:
         return m_base_storage->GetSize();
     }
 
+    virtual ReadPastEnd DescribeReadPastEnd(size_t offset, size_t length) const override {
+        if constexpr (BufferAlign == 1) {
+            return DescribeAlignmentReadPastEnd(m_base_storage, offset, length, GetSize(), DataAlign);
+        }
+        return {};
+    }
+
     virtual size_t GetHeldSizeInRange(size_t offset, size_t length) const override {
         return m_base_storage->GetHeldSizeInRange(offset, length);
     }
@@ -133,6 +202,13 @@ public:
 
     virtual size_t GetSize() const override {
         return m_base_storage->GetSize();
+    }
+
+    virtual ReadPastEnd DescribeReadPastEnd(size_t offset, size_t length) const override {
+        if constexpr (BufferAlign == 1) {
+            return DescribeAlignmentReadPastEnd(m_base_storage, offset, length, GetSize(), m_data_align);
+        }
+        return {};
     }
 
     virtual size_t GetHeldSizeInRange(size_t offset, size_t length) const override {

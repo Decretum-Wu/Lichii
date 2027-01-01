@@ -109,6 +109,24 @@ size_t AesXtsStorage::GetSize() const {
     return m_base_storage->GetSize();
 }
 
+IStorage::ReadPastEnd AesXtsStorage::DescribeReadPastEnd(size_t offset, size_t length) const {
+    ReadPastEnd plan;
+    if (length == 0) {
+        return plan;
+    }
+    plan.chunkable = m_base_storage->DescribeReadPastEnd(0, 1).chunkable;
+    plan.zero_all_on_failure = true;
+    plan.failure_zero_end = length;
+    const size_t size = GetSize();
+    if (offset > size || length > size - offset) {
+        plan.action = ReadPastEnd::Action::ZeroRange;
+        plan.zero_begin = 0;
+        plan.zero_end = length;
+        plan.count = 0;
+    }
+    return plan;
+}
+
 size_t AesXtsStorage::GetHeldSizeInRange(size_t offset, size_t length) const {
     return m_base_storage->GetHeldSizeInRange(offset, length);
 }
