@@ -506,11 +506,12 @@ bool SaveSyncManager::BeforePlay(QWidget* parent, u64 title_id) {
                                  0, parent);
             wait.setWindowModality(Qt::ApplicationModal);
             wait.setMinimumDuration(ShowProgressAfterMs);
-            auto stop = Choose(*item, there.contents, [&](const Error& result_error) {
+            auto getting_it = Choose(*item, there.contents, [&](const Error& result_error) {
                 error = result_error;
                 getting.quit();
             });
-            connect(&wait, &QProgressDialog::canceled, this, [&stop] { stop.request_stop(); });
+            connect(&wait, &QProgressDialog::canceled, this,
+                    [&getting_it] { getting_it.request_stop(); });
             getting.exec();
             wait.reset();
         }
