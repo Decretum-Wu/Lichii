@@ -90,6 +90,11 @@ Outcome BackUp(const Folders& folders, const Save& save, const std::string& name
 Outcome BackUpChanged(const Folders& folders, const Save& save, std::size_t keep);
 /// Backs up the current save, checks that backup and the version, and only then replaces the save.
 Outcome Restore(const Folders& folders, const Save& save, const std::string& id, std::size_t keep);
+/// The same with files from elsewhere. `fill` writes them to an empty folder, and the save only
+/// changes if that works. `size` is how much it writes.
+Outcome Replace(const Folders& folders, const Save& save, u64 size,
+                const std::function<Error(const std::filesystem::path& to)>& fill,
+                std::size_t keep);
 /// Backs up the save, checks that backup, and only then deletes the save.
 Outcome Delete(const Folders& folders, const Save& save, std::size_t keep);
 

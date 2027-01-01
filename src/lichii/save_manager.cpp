@@ -164,6 +164,10 @@ QString SaveManager::Explain(const Backups::Error& error) {
         return tr("This backup is gone.");
     case LastCopy:
         return tr("This is the only copy of this save.");
+    case TooLarge:
+        return tr("%1 is larger than any save.").arg(PathText(error.path));
+    case NotOneSave:
+        return tr("%1 doesn't hold one save of a game.").arg(PathText(error.path));
     case Unfinished:
         return tr("An earlier restore stopped halfway, and Lichii can't put the save back yet: %1")
             .arg(PathText(error.path));

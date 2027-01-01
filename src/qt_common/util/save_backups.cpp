@@ -13,7 +13,6 @@
 #include <QTimeZone>
 #include <fmt/format.h>
 #include <nlohmann/json.hpp>
-#include <openssl/evp.h>
 #include <quazip.h>
 #include <quazipfile.h>
 
@@ -24,6 +23,7 @@
 #include "common/logging.h"
 #include "common/random.h"
 #include "common/scope_exit.h"
+#include "qt_common/util/save_archive.h"
 #include "qt_common/util/save_backups.h"
 
 namespace QtCommon::SaveBackups {
@@ -37,7 +37,6 @@ using Cancel = const std::atomic_bool*;
 
 namespace {
 
-constexpr std::size_t ChunkSize = 1024 * 1024;
 constexpr qint64 MaxListSize = 64 * 1024 * 1024;
 constexpr u64 SpareRoom = 1024 * 1024;
 constexpr std::string_view WorkPrefix = ".work-";
@@ -56,14 +55,6 @@ std::string_view NameOf(Kind kind) {
     return std::ranges::find(KindNames, kind, &decltype(KindNames)::value_type::first)->second;
 }
 
-QString PathText(const fs::path& path) {
-    return QString::fromStdU16String(NativePath(path).u16string());
-}
-
-QString Text(std::string_view utf8) {
-    return QString::fromUtf8(utf8.data(), static_cast<qsizetype>(utf8.size()));
-}
-
 bool Exists(const fs::path& path) {
     std::error_code ec;
     return fs::exists(fs::symlink_status(NativePath(path), ec));
@@ -76,36 +67,6 @@ s64 Now() {
 bool IsCancelled(Cancel cancel) {
     return cancel != nullptr && cancel->load(std::memory_order_relaxed);
 }
-
-class Sha256 final {
-public:
-    Sha256() : context(EVP_MD_CTX_new(), &EVP_MD_CTX_free) {
-        EVP_DigestInit_ex(context.get(), EVP_sha256(), nullptr);
-    }
-
-    void Add(const void* data, std::size_t size) {
-        EVP_DigestUpdate(context.get(), data, size);
-    }
-
-    void Add(std::string_view text) {
-        const u64 size = text.size();
-        Add(&size, sizeof(size));
-        Add(text.data(), text.size());
-    }
-
-    std::string Hex() {
-        std::array<u8, 32> digest{};
-        EVP_DigestFinal_ex(context.get(), digest.data(), nullptr);
-        std::string hex;
-        for (const u8 byte : digest) {
-            hex += fmt::format("{:02x}", byte);
-        }
-        return hex;
-    }
-
-private:
-    std::unique_ptr<EVP_MD_CTX, decltype(&EVP_MD_CTX_free)> context;
-};
 
 /// A save's files with their SHA-256, in the order of `tree.files`.
 struct Contents {
@@ -476,32 +437,6 @@ bool IsUnchanged(const Stored& stored, const Tree& tree) {
         files, [last_safe](const auto& file) { return file.modified / 1'000'000 < last_safe; });
 }
 
-bool AddToZip(QuaZip& zip, const QString& name, s64 modified, QIODevice* source, Cancel cancel) {
-    QuaZipNewInfo info(name);
-    info.dateTime = QDateTime::fromMSecsSinceEpoch(modified / 1'000'000);
-    info.setPermissions(name.endsWith(QLatin1Char('/'))
-                            ? QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner
-                            : QFile::ReadOwner | QFile::WriteOwner);
-    QuaZipFile file(&zip);
-    if (!file.open(QIODevice::WriteOnly, info, nullptr, 0, Z_DEFLATED, Z_BEST_SPEED)) {
-        return false;
-    }
-    if (source != nullptr) {
-        QByteArray buffer(ChunkSize, Qt::Uninitialized);
-        for (;;) {
-            const auto read = source->read(buffer.data(), buffer.size());
-            if (read == 0) {
-                break;
-            }
-            if (read < 0 || IsCancelled(cancel) || file.write(buffer.constData(), read) != read) {
-                return false;
-            }
-        }
-    }
-    file.close();
-    return file.getZipError() == ZIP_OK;
-}
-
 Error WriteArchive(const Copy& copy, const SaveKey& key, Kind kind, const std::string& name,
                    bool pinned, const fs::path& path, Cancel cancel) {
     const auto& tree = copy.contents.tree;
@@ -869,6 +804,74 @@ Outcome SafetyCopy(const Folders& folders, const Save& save, Kind kind, Tree& cu
     return MakeVersion(folders, save.key, copy, kind, {}, false, nullptr, lock);
 }
 
+Error SyncTree(const fs::path& root) {
+    Tree tree;
+    if (const auto error = Files::Scan(root, tree)) {
+        return error;
+    }
+    const auto host = NativePath(root, PathUsage::Tree);
+    const auto sync = [&host](const std::string& relative, bool folder) {
+        const auto path = host / Files::FromUtf8(relative).make_preferred();
+        return Files::Sync(path, folder) ? Error{} : WriteError(path, SpareRoom);
+    };
+    for (const auto& file : tree.files) {
+        if (const auto error = sync(file.path, false)) {
+            return error;
+        }
+    }
+    for (const auto& folder : tree.folders) {
+        if (const auto error = sync(folder, true)) {
+            return error;
+        }
+    }
+    return Files::Sync(root, true) ? Error{} : WriteError(root, SpareRoom);
+}
+
+/// Puts what `fill` writes in the place of the save, once the save as it is now has a checked
+/// version. `fill` also makes sure that the disk has it. The caller holds the save.
+template <typename F>
+Outcome Swap(const Folders& folders, const Save& save, u64 size, F&& fill,
+             std::vector<std::string> protect, std::size_t keep) {
+    Files::FileLock lock;
+    Outcome safety;
+    Tree current;
+    if (Exists(save.path)) {
+        if (const auto error = Files::Scan(save.path, current)) {
+            return {error, {}};
+        }
+        if (!current.IsEmpty()) {
+            safety = SafetyCopy(folders, save, Kind::BeforeRestore, current, lock);
+            if (safety.error) {
+                return safety;
+            }
+        }
+    }
+
+    Files::Replacement replacement;
+    const auto backup =
+        safety.version ? ArchiveOf(folders, save.key, safety.version->id) : fs::path{};
+    if (const auto error = replacement.Begin(folders.state, save, backup, current, false)) {
+        return {error, {}};
+    }
+    if (const auto error = CheckRoom(replacement.Staging(), size + SpareRoom)) {
+        return {error, {}};
+    }
+    if (const auto error = fill(replacement.Staging())) {
+        return {error, {}};
+    }
+    Files::ReachedStep("unpacked the version");
+    if (const auto error = replacement.Commit()) {
+        return {error, {}};
+    }
+    if (!LockVersions(folders, save.key, lock)) {
+        if (safety.version) {
+            protect.push_back(safety.version->id);
+        }
+        Prune(folders, save.key, keep, protect);
+    }
+    return safety;
+}
+
 template <typename F>
 void ForEachKey(const Folders& folders, F&& visit) {
     std::error_code ec;
@@ -1030,49 +1033,27 @@ Outcome Restore(const Folders& folders, const Save& save, const std::string& id,
         if (const auto error = ReadArchive(archive, target.contents, {}, nullptr)) {
             return {error, {}};
         }
+        const auto outcome = Swap(
+            folders, save, target.contents.tree.size,
+            [&](const fs::path& to) { return ReadArchive(archive, target.contents, to, nullptr); },
+            {id}, keep);
+        if (!outcome.error) {
+            LOG_INFO(Frontend, "Restored save {:016X} from {}", save.key.title_id, id);
+        }
+        return outcome;
+    });
+}
 
-        Files::FileLock lock;
-        Outcome safety;
-        Tree current;
-        if (Exists(save.path)) {
-            if (const auto error = Files::Scan(save.path, current)) {
-                return {error, {}};
-            }
-            if (!current.IsEmpty()) {
-                safety = SafetyCopy(folders, save, Kind::BeforeRestore, current, lock);
-                if (safety.error) {
-                    return safety;
-                }
-            }
-        }
-
-        Files::Replacement replacement;
-        const auto backup =
-            safety.version ? ArchiveOf(folders, save.key, safety.version->id) : fs::path{};
-        if (const auto error = replacement.Begin(folders.state, save, backup, current, false)) {
-            return {error, {}};
-        }
-        if (const auto error =
-                CheckRoom(replacement.Staging(), target.contents.tree.size + SpareRoom)) {
-            return {error, {}};
-        }
-        if (const auto error =
-                ReadArchive(archive, target.contents, replacement.Staging(), nullptr)) {
-            return {error, {}};
-        }
-        Files::ReachedStep("unpacked the version");
-        if (const auto error = replacement.Commit()) {
-            return {error, {}};
-        }
-        LOG_INFO(Frontend, "Restored save {:016X} from {}", save.key.title_id, id);
-        if (!LockVersions(folders, save.key, lock)) {
-            std::vector<std::string> protect{id};
-            if (safety.version) {
-                protect.push_back(safety.version->id);
-            }
-            Prune(folders, save.key, keep, protect);
-        }
-        return safety;
+Outcome Replace(const Folders& folders, const Save& save, u64 size,
+                const std::function<Error(const fs::path& to)>& fill, std::size_t keep) {
+    return WithSave(folders, save, [&] {
+        return Swap(
+            folders, save, size,
+            [&](const fs::path& to) {
+                const auto error = fill(to);
+                return error ? error : SyncTree(to);
+            },
+            {}, keep);
     });
 }
 

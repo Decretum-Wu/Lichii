@@ -26,7 +26,8 @@ add_library(qt_common STATIC
     util/applet.h util/applet.cpp
     util/compress.h util/compress.cpp
     util/fs.h util/fs.cpp
-    util/save_backups.h util/save_backups.cpp
+    util/save_backups.h util/save_backups.cpp util/save_archive.h
+    util/console_saves.h util/console_saves.cpp
     util/mod.h util/mod.cpp
     util/vk.h util/vk.cpp
 
