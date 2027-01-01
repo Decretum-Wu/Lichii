@@ -971,6 +971,30 @@ TEST_CASE("A nonwaiting lookup leaves the running prebuild registered until it c
     REQUIRE(prebuild.Finished()->taken_unfinished == 0);
 }
 
+TEST_CASE("A batch is idle exactly when its jobs are ready", "[video_core][shader_jobs]") {
+    ShaderJobScheduler scheduler{Config(1, 1)};
+    constexpr int Rounds = 20000;
+    int idle_before_ready = 0;
+    int ready_before_idle = 0;
+    for (int round = 0; round < Rounds; ++round) {
+        const auto batch = scheduler.CreateBatch();
+        const auto job = scheduler.Submit(
+            {.cpu = [](ShaderJobContext&) { return ShaderDriverStage{}; }}, &batch);
+        // Polls, as a sleeping waiter wakes too late to see the two apart.
+        if (round % 2 == 0) {
+            while (!batch.Idle()) {
+            }
+            idle_before_ready += job.Ready() ? 0 : 1;
+        } else {
+            while (!job.Ready()) {
+            }
+            ready_before_idle += batch.Idle() ? 0 : 1;
+        }
+    }
+    REQUIRE(idle_before_ready == 0);
+    REQUIRE(ready_before_idle == 0);
+}
+
 TEST_CASE("The prebuild stops while the PC still has memory for the game's graphics",
           "[video_core][shader_jobs]") {
     // A PC with 32 GiB of RAM and 11,261 cached pipelines no draw used, at 0.4 MiB each: 10 GiB of
