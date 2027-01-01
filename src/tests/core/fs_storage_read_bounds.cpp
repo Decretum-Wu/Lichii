@@ -341,7 +341,10 @@ void CheckServiceRead(StorageFixture& fixture, VirtualFile base, s64 offset, s64
                                              fixture.manager, GuestBase, buffer_size, offset,
                                              length);
     const u64 after = Common::Nx2Activity::CurrentMovement().guest_read_bytes;
-    REQUIRE(result == ResultSuccess);
+    const bool inside = static_cast<size_t>(offset + length) <= base->GetSize();
+    REQUIRE(result == (inside && old_count < static_cast<size_t>(length)
+                           ? FileSys::ResultDataCorrupted
+                           : ResultSuccess));
     if (length != 0) {
         CHECK(std::memcmp(backing.data, expected.data(), static_cast<size_t>(length)) == 0);
     }
@@ -621,7 +624,8 @@ TEST_CASE("IStorage differs from one read only inside a damaged compressed entry
     Service::FileSystem::IStorage storage{fixture.context.system, section};
     const u64 before = Common::Nx2Activity::CurrentMovement().guest_read_bytes;
     CHECK(ReadThroughService(storage, fixture.context, fixture.client, fixture.manager, GuestBase,
-                             static_cast<u32>(Length), Offset, Length) == ResultSuccess);
+                             static_cast<u32>(Length), Offset,
+                             Length) == FileSys::ResultDataCorrupted);
     CHECK(Common::Nx2Activity::CurrentMovement().guest_read_bytes == before);
 
     const size_t begin = Damaged * BlockSize - Offset;
