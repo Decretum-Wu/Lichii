@@ -121,12 +121,19 @@ TEST_CASE("The GDB stub is reachable from the network only with its setting on",
         Settings::values.gdbstub_allow_network = false;
     };
     Core::System system;
-    const auto server = FreePort();
+    // Keeps the port on the network address, where nothing else may answer in the stub's place: some
+    // machines forward every port that listens on loopback.
+    boost::asio::io_context io;
+    tcp::socket keep{io, {*address, 0}};
+    const tcp::endpoint server{boost::asio::ip::address_v4::loopback(),
+                               keep.local_endpoint().port()};
+    if (allow_network) {
+        keep.close();
+    }
     Core::Debugger debugger{system, server.port()};
 
     // With no game it turns a client away, but only one that reached it.
     CHECK(ConnectAndWait(server) == boost::asio::error::eof);
-    boost::asio::io_context io;
     tcp::socket client{io};
     boost::system::error_code error;
     client.connect({*address, server.port()}, error);
