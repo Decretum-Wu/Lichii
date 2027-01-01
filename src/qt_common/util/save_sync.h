@@ -44,10 +44,18 @@ struct Player {
     bool operator==(const Player&) const = default;
 };
 
+enum class PlaceKind { Folder, WebDav };
+
 struct Settings {
     bool on = false;
+    PlaceKind kind = PlaceKind::Folder;
     /// The folder that another app syncs.
     std::string folder;
+    /// Of a folder on a WebDAV server.
+    std::string address;
+    std::string user;
+    /// The player let Lichii keep the password without the help of the system.
+    bool password_in_file = false;
     /// How the other PCs call this one.
     std::string pc_name;
     /// The profiles that are synced, by SaveKey::owner. Saves that all profiles share are too.

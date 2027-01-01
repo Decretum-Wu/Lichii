@@ -1477,14 +1477,14 @@ void MainWindow::InitializeWidgets() {
                 if (!std::exchange(save_sync_after_game, false) || !isVisible()) {
                     return;
                 }
-                if (!waiting.isEmpty()) {
+                if (error && error.problem != QtCommon::SaveSync::Problem::Cancelled) {
+                    save_notice->ShowSaveSync(this, tr("Your save is on this PC and goes up later. %1")
+                                                        .arg(SaveSyncManager::Explain(error)));
+                } else if (!waiting.isEmpty()) {
                     save_notice->ShowSaveSync(
                         this, tr("There are two versions of your save of %1. Choose one in Settings, "
                                  "Saves, Sync.")
                                   .arg(waiting.first()));
-                } else if (error && error.problem != QtCommon::SaveSync::Problem::Cancelled) {
-                    save_notice->ShowSaveSync(this, tr("Your save is on this PC and goes up later. %1")
-                                                        .arg(SaveSyncManager::Explain(error)));
                 }
             });
     connect(save_sync, &SaveSyncManager::Idle, this, [this] {

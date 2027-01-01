@@ -19,7 +19,13 @@ enum class Problem {
     None,
     /// No connection, or the folder or server isn't there.
     Unreachable,
-    /// The server refused the name or password.
+    /// A server doesn't answer. `detail` says why.
+    NoServer,
+    /// The certificate of a server isn't trusted, so it got no password.
+    Untrusted,
+    /// The address isn't a folder that files can be kept in.
+    WrongAddress,
+    /// The server refused the name or password, or there is no password.
     SignIn,
     NoRoom,
     /// The place can only be read.

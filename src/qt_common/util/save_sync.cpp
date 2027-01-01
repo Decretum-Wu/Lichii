@@ -386,6 +386,9 @@ Error FromLocal(Backups::Error error) {
 bool EndsTheRun(const Error& error) {
     switch (error.problem) {
     case Problem::Unreachable:
+    case Problem::NoServer:
+    case Problem::Untrusted:
+    case Problem::WrongAddress:
     case Problem::SignIn:
     case Problem::NoRoom:
     case Problem::NotAllowed:
@@ -943,7 +946,12 @@ Settings ReadSettings(const fs::path& state) {
     try {
         Settings settings;
         settings.on = json->at("on");
+        settings.kind =
+            json->value("kind", std::string{}) == "webdav" ? PlaceKind::WebDav : PlaceKind::Folder;
         settings.folder = json->at("folder");
+        settings.address = json->value("address", std::string{});
+        settings.user = json->value("user", std::string{});
+        settings.password_in_file = json->value("password_in_file", false);
         settings.pc_name = json->at("pc_name");
         for (const auto& [owner, player] : json->at("players").items()) {
             settings.players[owner] = {player.at("id"), player.at("name")};
@@ -964,7 +972,13 @@ bool WriteSettings(const fs::path& state, const Settings& settings) {
         players[owner] = {{"id", player.id}, {"name", player.name}};
     }
     return WriteJson(SettingsFile(state), {{"on", settings.on},
+                                           {"kind", settings.kind == PlaceKind::WebDav
+                                                           ? "webdav"
+                                                           : "folder"},
                                            {"folder", settings.folder},
+                                           {"address", settings.address},
+                                           {"user", settings.user},
+                                           {"password_in_file", settings.password_in_file},
                                            {"pc_name", settings.pc_name},
                                            {"players", std::move(players)},
                                            {"off", settings.off}});

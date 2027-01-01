@@ -14,6 +14,7 @@
 #include <QObject>
 #include <QString>
 
+#include "qt_common/util/password_store.h"
 #include "qt_common/util/save_sync.h"
 
 class QWidget;
@@ -32,8 +33,8 @@ public:
 
     static SaveSyncManager* Instance();
     static QString Explain(const Error& error);
-    /// The name of the place for the middle of a sentence.
-    static QString PlaceName(const Settings& settings);
+    /// The folder or the server.
+    static QString PlaceName(const Settings& place);
 
     /// Call this once, after the settings are read. Sends what could not go up the last time.
     void Start();
@@ -63,6 +64,13 @@ public:
     /// Shows the versions and carries out the choice. `done` gets whether one was chosen.
     void AskWhichSave(QWidget* parent, const Item& item, bool before_play,
                       std::function<void(bool)> done);
+
+    /// For the server of this place, until Lichii closes.
+    void UsePassword(const Settings& place, const QString& password);
+    /// Keeps the password in use for the next time, with the system or in a file of its own.
+    void KeepPassword(const Settings& place,
+                      std::function<void(QtCommon::PasswordStore::Result)> done);
+    void ForgetPassword(const Settings& place);
 
     /// These run on another thread and call `done` on this one.
     void Look(const Settings& place,
@@ -103,7 +111,9 @@ private:
     };
     /// Lets a thread that is stuck on a dead network drive outlive this object.
     struct Link;
+    struct Secret;
 
+    bool AskPassword(QWidget* parent, const Error& error);
     QtCommon::SaveSync::Context MakeContext(const Settings& place, std::stop_token stop) const;
     std::stop_source Do(std::function<void(std::stop_token)> work, std::function<void()> done);
     void Post(std::function<void()> call);
@@ -115,6 +125,8 @@ private:
     QString progress;
     bool syncing = false;
     int choosing = 0;
+    /// The player chose not to sign in until Lichii starts again.
+    bool playing_signed_out = false;
     /// Stops what the player started, if syncing is turned off meanwhile.
     std::stop_source change_stop;
     QtCommon::SaveSync::Direction sync_direction{};
@@ -122,4 +134,5 @@ private:
     std::optional<QtCommon::SaveSync::Direction> next;
     std::list<Job> jobs;
     std::shared_ptr<Link> link;
+    std::shared_ptr<Secret> secret;
 };

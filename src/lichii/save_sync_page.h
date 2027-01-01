@@ -3,6 +3,8 @@
 
 #pragma once
 
+#include <functional>
+
 #include <QWidget>
 
 #include "qt_common/util/save_sync.h"
@@ -30,6 +32,12 @@ private:
     QWidget* MakeRow(const QtCommon::SaveSync::Item& item, bool first);
 
     void ChooseFolder();
+    /// Asks for the server, the name and the password, or for the last two if syncing is on.
+    void EnterServer(QtCommon::SaveSync::Settings next);
+    /// Keeps the password, the way the player wants it if the system can't, and then goes on.
+    void KeepPassword(QtCommon::SaveSync::Settings next,
+                      std::function<void(QtCommon::SaveSync::Settings)> go_on);
+    void Connect(const QtCommon::SaveSync::Settings& next);
     /// Looks at the place and asks whether to start, with what goes up.
     void Prepare(QtCommon::SaveSync::Settings next);
     void Confirm(QtCommon::SaveSync::Settings next, const QtCommon::SaveSync::Preview& preview,
@@ -41,6 +49,7 @@ private:
 
     /// What runs now, such as "Looking at the folder…".
     QString busy;
+    QtCommon::SaveSync::PlaceKind busy_with{};
     qreal scale = 1.0;
     QVBoxLayout* column;
 };

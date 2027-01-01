@@ -9,10 +9,15 @@
 #include <QDir>
 #include <QElapsedTimer>
 #include <QEventLoop>
+#include <QFile>
 #include <QHBoxLayout>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QLabel>
+#include <QLineEdit>
 #include <QPointer>
 #include <QProgressDialog>
+#include <QSaveFile>
 #include <QSysInfo>
 #include <QTimer>
 #include <QVBoxLayout>
@@ -24,13 +29,16 @@
 #include "lichii/saves_page.h"
 #include "lichii/saves_widgets.h"
 #include "lichii/spotlight/big_picture.h"
+#include "qt_common/util/save_webdav.h"
 
 namespace fs = std::filesystem;
 namespace Backups = QtCommon::SaveBackups;
 namespace Files = FrontendCommon::SaveFiles;
+namespace PasswordStore = QtCommon::PasswordStore;
 using namespace SaveWidgets;
 using QtCommon::SaveSync::Direction;
 using QtCommon::SaveSync::Problem;
+using QtCommon::SaveSync::PlaceKind;
 using QtCommon::SaveSync::State;
 
 namespace {
@@ -58,6 +66,40 @@ QString Text(const std::string& text) {
 
 QString PcName(const QtCommon::SaveSync::Side& side) {
     return side.pc.empty() ? SaveSyncManager::tr("Another PC") : Text(side.pc);
+}
+
+/// A password is only ever used for the server and the name that it was typed for.
+QString AccountOf(const QtCommon::SaveSync::Settings& place) {
+    const QUrl url(Text(place.address));
+    return QStringLiteral("%1 %2").arg(
+        url.adjusted(QUrl::RemovePath | QUrl::StripTrailingSlash).toString(), Text(place.user));
+}
+
+/// Only for players who chose this over typing the password each time.
+QString PasswordFile() {
+    return QDir(QString::fromStdString(Common::FS::PathToUTF8String(Files::StateFolder())))
+        .filePath(QStringLiteral("sync/password.json"));
+}
+
+bool WritePasswordFile(const QString& account, const QString& password) {
+    QSaveFile file(PasswordFile());
+    const auto text = QJsonDocument(QJsonObject{{QStringLiteral("account"), account},
+                                                {QStringLiteral("password"), password}})
+                          .toJson();
+    return QDir().mkpath(QFileInfo(file.fileName()).path()) && file.open(QIODevice::WriteOnly) &&
+           file.setPermissions(QFile::ReadOwner | QFile::WriteOwner) &&
+           file.write(text) == text.size() && file.commit();
+}
+
+std::optional<QString> ReadPasswordFile(const QString& account) {
+    QFile file(PasswordFile());
+    if (!file.open(QIODevice::ReadOnly)) {
+        return std::nullopt;
+    }
+    const auto json = QJsonDocument::fromJson(file.readAll()).object();
+    return json[QStringLiteral("account")] == account
+               ? std::optional{json[QStringLiteral("password")].toString()}
+               : std::nullopt;
 }
 
 /// A card in a dialog with one of the versions.
@@ -94,8 +136,14 @@ struct SaveSyncManager::Link {
     SaveSyncManager* manager = nullptr;
 };
 
+struct SaveSyncManager::Secret {
+    std::mutex mutex;
+    QString account;
+    std::optional<QString> password;
+};
+
 SaveSyncManager::SaveSyncManager(QObject* parent)
-    : QObject(parent), link{std::make_shared<Link>()} {
+    : QObject(parent), link{std::make_shared<Link>()}, secret{std::make_shared<Secret>()} {
     instance = this;
     link->manager = this;
 }
@@ -124,8 +172,8 @@ SaveSyncManager* SaveSyncManager::Instance() {
 }
 
 QString SaveSyncManager::PlaceName(const Settings& place) {
-    return QStringLiteral("“%1”").arg(
-        QDir(QString::fromStdString(place.folder)).dirName());
+    return place.kind == PlaceKind::WebDav ? QUrl(Text(place.address)).host()
+                                            : QDir(Text(place.folder)).dirName();
 }
 
 QString SaveSyncManager::Explain(const Error& error) {
@@ -135,8 +183,18 @@ QString SaveSyncManager::Explain(const Error& error) {
     case Problem::Unreachable:
         return tr("%1 can't be found. Is a drive unplugged, or is there no connection?")
             .arg(QDir::toNativeSeparators(Text(error.detail)));
+    case Problem::NoServer:
+        return tr("The server can't be reached: %1").arg(Text(error.detail));
+    case Problem::Untrusted:
+        return tr("The server's certificate isn't trusted, so Lichii didn't send your password: %1")
+            .arg(Text(error.detail));
+    case Problem::WrongAddress:
+        return tr("There is no WebDAV folder at this address. Copy the address from the settings "
+                  "of your server.");
     case Problem::SignIn:
-        return tr("The name or password isn't accepted.");
+        return error.detail == QtCommon::SaveSync::NoPassword
+                   ? tr("Lichii needs your password for this server.")
+                   : tr("The server doesn't accept the name or password.");
     case Problem::NoRoom:
         return tr("There is no room left for your saves there.");
     case Problem::NotAllowed:
@@ -164,12 +222,35 @@ QString SaveSyncManager::Explain(const Error& error) {
 
 QtCommon::SaveSync::Context SaveSyncManager::MakeContext(const Settings& place,
                                                          std::stop_token stop) const {
+    std::shared_ptr<QtCommon::SaveSync::Remote> remote;
+    if (place.kind == PlaceKind::WebDav) {
+        remote = QtCommon::SaveSync::OpenWebDav(
+            QUrl(Text(place.address)), Text(place.user),
+            [known = secret, account = AccountOf(place),
+             in_file = place.password_in_file]() -> std::optional<QString> {
+                {
+                    std::scoped_lock lock{known->mutex};
+                    if (known->account == account && known->password) {
+                        return known->password;
+                    }
+                }
+                auto password = in_file ? ReadPasswordFile(account) : PasswordStore::Load(account);
+                if (password) {
+                    std::scoped_lock lock{known->mutex};
+                    known->account = account;
+                    known->password = password;
+                }
+                return password;
+            });
+    } else {
+        remote = QtCommon::SaveSync::OpenFolder(Files::FromUtf8(place.folder));
+    }
     return {
         .folders = SaveManager::Folders(),
         .save_root = Common::FS::GetEdenPath(Common::FS::EdenPath::SaveDir),
         .keep = SaveManager::VersionsToKeep(),
         .machine = MachineId(),
-        .remote = QtCommon::SaveSync::OpenFolder(Files::FromUtf8(place.folder)),
+        .remote = std::move(remote),
         .stop = std::move(stop),
     };
 }
@@ -217,6 +298,7 @@ bool SaveSyncManager::ChangeSettings(const Settings& changed) {
     if (!changed.on) {
         Stop();
         change_stop.request_stop();
+        ForgetPassword(changed);
         items.clear();
         last_error = {};
         last_time = 0;
@@ -333,6 +415,44 @@ void SaveSyncManager::Stop() {
     }
 }
 
+void SaveSyncManager::UsePassword(const Settings& place, const QString& password) {
+    std::scoped_lock lock{secret->mutex};
+    secret->account = AccountOf(place);
+    secret->password = password;
+}
+
+void SaveSyncManager::KeepPassword(const Settings& place,
+                                   std::function<void(PasswordStore::Result)> done) {
+    const auto result = std::make_shared<PasswordStore::Result>(PasswordStore::Result::Failed);
+    Do(
+        [result, known = secret, account = AccountOf(place),
+         in_file = place.password_in_file](std::stop_token) {
+            QString password;
+            {
+                std::scoped_lock lock{known->mutex};
+                password = known->password.value_or(QString{});
+            }
+            if (!in_file) {
+                *result = PasswordStore::Save(account, password);
+            } else if (WritePasswordFile(account, password)) {
+                *result = PasswordStore::Result::Done;
+            }
+        },
+        [result, done = std::move(done)] { done(*result); });
+}
+
+void SaveSyncManager::ForgetPassword(const Settings& place) {
+    if (place.kind != PlaceKind::WebDav) {
+        return;
+    }
+    {
+        std::scoped_lock lock{secret->mutex};
+        secret->password.reset();
+    }
+    QFile::remove(PasswordFile());
+    Do([account = AccountOf(place)](std::stop_token) { PasswordStore::Remove(account); }, [] {});
+}
+
 void SaveSyncManager::Look(const Settings& place,
                            std::function<void(Error, QtCommon::SaveSync::Preview)> done) {
     const auto found = std::make_shared<std::pair<Error, QtCommon::SaveSync::Preview>>();
@@ -395,6 +515,34 @@ std::stop_source SaveSyncManager::Choose(const Item& item, const std::string& co
     return change_stop;
 }
 
+bool SaveSyncManager::AskPassword(QWidget* parent, const Error& error) {
+    auto* const field = new QLineEdit;
+    field->setEchoMode(QLineEdit::Password);
+    field->setMinimumHeight(42);
+    field->setAccessibleName(tr("Password"));
+    QTimer::singleShot(0, field, [field] { field->setFocus(Qt::OtherFocusReason); });
+    QString password;
+    connect(field, &QLineEdit::textChanged, field,
+            [&password](const QString& text) { password = text; });
+    const int picked =
+        Ask(parent, {.icon = QStringLiteral("key"),
+                     .tint = Color::Accent(),
+                     .title = tr("Password of %1 on %2").arg(Text(settings.user),
+                                                              PlaceName(settings)),
+                     .text = error.detail == QtCommon::SaveSync::NoPassword
+                                 ? tr("Lichii needs it to look for a newer save.")
+                                 : Explain(error),
+                     .choices = {tr("Continue"), tr("Play without syncing")},
+                     .content = field,
+                     .note = tr("Lichii forgets it when it closes."),
+                     .width = 480});
+    if (picked != 0) {
+        return false;
+    }
+    UsePassword(settings, password);
+    return true;
+}
+
 bool SaveSyncManager::BeforePlay(QWidget* parent, u64 title_id) {
     if (!settings.on || !Files::IsGame(title_id)) {
         return true;
@@ -411,6 +559,7 @@ bool SaveSyncManager::BeforePlay(QWidget* parent, u64 title_id) {
         std::vector<Item> items;
     };
     const auto found = std::make_shared<Found>();
+    bool typed = false;
     for (;;) {
         *found = {};
         QEventLoop loop;
@@ -436,6 +585,15 @@ bool SaveSyncManager::BeforePlay(QWidget* parent, u64 title_id) {
         loop.exec();
         dialog.reset();
         stop.request_stop();
+        if (found->error.problem == Problem::SignIn && !playing_signed_out &&
+            (typed || found->error.detail == QtCommon::SaveSync::NoPassword)) {
+            if (AskPassword(parent, found->error)) {
+                typed = true;
+                waited.restart();
+                continue;
+            }
+            playing_signed_out = true;
+        }
         if (found->error) {
             LOG_WARNING(Frontend, "Starting without a look for a newer save: problem={} '{}'",
                         static_cast<int>(found->error.problem), found->error.detail);

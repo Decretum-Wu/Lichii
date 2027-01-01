@@ -30,6 +30,8 @@ add_library(qt_common STATIC
     util/console_saves.h util/console_saves.cpp
     util/save_remote.h util/save_remote.cpp
     util/save_sync.h util/save_sync.cpp
+    util/save_webdav.h util/save_webdav.cpp
+    util/password_store.h util/password_store.cpp
     util/mod.h util/mod.cpp
     util/vk.h util/vk.cpp
 
@@ -103,7 +105,14 @@ if (USE_DISCORD_PRESENCE)
 endif()
 
 # TODO(crueter)
-target_link_libraries(qt_common PRIVATE Qt6::Widgets)
+target_link_libraries(qt_common PRIVATE Qt6::Widgets Qt6::Network)
+if (WIN32)
+    target_link_libraries(qt_common PRIVATE advapi32)
+elseif (APPLE)
+    target_link_libraries(qt_common PRIVATE "-framework CoreFoundation" "-framework Security")
+else()
+    target_link_libraries(qt_common PRIVATE Qt6::DBus)
+endif()
 
 target_compile_definitions(qt_common PUBLIC
     # Use QStringBuilder for string concatenation to reduce

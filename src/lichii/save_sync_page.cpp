@@ -12,6 +12,7 @@
 #include <QLocale>
 #include <QPointer>
 #include <QSysInfo>
+#include <QTimer>
 #include <QUrl>
 #include <QUuid>
 #include <QVBoxLayout>
@@ -28,11 +29,14 @@
 #include "lichii/spotlight/settings_page.h"
 #include "qt_common/abstract/file_picker.h"
 #include "qt_common/qt_common.h"
+#include "qt_common/util/save_webdav.h"
 
 namespace Sync = QtCommon::SaveSync;
 namespace Files = FrontendCommon::SaveFiles;
 using namespace SaveWidgets;
+namespace PasswordStore = QtCommon::PasswordStore;
 using Sync::Problem;
+using Sync::PlaceKind;
 using Sync::State;
 
 namespace {
@@ -70,6 +74,33 @@ QWidget* MakePoints(const QString& title, const QString& icon, const QColor& tin
     }
     column->addStretch(1);
     return box;
+}
+
+/// A line of text with its name above it. `text` always has what is in it.
+QLineEdit* AddField(QVBoxLayout* rows, const QString& name, QString* text) {
+    rows->addWidget(MakeText(name, Spotlight::Font(13, 600), Color::TextSoft()));
+    auto* const field = new QLineEdit(*text);
+    field->setFont(Spotlight::Font(14, 500));
+    field->setMinimumHeight(42);
+    field->setAccessibleName(name);
+    QObject::connect(field, &QLineEdit::textChanged, field,
+                     [text](const QString& now) { *text = now; });
+    rows->addWidget(field);
+    return field;
+}
+
+/// Where the files go.
+QString PathOf(const Sync::Settings& place) {
+    const auto folder = QString::fromLatin1(Sync::RemoteFolderName);
+    return place.kind == PlaceKind::WebDav
+               ? SaveSyncPage::tr("“%1” on %2").arg(folder, SaveSyncManager::PlaceName(place))
+               : QDir::toNativeSeparators(
+                     QDir(QString::fromStdString(place.folder)).filePath(folder));
+}
+
+QString IconOf(const Sync::Settings& place) {
+    return place.kind == PlaceKind::WebDav ? QStringLiteral("hard-drives")
+                                            : QStringLiteral("folder-open");
 }
 
 struct Look {
@@ -128,7 +159,7 @@ SaveSyncPage::SaveSyncPage(QWidget* parent) : QWidget(parent) {
 
 QString SaveSyncPage::SearchText() {
     return QStringList{tr("Sync saves"), tr("Cloud saves"), tr("Save sync folder"),
-                       QStringLiteral("OneDrive Dropbox iCloud Syncthing")}
+                       QStringLiteral("OneDrive Dropbox iCloud Syncthing WebDAV Nextcloud NAS")}
         .join(QLatin1Char('\n'));
 }
 
@@ -158,7 +189,10 @@ void SaveSyncPage::BuildOff() {
                                   "account, and we never see your saves."),
                                Spotlight::Font(px(15), 400), Color::TextSoft(), true));
 
-    auto* const choose = MakeButton(busy.isEmpty() ? tr("Choose a folder") : busy,
+    const auto text = [this](PlaceKind kind, const QString& usual) {
+        return busy.isEmpty() || busy_with != kind ? usual : busy;
+    };
+    auto* const choose = MakeButton(text(PlaceKind::Folder, tr("Choose a folder")),
                                     QStringLiteral("folder-open"), PillButton::Kind::Accent, 36,
                                     scale);
     choose->setProperty("focusKey", QStringLiteral("folder"));
@@ -170,6 +204,17 @@ void SaveSyncPage::BuildOff() {
                                     "Your own app does the uploading. Lichii can't see when it is "
                                     "done, so wait for it before you go on with another PC."),
                                  choose, scale));
+    auto* const server = MakeButton(text(PlaceKind::WebDav, tr("Enter the address")), {},
+                                    PillButton::Kind::Control, 36, scale);
+    server->setProperty("focusKey", QStringLiteral("webdav"));
+    server->setEnabled(busy.isEmpty());
+    connect(server, &QAbstractButton::clicked, this,
+            [this] { EnterServer(SaveSyncManager::Instance()->Current()); });
+    column->addWidget(MakeAction(QStringLiteral("hard-drives"), Color::Accent(),
+                                 tr("Your own server"),
+                                 tr("Nextcloud, a NAS or another server with WebDAV. Lichii talks "
+                                    "to it directly and sees when a save has arrived."),
+                                 server, scale));
 
     auto* const facts = Plain(new QWidget);
     auto* const row = new QHBoxLayout(facts);
@@ -197,30 +242,37 @@ QWidget* SaveSyncPage::MakePlace() {
     const auto px = [this](int size) { return qRound(size * scale); };
     auto* const manager = SaveSyncManager::Instance();
     const auto& settings = manager->Current();
-    const auto path = QDir::toNativeSeparators(QString::fromStdString(settings.folder));
+    const bool webdav = settings.kind == PlaceKind::WebDav;
+    const auto path = webdav ? (settings.user.empty()
+                                    ? QString::fromStdString(settings.address)
+                                    : tr("User %1").arg(
+                                          QString::fromStdString(settings.user)))
+                             : QDir::toNativeSeparators(QString::fromStdString(settings.folder));
     auto* const group = MakeGroup();
     auto* const rows = RowsOf(group);
     auto* const top = Plain(new QWidget);
     auto* const line = new QHBoxLayout(top);
     line->setContentsMargins(px(18), px(14), px(14), px(14));
     line->setSpacing(px(10));
-    line->addWidget(MakeIcon(u"folder-open", px(22), Color::Accent()));
+    line->addWidget(MakeIcon(IconOf(settings), px(22), Color::Accent()));
     line->addSpacing(px(4));
     auto* const words = new QVBoxLayout;
     words->setSpacing(px(2));
-    words->addWidget(MakeText(QDir(QString::fromStdString(settings.folder)).dirName(),
+    words->addWidget(MakeText(SaveSyncManager::PlaceName(settings),
                               Spotlight::Font(px(16), 600), Color::Text(), true));
     words->addWidget(MakeText(tr("%1 · This PC is called %2")
                                   .arg(path, QString::fromStdString(settings.pc_name)),
                               Spotlight::Font(px(13), 400), Color::TextSoft(), true));
     line->addLayout(words, 1);
-    auto* const open = MakeButton(tr("Open"), {}, PillButton::Kind::Control, 34, scale);
-    open->setProperty("focusKey", QStringLiteral("open"));
-    open->setAccessibleName(tr("Open the folder"));
-    connect(open, &QAbstractButton::clicked, this, [folder = settings.folder] {
-        QDesktopServices::openUrl(QUrl::fromLocalFile(QString::fromStdString(folder)));
-    });
-    line->addWidget(open);
+    if (!webdav) {
+        auto* const open = MakeButton(tr("Open"), {}, PillButton::Kind::Control, 34, scale);
+        open->setProperty("focusKey", QStringLiteral("open"));
+        open->setAccessibleName(tr("Open the folder"));
+        connect(open, &QAbstractButton::clicked, this, [folder = settings.folder] {
+            QDesktopServices::openUrl(QUrl::fromLocalFile(QString::fromStdString(folder)));
+        });
+        line->addWidget(open);
+    }
     auto* const off = MakeButton(tr("Turn off"), {}, PillButton::Kind::Control, 34, scale);
     off->setProperty("focusKey", QStringLiteral("off"));
     connect(off, &QAbstractButton::clicked, this, &SaveSyncPage::TurnOff);
@@ -262,7 +314,17 @@ QWidget* SaveSyncPage::MakePlace() {
             manager->Sync(Sync::Direction::Both);
         }
     });
-    if (error.problem != Problem::Emptied) {
+    if (error.problem == Problem::SignIn && !manager->IsSyncing()) {
+        auto* const sign_in =
+            MakeButton(busy.isEmpty() ? tr("Sign in") : busy, {}, PillButton::Kind::Accent, 34, scale);
+        sign_in->setProperty("focusKey", QStringLiteral("sync"));
+        sign_in->setEnabled(busy.isEmpty());
+        connect(sign_in, &QAbstractButton::clicked, this,
+                [this, settings] { EnterServer(settings); });
+        state->addWidget(sign_in);
+    }
+    if (error.problem != Problem::Emptied &&
+        (error.problem != Problem::SignIn || manager->IsSyncing())) {
         state->addWidget(sync);
     } else {
         sync->deleteLater();
@@ -284,9 +346,14 @@ void SaveSyncPage::BuildOn() {
         column->addWidget(MakeMessage(
             QStringLiteral("shield-check"), Color::Warning(),
             tr("Your saves on this PC are all still here"),
-            tr("Lichii stopped syncing, because the folder “%1” is gone or empty. If a drive isn't "
-               "connected, connect it. If you deleted the folder, send your saves again.")
-                .arg(QString::fromLatin1(Sync::RemoteFolderName)),
+            settings.kind == PlaceKind::WebDav
+                ? tr("Lichii stopped syncing, because the folder %1 is gone or empty. If you "
+                     "deleted it, send your saves again.")
+                      .arg(PathOf(settings))
+                : tr("Lichii stopped syncing, because the folder “%1” is gone or empty. If a drive "
+                     "isn't connected, connect it. If you deleted the folder, send your saves "
+                     "again.")
+                      .arg(QString::fromLatin1(Sync::RemoteFolderName)),
             scale, again));
         // What the last look found says nothing about a new folder.
         return;
@@ -465,6 +532,7 @@ void SaveSyncPage::ChooseFolder() {
         folder.exists(QStringLiteral("pcs"))) {
         folder.cdUp();
     }
+    next.kind = PlaceKind::Folder;
     next.folder = folder.absolutePath().toStdString();
     const auto path = Files::FromUtf8(next.folder);
     const auto inside = [&path](const std::filesystem::path& parent) {
@@ -485,6 +553,139 @@ void SaveSyncPage::ChooseFolder() {
     Prepare(std::move(next));
 }
 
+void SaveSyncPage::EnterServer(Sync::Settings next) {
+    const bool on = next.on;
+    auto address = QString::fromStdString(next.address);
+    auto user = QString::fromStdString(next.user);
+    QString password;
+    next.kind = PlaceKind::WebDav;
+    next.password_in_file = next.password_in_file && on;
+    for (;;) {
+        auto* const content = Plain(new QWidget);
+        auto* const rows = new QVBoxLayout(content);
+        rows->setContentsMargins(0, 0, 0, 0);
+        rows->setSpacing(8);
+        QLineEdit* first = nullptr;
+        if (!on) {
+            first = AddField(rows, tr("Address of a folder on the server"), &address);
+            first->setPlaceholderText(
+                QStringLiteral("https://cloud.example.org/remote.php/dav/files/mila/"));
+        }
+        auto* const name = AddField(rows, tr("Name"), &user);
+        auto* const secret = AddField(rows, tr("Password"), &password);
+        secret->setEchoMode(QLineEdit::Password);
+        first = first ? first : user.isEmpty() ? name : secret;
+        QTimer::singleShot(0, first, [first] { first->setFocus(Qt::OtherFocusReason); });
+        const int picked =
+            Ask(this, {.icon = QStringLiteral("hard-drives"),
+                       .tint = Color::Accent(),
+                       .title = on ? tr("Sign in to %1").arg(SaveSyncManager::PlaceName(next))
+                                   : tr("Which server?"),
+                       .text = on ? QString{}
+                                  : tr("In Nextcloud you find the address in Files, under the "
+                                       "settings at the bottom left. On a NAS, turn on WebDAV "
+                                       "first."),
+                       .safe = tr("The password only goes to this server."),
+                       .choices = {tr("Continue"), tr("Cancel")},
+                       .content = content,
+                       .note = tr("Do you sign in there with a code from your phone? Then make an "
+                                  "app password in your account on the server and use that one."),
+                       .width = 520});
+        if (picked != 0) {
+            return;
+        }
+        const auto url = Sync::ParseWebDavAddress(address);
+        if (!url) {
+            Ask(this, {.icon = QStringLiteral("warning-circle"),
+                       .tint = Color::Warning(),
+                       .title = tr("That isn't an address"),
+                       .text = tr("It looks like https://cloud.example.org/files/"),
+                       .choices = {tr("OK")}});
+            continue;
+        }
+        if (!on && url->scheme() == QLatin1String("http") && !Sync::IsAtHome(*url) &&
+            Ask(this, {.icon = QStringLiteral("warning-circle"),
+                       .tint = Color::Warning(),
+                       .title = tr("Others can read this connection"),
+                       .text = tr("The address starts with http, and %1 doesn't look like a server "
+                                  "in your home. Everyone between you and it can read your password "
+                                  "and your saves. Use https if the server has it.")
+                                   .arg(url->host()),
+                       .choices = {tr("Use it anyway"), tr("Go back")},
+                       .destructive = true}) != 0) {
+            continue;
+        }
+        next.address = url->toString(QUrl::FullyEncoded).toStdString();
+        next.user = user.trimmed().toStdString();
+        break;
+    }
+    auto* const manager = SaveSyncManager::Instance();
+    manager->UsePassword(next, password);
+    if (!on) {
+        Prepare(std::move(next));
+        return;
+    }
+    busy_with = PlaceKind::WebDav;
+    busy = tr("Signing in…");
+    Rebuild();
+    manager->Look(next, [self = QPointer<SaveSyncPage>{this}, next](const Sync::Error& error,
+                                                                    const Sync::Preview&) {
+        if (!self) {
+            return;
+        }
+        self->busy.clear();
+        self->Rebuild();
+        if (error) {
+            self->ShowProblem(tr("That didn't work yet"), error);
+            return;
+        }
+        self->KeepPassword(next, [](const Sync::Settings& kept) {
+            SaveSyncManager::Instance()->ChangeSettings(kept);
+            SaveSyncManager::Instance()->Sync(Sync::Direction::Both);
+        });
+    });
+}
+
+void SaveSyncPage::KeepPassword(Sync::Settings next,
+                                std::function<void(Sync::Settings)> go_on) {
+    if (next.kind != PlaceKind::WebDav || next.user.empty()) {
+        go_on(std::move(next));
+        return;
+    }
+    SaveSyncManager::Instance()->KeepPassword(
+        next, [self = QPointer<SaveSyncPage>{this}, next,
+               go_on = std::move(go_on)](PasswordStore::Result result) mutable {
+            if (!self) {
+                return;
+            }
+            if (result == PasswordStore::Result::Done) {
+                go_on(std::move(next));
+                return;
+            }
+            const int picked = Ask(
+                self,
+                {.icon = QStringLiteral("key"),
+                 .tint = Color::Warning(),
+                 .title = next.password_in_file
+                              ? tr("Lichii can't write that file")
+                              : tr("Your system can't keep the password"),
+                 .text = tr("Lichii found no keyring that takes it. It can ask you before the "
+                            "first game each time, or keep the password in a file."),
+                 .choices = {tr("Ask me each time"), tr("Keep it in a file")},
+                 .note = tr("In a file, every program that you run can read it."),
+                 .width = 500});
+            next.password_in_file = picked == 1;
+            if (picked == 1) {
+                self->KeepPassword(std::move(next), std::move(go_on));
+            } else if (picked == 0) {
+                go_on(std::move(next));
+            } else {
+                self->busy.clear();
+                self->Rebuild();
+            }
+        });
+}
+
 void SaveSyncPage::Prepare(Sync::Settings next) {
     if (!next.on) {
         // The question only shows what the profile in use sends. The others join by themselves.
@@ -492,6 +693,7 @@ void SaveSyncPage::Prepare(Sync::Settings next) {
             return player.first != owner;
         });
     }
+    busy_with = next.kind;
     busy = tr("Looking…");
     Rebuild();
     SaveSyncManager::Instance()->Look(
@@ -504,6 +706,9 @@ void SaveSyncPage::Prepare(Sync::Settings next) {
                 self->busy.clear();
                 self->Rebuild();
                 self->ShowProblem(tr("Lichii can't use this place"), error);
+                if (self && next.kind == PlaceKind::WebDav && !next.on) {
+                    self->EnterServer(next);
+                }
                 return;
             }
             const auto states = std::make_shared<std::vector<SaveState>>();
@@ -596,9 +801,7 @@ void SaveSyncPage::Confirm(Sync::Settings next, const Sync::Preview& preview, st
         rows->addWidget(pc_name);
     }
 
-    const auto folder = QDir::toNativeSeparators(QDir(QString::fromStdString(next.folder))
-                                                     .filePath(QString::fromLatin1(
-                                                         Sync::RemoteFolderName)));
+    const auto folder = PathOf(next);
     QString name_now = pc_name ? pc_name->text() : QString{};
     if (pc_name) {
         connect(pc_name, &QLineEdit::textChanged, content,
@@ -606,7 +809,7 @@ void SaveSyncPage::Confirm(Sync::Settings next, const Sync::Preview& preview, st
     }
     const int picked = Ask(
         this,
-        {.icon = QStringLiteral("folder-open"),
+        {.icon = IconOf(next),
          .tint = Color::Accent(),
          .title = added ? tr("Sync the saves of %1 too?").arg(profile)
                         : tr("Start syncing your saves?"),
@@ -646,8 +849,20 @@ void SaveSyncPage::Confirm(Sync::Settings next, const Sync::Preview& preview, st
     next.on = true;
     busy = tr("Starting…");
     Rebuild();
+    if (added) {
+        Connect(next);
+        return;
+    }
+    KeepPassword(std::move(next), [this](const Sync::Settings& kept) { Connect(kept); });
+}
+
+void SaveSyncPage::Connect(const Sync::Settings& next) {
     SaveSyncManager::Instance()->Connect(
-        next, [self = QPointer<SaveSyncPage>{this}](const Sync::Error& error) {
+        next, [self = QPointer<SaveSyncPage>{this}, next](const Sync::Error& error) {
+            auto* const manager = SaveSyncManager::Instance();
+            if (error && !manager->Current().on) {
+                manager->ForgetPassword(next);
+            }
             if (!self) {
                 return;
             }
@@ -660,10 +875,14 @@ void SaveSyncPage::Confirm(Sync::Settings next, const Sync::Preview& preview, st
 }
 
 void SaveSyncPage::TurnOff() {
-    if (Ask(this, {.icon = QStringLiteral("folder-open"),
+    const auto& now = SaveSyncManager::Instance()->Current();
+    if (Ask(this, {.icon = IconOf(now),
                    .tint = Color::Accent(),
                    .title = tr("Stop syncing on this PC?"),
-                   .text = tr("The files in the folder stay there, and your other PCs go on."),
+                   .text = now.kind == PlaceKind::WebDav
+                               ? tr("The files on the server stay there, and your other PCs go on. "
+                                    "Lichii forgets the password.")
+                               : tr("The files in the folder stay there, and your other PCs go on."),
                    .safe = tr("All your saves and backups stay on this PC."),
                    .choices = {tr("Turn off"), tr("Cancel")}}) != 0) {
         return;
