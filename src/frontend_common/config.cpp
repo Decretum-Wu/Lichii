@@ -182,14 +182,19 @@ bool Config::WriteToIni() const {
     // write: a process that ends during the save keeps the old config. A config behind a symlink
     // is written at the link's target, and a config that exists but can't be written is kept.
     std::error_code error;
-    std::filesystem::path target{FS::ToU8String(config_loc)};
-    for (int links = 0; links < 40 && std::filesystem::is_symlink(target, error); ++links) {
-        const std::filesystem::path link = std::filesystem::read_symlink(target, error);
+    std::filesystem::path location{FS::ToU8String(config_loc)};
+    for (int links = 0; links < 40; ++links) {
+        const auto path = FS::NativePath(location);
+        if (!std::filesystem::is_symlink(path, error)) {
+            break;
+        }
+        const auto link = std::filesystem::read_symlink(path, error);
         if (error) {
             break;
         }
-        target = link.is_absolute() ? link : target.parent_path() / link;
+        location = link.is_absolute() ? link : location.parent_path() / link;
     }
+    const auto target = FS::NativePath(location);
 #ifdef _WIN32
     const bool writable = _waccess(target.c_str(), 2) == 0;
 #else
@@ -209,6 +214,7 @@ bool Config::WriteToIni() const {
         temporary = target;
 #ifdef _WIN32
         temporary += fmt::format(".tmp.{}.{}", _getpid(), save_serial++);
+        temporary = FS::NativePath(temporary);
         fp = _wfopen(temporary.c_str(), L"wbx");
 #else
         temporary += fmt::format(".tmp.{}.{}", getpid(), save_serial++);
@@ -296,16 +302,17 @@ void Config::SetUpIni() {
 
 #ifndef __ANDROID__
     std::error_code error;
-    const auto status = std::filesystem::symlink_status(FS::ToU8String(config_loc), error);
+    const auto native = FS::NativePath(FS::ToU8String(config_loc));
+    const auto status = std::filesystem::symlink_status(native, error);
     const bool new_global_config = global && status.type() == std::filesystem::file_type::not_found &&
                                    (!error || error == std::errc::no_such_file_or_directory);
 #endif
 
     FILE* fp = nullptr;
 #ifdef _WIN32
-    _wfopen_s(&fp, Common::UTF8ToUTF16W(config_loc).data(), L"rb, ccs=UTF-8");
+    _wfopen_s(&fp, native.c_str(), L"rb, ccs=UTF-8");
     if (fp == nullptr) {
-        fp = _wfopen(Common::UTF8ToUTF16W(config_loc).data(), L"wb, ccs=UTF-8");
+        fp = _wfopen(native.c_str(), L"wb, ccs=UTF-8");
     }
 #else
     fp = fopen(config_loc.c_str(), "rb");
@@ -489,6 +496,28 @@ void Config::ReadCoreValues() {
     EndGroup();
 }
 
+const std::string& Config::MissingSaveDirectory() {
+    return missing_save_directory;
+}
+
+bool Config::FindSaveDirectoryAgain() {
+    std::error_code ec;
+    if (missing_save_directory.empty()) {
+        return true;
+    }
+    if (!std::filesystem::is_directory(FS::ToU8String(missing_save_directory), ec)) {
+        return false;
+    }
+    FS::SetEdenPath(FS::EdenPath::SaveDir, missing_save_directory);
+    missing_save_directory.clear();
+    return true;
+}
+
+void Config::SetSaveDirectory(const std::string& path) {
+    missing_save_directory.clear();
+    FS::SetEdenPath(FS::EdenPath::SaveDir, path);
+}
+
 void Config::ReadDataStorageValues() {
     BeginGroup(Settings::TranslateCategory(Settings::Category::DataStorage));
 
@@ -511,9 +540,18 @@ void Config::ReadDataStorageValues() {
 
     const auto save_dir_setting = ReadStringSetting(std::string("save_directory"));
     if (save_dir_setting.empty()) {
+        missing_save_directory.clear();
         SetEdenPath(EdenPath::SaveDir, GetEdenPathString(EdenPath::NANDDir));
     } else {
-        SetEdenPath(EdenPath::SaveDir, save_dir_setting);
+        // A drive that is unplugged now must not make Lichii forget the folder.
+        std::error_code ec;
+        const bool found = std::filesystem::is_directory(FS::ToU8String(save_dir_setting), ec);
+        SetEdenPath(EdenPath::SaveDir,
+                    found ? save_dir_setting : GetEdenPathString(EdenPath::NANDDir));
+        missing_save_directory = found ? std::string{} : save_dir_setting;
+        if (!found) {
+            LOG_ERROR(Config, "The save folder '{}' can't be found", save_dir_setting);
+        }
     }
 
     ReadCategory(Settings::Category::DataStorage);
@@ -827,7 +865,10 @@ void Config::SaveDataStorageValues() {
 
     const auto save_path = FS::GetEdenPathString(EdenPath::SaveDir);
     const auto nand_path = FS::GetEdenPathString(EdenPath::NANDDir);
-    if (save_path == nand_path) {
+    if (!missing_save_directory.empty()) {
+        WriteStringSetting(std::string("save_directory"), missing_save_directory,
+                           std::make_optional(std::string("")));
+    } else if (save_path == nand_path) {
         WriteStringSetting(std::string("save_directory"), std::string(""),
                            std::make_optional(std::string("")));
     } else {

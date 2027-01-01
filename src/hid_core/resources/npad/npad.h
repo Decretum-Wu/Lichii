@@ -93,7 +93,8 @@ public:
     // Adds a new controller at an index with connection status.
     void UpdateControllerAt(Kernel::KernelCore& kernel, u64 aruid, Core::HID::NpadStyleIndex controller, Core::HID::NpadIdType npad_id, bool connected);
 
-    Result DisconnectNpad(Kernel::KernelCore& kernel, u64 aruid, Core::HID::NpadIdType npad_id);
+    Result DisconnectNpad(Kernel::KernelCore& kernel, u64 aruid, Core::HID::NpadIdType npad_id,
+                          bool preserve_split = false);
     bool CompleteJoyDualPairsForTakeover(Kernel::KernelCore& kernel, u64 aruid);
 
     Result IsFirmwareUpdateAvailableForSixAxisSensor(
@@ -172,6 +173,7 @@ private:
 
         bool is_active{};
         bool is_connected{};
+        bool has_split_battery{};
 
         // Dual joycons can have only one side connected
         bool is_dual_left_connected{true};
@@ -181,12 +183,25 @@ private:
             return is_dual_left_connected && is_dual_right_connected;
         }
 
-        Core::HID::NpadStyleSet GetJoyDualStyleSet(Core::HID::NpadStyleSet supported_styles) const {
+        Core::HID::NpadStyleSet GetJoyStyleSet(Core::HID::NpadStyleIndex type,
+                                               Core::HID::NpadStyleTag supported) const {
+            using Core::HID::NpadStyleIndex;
             using Core::HID::NpadStyleSet;
-            return HasCompleteJoyDualPair() &&
-                           Core::HID::NpadStyleTag{supported_styles}.RequestsJoyDual2()
-                       ? NpadStyleSet::JoyDual | NpadStyleSet::JoyDual2
-                       : NpadStyleSet::JoyDual;
+            switch (type) {
+            case NpadStyleIndex::JoyconDual:
+                return HasCompleteJoyDualPair() && supported.RequestsJoyDual2()
+                           ? NpadStyleSet::JoyDual | NpadStyleSet::JoyDual2
+                           : NpadStyleSet::JoyDual;
+            case NpadStyleIndex::JoyconLeft:
+                return supported.RequestsJoyLeft2() ? NpadStyleSet::JoyLeft | NpadStyleSet::JoyLeft2
+                                                    : NpadStyleSet::JoyLeft;
+            case NpadStyleIndex::JoyconRight:
+                return supported.RequestsJoyRight2()
+                           ? NpadStyleSet::JoyRight | NpadStyleSet::JoyRight2
+                           : NpadStyleSet::JoyRight;
+            default:
+                return NpadStyleSet::None;
+            }
         }
 
         // Current pad state
@@ -231,7 +246,13 @@ private:
 
     std::atomic<u64> press_state{};
     std::array<std::array<NpadControllerData, MaxSupportedNpadIdTypes>, AruidIndexMax> controller_data{};
+    std::atomic<u64> p1_connection_generation{};
     /// The mouse buttons of each applet's last timer update, for the present-path update.
-    std::array<Core::HID::NpadButton, AruidIndexMax> timer_mouse_buttons{};
+    struct MouseSample {
+        u64 generation{};
+        Core::HID::NpadStyleIndex type{Core::HID::NpadStyleIndex::None};
+        Core::HID::NpadButton buttons{};
+    };
+    std::array<MouseSample, AruidIndexMax> timer_mouse_samples{};
 };
 } // namespace Service::HID
