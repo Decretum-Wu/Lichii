@@ -1596,8 +1596,8 @@ TextureCacheRuntime::~TextureCacheRuntime() {
     TrimImagePool(0);
 }
 
-void TextureCacheRuntime::Finish() {
-    scheduler.Finish();
+void TextureCacheRuntime::Finish(std::source_location location) {
+    scheduler.Finish({}, {}, location);
 }
 
 StagingBufferRef TextureCacheRuntime::UploadStagingBuffer(size_t size, bool deferred) {
@@ -2751,8 +2751,8 @@ bool TextureCacheRuntime::UpscaleWithFsr3(Framebuffer* dst_framebuffer, ImageVie
     if (fsr3_unsupported) {
         return false;
     }
-    // Reversed D32 depth (Fire Emblem, The Duskbloods) or standard D24 depth (Fast Fusion).
-    const auto fsr3_profile = (output_motion || depth.format == PixelFormat::D32_FLOAT)
+    const auto fsr3_profile = VideoCommon::DlssContract::IsUpscalerDepthReversed(
+                                  Settings::GetCurrentProgramID(), depth.format, output_motion)
                                   ? Fsr3Upscaler::Profile::HdrReversedDepth
                                   : Fsr3Upscaler::Profile::HdrStandardDepth;
     if (fsr3_upscaler && fsr3_upscaler->GetProfile() != fsr3_profile) {
@@ -2931,9 +2931,8 @@ bool TextureCacheRuntime::UpscaleWithDlss(Framebuffer* dst_framebuffer, ImageVie
             .motion_vector_scale = {motion_scale[0] * static_cast<f32>(render_size[0]),
                                     motion_scale[1] * static_cast<f32>(render_size[1])},
             .reset = reset,
-            // Reversed D32 depth (Fire Emblem, The Duskbloods) or standard D24 (Fast Fusion), as
-            // in UpscaleWithFsr3.
-            .depth_inverted = (output_motion || depth.format == PixelFormat::D32_FLOAT),
+            .depth_inverted = VideoCommon::DlssContract::IsUpscalerDepthReversed(
+                Settings::GetCurrentProgramID(), depth.format, output_motion),
         });
     } catch (const vk::Exception& exception) {
         LOG_WARNING(Render_Vulkan, "NVIDIA DLSS evaluation unavailable ({}); {}", exception.what(),

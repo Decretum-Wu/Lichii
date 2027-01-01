@@ -289,9 +289,8 @@ Shader::RuntimeInfo MakeRuntimeInfo(std::span<const Shader::IR::Program> program
     switch (stage) {
     case Shader::Stage::VertexB:
         if (!has_geometry) {
-            if (key.state.topology == Maxwell::PrimitiveTopology::Points) {
-                info.fixed_state_point_size = point_size;
-            }
+            info.fixed_state_point_size =
+                key.VertexPointSize(program.info, device.IsKhrMaintenance5Supported());
             if (key.state.xfb_enabled && !generates_geometry) {
                 if (device.IsExtTransformFeedbackSupported()) {
                     auto [varyings, count] =
@@ -3272,7 +3271,7 @@ GraphicsPipeline* PipelineCache::CurrentGraphicsPipelineSlowPath() {
                     async_it->second->wait_timed_out = true;
                 }
             } else {
-                shader_jobs->RunOrWait(job);
+                VideoCommon::WaitForPipeline([&] { shader_jobs->RunOrWait(job); });
             }
             async_it->second->translate_wait += std::chrono::steady_clock::now() - begin;
             return ready;
@@ -3692,10 +3691,14 @@ NativeDrawAction PipelineCache::EvaluatePendingDrawAction(
         native ? mode != NativePendingMode::Wait && regs.zeta_enable != 0 &&
                      regs.depth_test_enable != 0 && has_target_history()
                : regs.zeta_enable != 0;
+    // Super Mario Party Jamboree's vertex allocation passes stretch character meshes for the
+    // session when one is dropped.
+    const bool data_draw =
+        DrawExistsForItsData(regs.rasterize_enable != 0, regs.transform_feedback_enabled != 0);
     // Native draws are judged by the heuristic only when a mode other than Wait is chosen.
     const bool can_discard = CanDiscardPendingDraw(
         native, depth_tested, draw_state.draw_element_count, draw_state.draw_element_count,
-        native && mode != NativePendingMode::Wait);
+        native && mode != NativePendingMode::Wait, data_draw);
     if (!native) {
         return can_discard ? NativeDrawAction::Skip : NativeDrawAction::Wait;
     }

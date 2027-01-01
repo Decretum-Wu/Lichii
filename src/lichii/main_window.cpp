@@ -1051,7 +1051,7 @@ void MainWindow::AmiiboSettingsRequestExit() {
 
 void MainWindow::ControllerSelectorReconfigureControllers(
     const Core::Frontend::ControllerParameters& parameters,
-    const std::function<void(bool)>& callback) {
+    const Core::Frontend::ControllerApplet::ReconfigureCallback& callback) {
     // A game that replaces the applet can open the next dialog from this one's event loop.
     auto* const dialog =
         new QtControllerSelectorDialog(this, parameters, input_subsystem.get(), *QtCommon::system);
@@ -1075,45 +1075,13 @@ void MainWindow::ControllerSelectorReconfigureControllers(
 
     UpdateStatusButtons();
 
-    callback(is_success);
+    callback(is_success ? Core::Frontend::ControllerSupportResult::Success
+                        : Core::Frontend::ControllerSupportResult::Cancel);
 }
 
 void MainWindow::ControllerSelectorRequestExit() {
     if (controller_applet) {
         controller_applet->reject();
-    }
-}
-
-void MainWindow::ProfileSelectorSelectProfile(
-    const Core::Frontend::ProfileSelectParameters& parameters) {
-    profile_select_applet = new QtProfileSelectionDialog(*QtCommon::system, this, parameters);
-    SCOPE_EXIT {
-        profile_select_applet->deleteLater();
-        profile_select_applet = nullptr;
-    };
-
-    profile_select_applet->setWindowFlags(Qt::Dialog | Qt::CustomizeWindowHint |
-                                          Qt::WindowStaysOnTopHint | Qt::WindowTitleHint |
-                                          Qt::WindowSystemMenuHint | Qt::WindowCloseButtonHint);
-    profile_select_applet->setWindowModality(Qt::WindowModal);
-    if (profile_select_applet->exec() == QDialog::Rejected) {
-        emit ProfileSelectorFinishedSelection(std::nullopt);
-        return;
-    }
-
-    const auto uuid = QtCommon::system->GetProfileManager().GetUser(
-        static_cast<std::size_t>(profile_select_applet->GetIndex()));
-    if (!uuid.has_value()) {
-        emit ProfileSelectorFinishedSelection(std::nullopt);
-        return;
-    }
-
-    emit ProfileSelectorFinishedSelection(uuid);
-}
-
-void MainWindow::ProfileSelectorRequestExit() {
-    if (profile_select_applet) {
-        profile_select_applet->reject();
     }
 }
 
@@ -3310,6 +3278,8 @@ bool MainWindow::LoadROM(const QString& filename, Service::AM::FrontendAppletPar
     if (params.launch_type == Service::AM::LaunchType::FrontendInitiated)
         QtCommon::system->GetUserChannel().clear();
 
+    auto profile_selector = std::make_unique<QtProfileSelector>(*this, *QtCommon::system);
+    connect(this, &MainWindow::EmulationStopping, profile_selector.get(), &QtProfileSelector::Stop);
     QtCommon::system->SetFrontendAppletSet({
         std::make_unique<QtAmiiboSettings>(*this), // Amiibo Settings
         (Settings::values.controller_applet_mode.GetValue() == Settings::AppletMode::Disabled)
@@ -3319,7 +3289,7 @@ bool MainWindow::LoadROM(const QString& filename, Service::AM::FrontendAppletPar
         nullptr,                                             // Mii Editor
         nullptr,                                             // Parental Controls
         nullptr,                                             // Photo Viewer
-        std::make_unique<QtProfileSelector>(*this),          // Profile Selector
+        std::move(profile_selector),                         // Profile Selector
         std::make_unique<QtSoftwareKeyboard>(*this),         // Software Keyboard
         std::make_unique<QtWebBrowser>(*this),               // Web Browser
         nullptr,                                             // Net Connect
@@ -4177,6 +4147,7 @@ bool MainWindow::OnShutdownBegin() {
         status_bar_update_timer.stop();
         connect(QtCommon::emu_thread.get(), &QThread::finished, this,
                 &MainWindow::OnEmulationStopped, Qt::UniqueConnection);
+        emit EmulationStopping();
         return false;
     }
 
@@ -5001,16 +4972,20 @@ void MainWindow::OnGameListDumpRomFS(u64 program_id, const std::string& game_pat
             return;
         }
 
+        std::optional<u32> packed_update_version;
         const FileSys::NCA update_nca{packed_update_raw, nullptr};
         if (type != FileSys::ContentRecordType::Program ||
             update_nca.GetStatus() != Loader::ResultStatus::ErrorMissingBKTRBaseRomFS ||
             update_nca.GetTitleId() != FileSys::GetUpdateTitleID(title_id)) {
             packed_update_raw = {};
+        } else {
+            packed_update_version = loader->ReadPackedUpdateVersion();
         }
 
         const FileSys::PatchManager pm{title_id, QtCommon::system->GetFileSystemController(),
                                        installed};
-        romfs = pm.PatchRomFS(base_nca.get(), base_nca->GetRomFS(), type, packed_update_raw, false);
+        romfs = pm.PatchRomFS(base_nca.get(), base_nca->GetRomFS(), type, packed_update_raw, false,
+                              packed_update_version);
     }
     if (romfs == nullptr) {
         failed();

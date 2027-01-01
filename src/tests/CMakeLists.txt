@@ -280,6 +280,7 @@ add_executable(tests
     video_core/fire_emblem_upscale.cpp
     video_core/query_copy.cpp
     video_core/dlss_contract.cpp
+    video_core/fsr3_depth_direction.cpp
     video_core/dlss_mode.cpp
     video_core/frame_gen_choice.cpp
     video_core/ampere_fast_fusion.cpp
@@ -527,6 +528,7 @@ add_executable(tests
     video_core/vp9_range_encoder.cpp
     video_core/nx2_gpu_mapping.cpp
     video_core/vertex_repack.cpp
+    video_core/vk_patch_topology.cpp
     video_core/vk_texel_buffer_format.cpp
     video_core/vk_texel_buffer_range.cpp
     video_core/ampere_lowering.cpp
@@ -725,6 +727,8 @@ endif()
 target_compile_definitions(tests PRIVATE
     LICHII_NX_FIXTURE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/core/nx_fixtures"
     LICHII_NEXTENDO_FIXTURE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/common/nextendo_fixtures"
+    LICHII_NOTO_SANS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/../core/file_sys/system_archive/data"
+    LICHII_TESTS_BIN_DIR="$<TARGET_FILE_DIR:tests>"
     LICHII_TESTS_LOG_DIR="${CMAKE_CURRENT_BINARY_DIR}/test-log")
 
 # Shard the Catch2 test binary across 16 CTest jobs instead of running the full suite serially in one
@@ -803,6 +807,13 @@ if ((HAS_NCE AND LINUX) OR HAS_HYPERVISOR)
         arm_cpu_guest_dynarmic arm_cpu_guest_${native_backend}_fault
         arm_cpu_guest_${native_backend}_permission_fault
         PROPERTIES LABELS arm_cpu_guest RESOURCE_LOCK arm_cpu_guest TIMEOUT 35)
+    foreach (option tracked-writes tracked-writes-shared-page)
+        add_test(NAME arm_cpu_guest_${native_backend}_${option}
+            COMMAND arm_cpu_guest_tests ${native_backend} --${option})
+        set_tests_properties(arm_cpu_guest_${native_backend}_${option}
+            PROPERTIES LABELS arm_cpu_guest RESOURCE_LOCK arm_cpu_guest TIMEOUT 70
+            SKIP_RETURN_CODE 77)
+    endforeach()
 endif()
 
 add_executable(profile_migration_tests
@@ -860,6 +871,10 @@ if (TARGET SDL3::SDL3)
     add_executable(sdl_window_state_tests lichii_cmd/sdl_window_state.cpp)
     target_link_libraries(sdl_window_state_tests PRIVATE SDL3::SDL3 Catch2::Catch2WithMain)
     add_test(NAME sdl_window_state_tests COMMAND sdl_window_state_tests)
+endif()
+
+if (WIN32)
+    target_sources(tests PRIVATE video_core/vulkan_win32_surface.cpp)
 endif()
 
 if (WIN32 AND ARCHITECTURE_x86_64)
