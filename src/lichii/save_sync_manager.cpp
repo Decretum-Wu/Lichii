@@ -402,7 +402,7 @@ bool SaveSyncManager::BeforePlay(QWidget* parent, u64 title_id) {
         QTimer::singleShot(LookLimitMs, &loop, &QEventLoop::quit);
         connect(&dialog, &QProgressDialog::canceled, &loop, &QEventLoop::quit);
         const auto result = std::make_shared<Found>();
-        const auto stop = Do(
+        auto stop = Do(
             [result, title_id, context = MakeContext(settings, {})](std::stop_token token) mutable {
                 context.stop = std::move(token);
                 result->error = QtCommon::SaveSync::Check(context, result->items, title_id);
