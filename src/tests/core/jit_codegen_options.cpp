@@ -213,12 +213,11 @@ std::vector<Encoding> TestableEncodings() {
 #include "dynarmic/frontend/A64/decoder/a64.inc"
 #undef INST
     };
-    // System instructions read or write host-side state; the translator asserts on some
-    // encodings of the complex FP ops; the SM4 S-box needs the table in the low 2 GiB with
-    // either setting.
+    // System instructions read or write host-side state; the SM4 S-box needs the table in the low
+    // 2 GiB with either setting.
     const std::vector<std::string> excluded{
         "UnallocatedEncoding", "SVC", "BRK", "MSR_reg", "MSR_imm", "MRS", "SYS",
-        "FCADD_vec", "FCMLA_vec", "FCMLA_elt", "SM4E", "SM4EKEY",
+        "SM4E", "SM4EKEY",
     };
     std::vector<Encoding> result;
     for (const auto& [fn, bitstring] : list) {

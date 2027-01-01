@@ -667,6 +667,7 @@ if (TARGET dynarmic::dynarmic)
         core/jit_codegen_options.cpp
         core/jit_recip_estimate.cpp
         core/jit_vector_fp_arith.cpp
+        core/jit_fcma_half.cpp
         core/jit_fp_memory.cpp
         core/jit_long_block.cpp
         core/jit_fp_to_fixed.cpp
