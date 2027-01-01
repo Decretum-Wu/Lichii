@@ -1601,7 +1601,7 @@ void TextureCacheRuntime::Finish() {
 }
 
 StagingBufferRef TextureCacheRuntime::UploadStagingBuffer(size_t size, bool deferred) {
-    if (const auto buffer = staging_buffer_pool.TryRequest(size, MemoryUsage::Upload, deferred)) {
+    if (const auto buffer = TryUploadStagingBuffer(size, deferred)) {
         return *buffer;
     }
     // Some callers don't recover: the log then says what ended the process.
@@ -1612,6 +1612,11 @@ StagingBufferRef TextureCacheRuntime::UploadStagingBuffer(size_t size, bool defe
     // The texture cache keeps an image for a later try when its upload finds no memory, and knows
     // that by this exception.
     throw std::bad_alloc{};
+}
+
+std::optional<StagingBufferRef> TextureCacheRuntime::TryUploadStagingBuffer(size_t size,
+                                                                          bool deferred) {
+    return staging_buffer_pool.TryRequest(size, MemoryUsage::Upload, deferred);
 }
 
 bool TextureCacheRuntime::IsOutOfMemory(const std::exception_ptr& error) {
