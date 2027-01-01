@@ -268,6 +268,7 @@ class Pair {
         Api api{service};
         api.bearer = std::move(bearer);
         api.http.set_read_timeout(3);
+        api.http.set_tcp_nodelay(true);
         auto last_reply = Clock::now();
         while (!token.stop_requested()) {
             const auto next = Clock::now() + 1s;
