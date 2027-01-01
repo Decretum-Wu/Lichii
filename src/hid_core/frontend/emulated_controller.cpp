@@ -201,7 +201,6 @@ void EmulatedController::ReloadFromSettings() {
     {
         // Another loader may be reading the params in LoadDevices.
         std::scoped_lock load_lock{load_mutex};
-        NeutralizeReplacedInput(buttons, sticks);
         button_params = std::move(buttons);
         stick_params = std::move(sticks);
         motion_params = std::move(motions);
@@ -238,7 +237,6 @@ void EmulatedController::SetTemporaryInputParams(const ButtonParams& buttons,
                                                  const StickParams& sticks,
                                                  const ControllerMotionParams& motions) {
     std::scoped_lock load_lock{load_mutex};
-    NeutralizeReplacedInput(buttons, sticks);
     button_params = buttons;
     stick_params = sticks;
     motion_params = motions;
@@ -262,7 +260,6 @@ void EmulatedController::RestoreSavedInputParams() {
         motions[index] = Common::ParamPackage(player.motions[index]);
     }
     std::scoped_lock load_lock{load_mutex};
-    NeutralizeReplacedInput(buttons, sticks);
     button_params = std::move(buttons);
     stick_params = std::move(sticks);
     motion_params = std::move(motions);
@@ -556,36 +553,32 @@ void EmulatedController::LoadVirtualGamepadParams() {
     virtual_motion_params[Settings::NativeMotion::MotionRight].Set("motion", 0);
 }
 
-void EmulatedController::NeutralizeReplacedInput(const ButtonParams& buttons,
-                                                 const StickParams& sticks) {
-    for (std::size_t index = 0; index < button_params.size(); ++index) {
-        if (button_params[index].Serialize() == buttons[index].Serialize()) {
-            continue;
-        }
-        Common::Input::CallbackStatus neutral{};
-        neutral.type = Common::Input::InputType::Button;
-        SetButton(neutral, index, Common::UUID{button_params[index].Get("guid", "")});
-    }
-    for (std::size_t index = 0; index < stick_params.size(); ++index) {
-        if (stick_params[index].Serialize() == sticks[index].Serialize()) {
-            continue;
-        }
-        Common::Input::CallbackStatus neutral{};
-        neutral.type = Common::Input::InputType::Stick;
-        SetStick(neutral, index, Common::UUID{stick_params[index].Get("guid", "")});
-    }
-    const std::pair<std::size_t, std::size_t> trigger_buttons[2]{
-        {Settings::NativeTrigger::LTrigger, Settings::NativeButton::ZL},
-        {Settings::NativeTrigger::RTrigger, Settings::NativeButton::ZR},
+void EmulatedController::ReleaseReplacedInput() {
+    const auto old_buttons = std::exchange(loaded_button_params, button_params);
+    const auto old_sticks = std::exchange(loaded_stick_params, stick_params);
+    const auto replaced = [](const Common::ParamPackage& old, const Common::ParamPackage& current) {
+        return old.Serialize() != current.Serialize();
     };
-    for (const auto& [trigger_index, button_index] : trigger_buttons) {
-        if (button_params[button_index].Serialize() == buttons[button_index].Serialize()) {
-            continue;
+    Common::Input::CallbackStatus neutral{};
+    neutral.type = Common::Input::InputType::Button;
+    for (std::size_t index = 0; index < old_buttons.size(); ++index) {
+        if (replaced(old_buttons[index], button_params[index])) {
+            SetButton(neutral, index, Common::UUID{old_buttons[index].Get("guid", "")});
         }
-        Common::Input::CallbackStatus neutral{};
-        neutral.type = Common::Input::InputType::Trigger;
-        SetTrigger(neutral, trigger_index,
-                   Common::UUID{button_params[button_index].Get("guid", "")});
+    }
+    neutral.type = Common::Input::InputType::Stick;
+    for (std::size_t index = 0; index < old_sticks.size(); ++index) {
+        if (replaced(old_sticks[index], stick_params[index])) {
+            SetStick(neutral, index, Common::UUID{old_sticks[index].Get("guid", "")});
+        }
+    }
+    neutral.type = Common::Input::InputType::Trigger;
+    for (const auto& [trigger, button] :
+         {std::pair{Settings::NativeTrigger::LTrigger, Settings::NativeButton::ZL},
+          std::pair{Settings::NativeTrigger::RTrigger, Settings::NativeButton::ZR}}) {
+        if (replaced(old_buttons[button], button_params[button])) {
+            SetTrigger(neutral, trigger, Common::UUID{old_buttons[button].Get("guid", "")});
+        }
     }
 }
 
@@ -597,6 +590,7 @@ void EmulatedController::ReloadInput() {
 void EmulatedController::ReloadInputLocked() {
     // If you load any device here add the equivalent to the UnloadInput() function
     LoadDevices();
+    ReleaseReplacedInput();
     for (std::size_t index = 0; index < button_devices.size(); ++index) {
         if (!button_devices[index]) {
             continue;
@@ -1019,10 +1013,7 @@ void EmulatedController::SetButtonParam(std::size_t index, Common::ParamPackage 
         return;
     }
     std::scoped_lock load_lock{load_mutex};
-    ButtonParams buttons = button_params;
-    buttons[index] = std::move(param);
-    NeutralizeReplacedInput(buttons, stick_params);
-    button_params = std::move(buttons);
+    button_params[index] = std::move(param);
     temporary_input = false;
     ReloadInputLocked();
 }
@@ -1032,10 +1023,7 @@ void EmulatedController::SetStickParam(std::size_t index, Common::ParamPackage p
         return;
     }
     std::scoped_lock load_lock{load_mutex};
-    StickParams sticks = stick_params;
-    sticks[index] = std::move(param);
-    NeutralizeReplacedInput(button_params, sticks);
-    stick_params = std::move(sticks);
+    stick_params[index] = std::move(param);
     temporary_input = false;
     ReloadInputLocked();
 }

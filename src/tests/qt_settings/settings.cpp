@@ -535,6 +535,39 @@ private slots:
         QCOMPARE(label("buttonScreenshot"), QStringLiteral("[not set]"));
     }
 
+    void ControlsShowsTemporaryControllerAndKeepsSaved() {
+        InputCommon::InputSubsystem input;
+        input.Initialize();
+        auto& players = Settings::values.players.GetValue();
+        const auto old_players = players;
+        SCOPE_EXIT {
+            input.Shutdown();
+            players = old_players;
+        };
+        constexpr auto A = Settings::NativeButton::A;
+        const auto saved = InputCommon::GenerateKeyboardParam(Qt::Key_C);
+        players[0].buttons[A] = saved;
+        Core::System system;
+        auto* const controller =
+            system.HIDCore().GetEmulatedController(Core::HID::NpadIdType::Player1);
+        controller->ReloadFromSettings();
+        Core::HID::ButtonParams buttons;
+        buttons[A] = Common::ParamPackage{InputCommon::GenerateKeyboardParam(Qt::Key_J)};
+        controller->SetTemporaryInputParams(buttons, {}, {});
+
+        InputProfiles profiles;
+        QWidget parent;
+        ConfigureInputPlayer page(&parent, 0, nullptr, &input, &profiles, system.HIDCore(), false);
+        QCOMPARE(page.findChild<QPushButton*>(QStringLiteral("buttonA"))->text(),
+                 QStringLiteral("J"));
+        page.ApplyConfiguration();
+        QCOMPARE(players[0].buttons[A], saved);
+        controller->SetButtonParam(
+            A, Common::ParamPackage{InputCommon::GenerateKeyboardParam(Qt::Key_K)});
+        page.ApplyConfiguration();
+        QCOMPARE(Common::ParamPackage{players[0].buttons[A]}.Get("code", 0), int{Qt::Key_K});
+    }
+
     void MousePanningUsesPendingMouseMode_data() {
         QTest::addColumn<bool>("pending_mouse");
         QTest::newRow("disable emulated mouse") << false;

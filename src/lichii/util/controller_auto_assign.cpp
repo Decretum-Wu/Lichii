@@ -218,6 +218,21 @@ void AutoAssignController(Core::HID::HIDCore& hid_core,
         new_motions[slot] = std::move(param);
     }
 
+    const bool names_controller = std::ranges::any_of(player.buttons, [](const auto& button) {
+        return IsConnectedControllerEngine(Common::ParamPackage{button}.Get("engine", ""));
+    });
+    if (!names_controller) {
+        // No controller to wait for: this one becomes the saved one.
+        const auto serialize = [](const Common::ParamPackage& param) { return param.Serialize(); };
+        std::ranges::transform(new_buttons, player.buttons.begin(), serialize);
+        std::ranges::transform(new_sticks, player.analogs.begin(), serialize);
+        std::ranges::transform(new_motions, player.motions.begin(), serialize);
+        controller->RestoreSavedInputParams();
+        LOG_INFO(Frontend, "Auto-assigned {} to {} (engine={} guid={} port={})", player_name,
+                 display, device.Get("engine", ""), device.Get("guid", ""), device.Get("port", -1));
+        return;
+    }
+
     controller->SetTemporaryInputParams(new_buttons, new_sticks, new_motions);
     LOG_INFO(Frontend,
              "Auto-assigned {} to {} temporarily (engine={} guid={} port={}); saved mapping kept",

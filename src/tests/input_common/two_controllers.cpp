@@ -426,6 +426,49 @@ TEST_CASE("Opening controls during a temporary replacement keeps the saved mappi
     setup.CheckSavedUnchanged(NpadIdType::Player1, saved_p1);
 }
 
+TEST_CASE("Editing one button of a temporary controller saves that whole controller",
+          "[input_common]") {
+    Setup setup;
+    auto first = std::make_unique<VirtualPad>(setup.input, 1);
+    VirtualPad second{setup.input, 2, XboxOneSNewFirmware};
+    setup.Give(NpadIdType::Player1, *first);
+    setup.players[1].connected = false;
+    first.reset();
+    setup.AutoAssign();
+
+    auto* const controller = setup.system.HIDCore().GetEmulatedController(NpadIdType::Player1);
+    controller->EnableConfiguration();
+    controller->SetButtonParam(Settings::NativeButton::B,
+                               controller->GetButtonParam(Settings::NativeButton::X));
+    controller->DisableConfiguration();
+    controller->SaveCurrentConfig();
+    controller->ReloadFromSettings();
+
+    setup.AutoAssign();
+    second.HoldA(true);
+    CHECK(setup.HoldsA(NpadIdType::Player1));
+    second.HoldA(false);
+    second.HoldLeftStick(true);
+    CHECK(controller->GetSticks().left.x > 0);
+    second.HoldLeftStick(false);
+}
+
+TEST_CASE("The only controller is saved when the mapping names none", "[input_common]") {
+    Setup setup;
+    VirtualPad pad{setup.input, 1};
+    setup.players[1].connected = false;
+    setup.players[0].buttons.fill("engine:any");
+    setup.AutoAssign();
+    pad.HoldA(true);
+    CHECK(setup.HoldsA(NpadIdType::Player1));
+    pad.HoldA(false);
+    auto* const controller = setup.system.HIDCore().GetEmulatedController(NpadIdType::Player1);
+    CHECK_FALSE(controller->HasTemporaryInputParams());
+    const Common::ParamPackage saved{
+        setup.Saved(NpadIdType::Player1).buttons[Settings::NativeButton::A]};
+    CHECK(saved.Get("guid", "") == pad.Device().Get("guid", ""));
+}
+
 TEST_CASE("A valid manual controller is not replaced by a second connected pad",
           "[input_common]") {
     Setup setup;

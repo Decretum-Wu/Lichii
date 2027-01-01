@@ -1258,7 +1258,13 @@ ConfigureInputPlayer::ConfigureInputPlayer(QWidget* parent, std::size_t player_i
     connect(ui->buttonProfilesSave, &QPushButton::clicked, this,
             &ConfigureInputPlayer::SaveProfile);
 
-    LoadConfiguration();
+    if (emulated_controller->HasTemporaryInputParams()) {
+        // Show the controller in use: an edit saves the whole mapping on this page, and without
+        // one the saved controller stays.
+        ShowConfiguration();
+    } else {
+        LoadConfiguration();
+    }
     ui->connectedToggle->setChecked(ui->groupConnectedController->isChecked());
 }
 
@@ -1605,7 +1611,10 @@ void ConfigureInputPlayer::RetranslateUI() {
 
 void ConfigureInputPlayer::LoadConfiguration() {
     emulated_controller->ReloadFromSettings();
+    ShowConfiguration();
+}
 
+void ConfigureInputPlayer::ShowConfiguration() {
     UpdateUI();
     UpdateInputDeviceCombobox();
 

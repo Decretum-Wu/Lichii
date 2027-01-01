@@ -147,6 +147,9 @@ private:
     /// Load configuration settings.
     void LoadConfiguration();
 
+    /// Shows what the controller uses now.
+    void ShowConfiguration();
+
     /// Called when the button was pressed.
     void HandleClick(QPushButton* button, std::size_t button_id,
                      std::function<void(const Common::ParamPackage&)> new_input_setter,
