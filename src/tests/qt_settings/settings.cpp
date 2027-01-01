@@ -2752,6 +2752,15 @@ private slots:
               QStringLiteral("Lichii timed out waiting for graphics query results"));
     }
 
+    void RefusedSubmit() {
+        const nlohmann::json report{{"kind", "crash"}, {"failure", {{"code", "vk_error_unknown"}}}};
+        AutomaticReportView view(report, {}, {}, nullptr);
+        QVERIFY(std::ranges::any_of(view.findChildren<QLabel*>(), [](const auto* label) {
+            return label->text() ==
+                   QStringLiteral("The graphics driver refused work (VK_ERROR_UNKNOWN)");
+        }));
+    }
+
     void MemoryRequestFailed() {
         const auto check = [](const nlohmann::json& memory, const QString& problem) {
             BugReports::SentReport report;
