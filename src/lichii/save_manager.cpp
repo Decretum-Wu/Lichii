@@ -105,6 +105,9 @@ Backups::SaveKey FindSaveOf(const fs::path& save_root, u64 title_id, const std::
         // The game can have made an empty one under its other id.
         Files::Tree tree;
         const bool used = Files::Scan(save.path, tree) || !tree.IsEmpty();
+        if (!used && in_library) {
+            continue;
+        }
         const int rank = (used ? 4 : 1) + (save.key.title_id == in_library) * 2 +
                          (save.key.title_id == title_id);
         if (rank > best_rank) {

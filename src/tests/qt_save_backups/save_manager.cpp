@@ -247,6 +247,9 @@ private slots:
         make(Base + 0x1000, owner, true);
         QCOMPARE(find().title_id, Base | 1);
         QCOMPARE(find().owner, owner);
+        // An empty one under the other id isn't where the game looks.
+        make(Base, owner, false);
+        QCOMPARE(find().title_id, Base | 1);
 
         // The one with progress counts, whatever its id.
         make(Base | 1, owner, false);

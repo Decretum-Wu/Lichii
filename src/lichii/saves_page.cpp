@@ -1202,7 +1202,9 @@ void SavesList::Confirm(const Incoming& backup, const SaveState& now) {
     const auto& key = now.save.key;
     const auto game = SaveManager::Instance()->FindGame(key.title_id);
     const auto tool = ToolName(backup->from.tool);
-    QStringList about{game.in_library ? game.name : GameName(backup->from),
+    // Without an id in the backup, the player chose the game.
+    QStringList about{game.in_library || !backup->from.title_id ? game.name
+                                                                : GameName(backup->from),
                       key.IsShared() ? tr("Shared by all profiles") : ProfileName(key.owner)};
     about.removeAll(QString{});
     QStringList note;
@@ -1246,9 +1248,11 @@ void SavesList::Replace(const Incoming& backup, const SaveState& now) {
         tr("Bringing it in…"),
         [=, folders = SaveManager::Folders(), keep = SaveManager::VersionsToKeep()] {
             *outcome = Console::Import(folders, now.save, *backup, keep);
+            // Also when the page is closed by then.
+            QMetaObject::invokeMethod(SaveManager::Instance(), &SaveManager::Changed,
+                                      Qt::QueuedConnection);
         },
         [this, backup, now, outcome] {
-            emit SaveManager::Instance() -> Changed();
             const auto& error = outcome->error;
             if (error) {
                 const bool folder =
