@@ -66,6 +66,17 @@ struct FramebufferTextureInfo;
 
 class StateTracker;
 
+/// Limits a DrawTexture to the guest scissor and the target's top left. False when nothing is left.
+[[nodiscard]] bool ClipDrawTexture(DrawTextureState& state, const Region2D& dst,
+                                   const Tegra::Engines::Maxwell3D::Regs& regs, bool rescaled);
+
+/// A destination edge of a DrawTexture on the host target. It may be left of or above the target.
+[[nodiscard]] s32 ScaleDrawTextureEdge(s32 edge, bool rescaled);
+
+/// Sets the channel mask and blending of the target a DrawTexture writes.
+void SetDrawTextureBlend(DrawTextureState& state, const Tegra::Engines::Maxwell3D::Regs& regs,
+                         bool integer_target);
+
 class AccelerateDMA : public Tegra::Engines::AccelerateDMAInterface {
 public:
     explicit AccelerateDMA(BufferCache& buffer_cache, TextureCache& texture_cache,
@@ -183,6 +194,7 @@ public:
     void OnBackFrameBoundary() override;
     bool AccelerateConditionalRendering() override;
     bool HasDrawTransformFeedback() override;
+    bool NeedsRestartIndexRebase() const override;
     bool AccelerateSurfaceCopy(const Tegra::Engines::Fermi2D::Surface& src,
                                const Tegra::Engines::Fermi2D::Surface& dst,
                                const Tegra::Engines::Fermi2D::Config& copy_config) override;
@@ -202,6 +214,9 @@ public:
                                    std::array<f32, 2> motion_scale, bool use_history,
                                    std::optional<std::array<u32, 2>> render_region) override;
     VideoCommon::OotNetwork::BypassState* OotNetworkBypass() override;
+    VideoCommon::OotNetwork::BypassState* OotNetworkBypassBack() override {
+        return OcarinaTemporalMayRun() ? nullptr : &oot_network_bypass;
+    }
     Tegra::Engines::AccelerateDMAInterface& AccessAccelerateDMA() override;
     void AccelerateInlineToMemory(GPUVAddr address, size_t copy_size,
                                   std::span<const u8> memory) override;

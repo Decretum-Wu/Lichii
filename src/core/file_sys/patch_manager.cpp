@@ -29,6 +29,7 @@
 #include "core/file_sys/program_metadata.h"
 #include "core/file_sys/registered_cache.h"
 #include "core/file_sys/romfs.h"
+#include "core/file_sys/update_switch.h"
 #include "core/file_sys/vfs/vfs_cached.h"
 #include "core/file_sys/vfs/vfs_layered.h"
 #include "core/file_sys/vfs/vfs_vector.h"
@@ -1118,12 +1119,6 @@ std::vector<std::string> StoredDisabledAddons(u64 title_id, std::vector<std::str
     return unchecked;
 }
 
-bool IsUpdateDisabled(const std::vector<std::string>& disabled, u32 version) {
-    const std::string disabled_key = fmt::format("Update@{}", version);
-    return std::find(disabled.cbegin(), disabled.cend(), disabled_key) != disabled.cend() ||
-           std::find(disabled.cbegin(), disabled.cend(), "Update") != disabled.cend();
-}
-
 namespace {
 
 std::string FormatTitleVersion(u32 version) {
@@ -2005,7 +2000,7 @@ VirtualFile PatchManager::PatchRomFS(const NCA* base_nca, VirtualFile base_romfs
     return romfs;
 }
 
-std::vector<Patch> PatchManager::GetPatches(VirtualFile update_raw) const {
+std::vector<Patch> PatchManager::GetPatches(VirtualFile update_raw, UpdateView update_view) const {
     if (title_id == 0) {
         return {};
     }
@@ -2074,7 +2069,17 @@ std::vector<Patch> PatchManager::GetPatches(VirtualFile update_raw) const {
             }
         }
 
-        if (external_update_patches.size() > 1) {
+        const auto all_updates = content_union->ListEntriesFilterOrigin(
+            std::nullopt, std::nullopt, ContentRecordType::Program, update_tid);
+        const bool show_selected = update_view == UpdateView::Selected;
+        std::optional<SelectedUpdate> selected;
+        if (show_selected && (!external_update_patches.empty() || !all_updates.empty())) {
+            selected = SelectUpdate(GetDisabledAddons());
+            for (auto& patch : external_update_patches) {
+                patch.enabled = selected && selected->entry &&
+                                selected->entry->version == patch.numeric_version;
+            }
+        } else if (external_update_patches.size() > 1) {
             bool found_enabled = false;
             for (auto& patch : external_update_patches) {
                 if (patch.enabled) {
@@ -2090,9 +2095,6 @@ std::vector<Patch> PatchManager::GetPatches(VirtualFile update_raw) const {
         for (auto& patch : external_update_patches) {
             out.push_back(std::move(patch));
         }
-
-        const auto all_updates = content_union->ListEntriesFilterOrigin(
-            std::nullopt, std::nullopt, ContentRecordType::Program, update_tid);
 
         for (const auto& [slot, entry] : all_updates) {
             (void)entry;
@@ -2138,7 +2140,9 @@ std::vector<Patch> PatchManager::GetPatches(VirtualFile update_raw) const {
             const bool update_disabled = std::ranges::find(disabled, patch_name) != disabled.end() ||
                                          std::ranges::find(disabled, "Update") != disabled.end();
 
-            Patch update_patch = {.enabled = !update_disabled,
+            const bool enabled = show_selected ? selected && selected->provider == slot_provider
+                                               : !update_disabled;
+            Patch update_patch = {.enabled = enabled,
                                   .name = patch_name,
                                   .version = version_str,
                                   .type = PatchType::Update,

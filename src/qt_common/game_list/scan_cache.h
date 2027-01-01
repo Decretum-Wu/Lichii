@@ -14,6 +14,7 @@
 #include <QSaveFile>
 #include <QStringList>
 
+#include "common/fs/host_path.h"
 #include "core/loader/loose_metadata.h"
 
 namespace GameListScanCache {
@@ -32,7 +33,7 @@ inline QString ToString(const std::filesystem::path& path) {
 
 inline std::optional<Stamp> ReadStamp(const QString& path) {
     namespace fs = std::filesystem;
-    const fs::path native{path.toStdU16String()};
+    const auto native = Common::FS::NativePath(fs::path{path.toStdU16String()});
     std::error_code ec;
     const auto status = fs::status(native, ec);
     if (ec || (!fs::is_regular_file(status) && !fs::is_directory(status))) {
@@ -50,11 +51,19 @@ inline std::optional<Stamp> ReadStamp(const QString& path) {
     return Stamp{size, static_cast<qint64>(modified.time_since_epoch().count())};
 }
 
+// QFileSystemWatcher on macOS reports NFC paths, while library paths can keep on-disk NFD names.
+inline QString PathKey(const QString& path) {
+    return QDir::cleanPath(path).normalized(QString::NormalizationForm_C);
+}
+
 inline bool InDirectory(const QString& path, const QString& directory) {
-    if (path == directory) {
+    const QString path_key = PathKey(path);
+    const QString directory_key = PathKey(directory);
+    if (path_key == directory_key) {
         return true;
     }
-    return path.startsWith(directory.endsWith(u'/') ? directory : QString(directory + u'/'));
+    return path_key.startsWith(directory_key.endsWith(u'/') ? directory_key
+                                                            : QString(directory_key + u'/'));
 }
 
 inline QStringList LooseMetadataDirectories(const QString& path) {
@@ -259,7 +268,7 @@ struct Cache {
 
 private:
     static constexpr quint32 MAGIC = 0x4c58474c;
-    static constexpr quint32 VERSION = 6;
+    static constexpr quint32 VERSION = 7;
     static constexpr qint64 MAX_SIZE = 128 * 1024 * 1024;
 };
 

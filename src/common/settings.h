@@ -1156,6 +1156,8 @@ struct Values {
                                            Category::Network};
     SwitchableSetting<bool> airplane_mode{
         linkage, true, "airplane_mode", Category::Network, Specialization::Default, true, true};
+    SwitchableSetting<bool> block_game_network{linkage, false, "block_game_network",
+                                               Category::Network};
     Setting<bool> lan_play{linkage, false, "lan_play", Category::Network};
     Setting<bool> nextendo_enabled{linkage, false, "nextendo_enabled", Category::Network};
     // Replaces the current user's nickname and icon with the Nextendo account's.
@@ -1321,5 +1323,16 @@ void RestoreGlobalState(bool is_powered_on);
 
 bool IsConfiguringGlobal();
 void SetConfiguringGlobal(bool is_global);
+
+class ConfiguringGlobalScope {
+public:
+    explicit ConfiguringGlobalScope(bool is_global);
+    ~ConfiguringGlobalScope();
+    ConfiguringGlobalScope(const ConfiguringGlobalScope&) = delete;
+    ConfiguringGlobalScope& operator=(const ConfiguringGlobalScope&) = delete;
+
+private:
+    const bool previous;
+};
 
 } // namespace Settings

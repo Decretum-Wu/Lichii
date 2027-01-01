@@ -1128,37 +1128,27 @@ public:
 #else
         fd = memfd_create("HostMemory", 0);
 #endif
-        bool use_anon = false;
-#ifdef HAS_NCE
+        // Fastmem aliases must share a valid, sized backing object. A private anonymous
+        // backing cannot be mirrored through Map(). Let HostMemory use its non-fastmem
+        // fallback instead, and leave the descriptor owned by Release() on failure.
         if (fd < 0) {
-#else
-        if (fd <= 0) {
-#endif
             LOG_WARNING(Common_Memory, "memfd_create: {}", strerror(errno));
-            use_anon = true;
-        }
-        if (!use_anon) {
-            // Defined to extend the file with zeros
-            int ret = ftruncate(fd, backing_size);
-            if (ret != 0) {
-                LOG_WARNING(Common_Memory, "ftruncate: {} (likely out-of-emory)", strerror(errno));
-                use_anon = true;
-            }
-        }
-        if (use_anon) {
-#ifdef HAS_NCE
             return false;
-#else
-            LOG_WARNING(Common_Memory, "Using private mappings instead of shared ones");
-            backing_base = static_cast<u8*>(mmap(nullptr, backing_size, PROT_READ | PROT_WRITE, MAP_ANONYMOUS | MAP_PRIVATE | MAP_NOCORE, -1, 0));
-            if (fd > 0) {
-                fd = -1;
-                close(fd);
-            }
-#endif
-        } else {
-            backing_base = static_cast<u8*>(mmap(nullptr, backing_size, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_NOCORE, fd, 0));
         }
+        // Defined to extend the file with zeros.
+        off_t requested_size = static_cast<off_t>(backing_size);
+        if (allocation_test_control) {
+            ++allocation_test_control->posix_backing_resize_attempts;
+            if (allocation_test_control->fail_posix_backing_resize) {
+                requested_size = -1;
+            }
+        }
+        if (ftruncate(fd, requested_size) != 0) {
+            LOG_WARNING(Common_Memory, "ftruncate: {} (likely out-of-memory)", strerror(errno));
+            return false;
+        }
+        backing_base = static_cast<u8*>(mmap(nullptr, backing_size, PROT_READ | PROT_WRITE,
+                                             MAP_SHARED | MAP_NOCORE, fd, 0));
         if (backing_base == MAP_FAILED) {
             LOG_CRITICAL(HW_Memory, "mmap failed: {}", strerror(errno));
             return false;
@@ -1209,7 +1199,7 @@ public:
                 return nullptr;
             }
         }
-        auto* ptr = mmap(nullptr, size, PROT_READ | PROT_WRITE, MAP_ANONYMOUS | MAP_PRIVATE, -1, 0);
+        auto* ptr = mmap(nullptr, size, PROT_READ | PROT_WRITE, MAP_ANONYMOUS | MAP_PRIVATE | MAP_NOCORE, -1, 0);
         if (ptr == MAP_FAILED) {
             LOG_CRITICAL(HW_Memory, "Failed to allocate fallback buffer with size {:#x}, {}", size, strerror(errno));
             return nullptr;
@@ -1246,8 +1236,8 @@ public:
         if (True(perms & MemoryPermission::Execute))
             prot_flags |= PROT_EXEC;
 #endif
-        int flags = (fd >= 0 ? MAP_SHARED : MAP_PRIVATE) | MAP_FIXED;
-        void* ret = mmap(virtual_base + virtual_offset, length, prot_flags, flags, fd, host_offset);
+        void* ret = mmap(virtual_base + virtual_offset, length, prot_flags, MAP_SHARED | MAP_FIXED,
+                         fd, host_offset);
         ASSERT_MSG(ret != MAP_FAILED, "mmap: {} {}", strerror(errno), fd);
     }
 
@@ -1454,6 +1444,11 @@ private:
 
 #endif // ^^^ POSIX ^^^
 
+namespace {
+/// Guest memory in a private fallback buffer, whose bytes are counted as private instead.
+std::atomic<u32> g_fallback_guest_memory{};
+} // namespace
+
 HostMemory::HostMemory(size_t backing_size_, size_t virtual_size_)
     : backing_size(allocation_test_control ? allocation_test_control->backing_size : backing_size_)
     , virtual_size(allocation_test_control ? allocation_test_control->virtual_size : virtual_size_)
@@ -1495,15 +1490,20 @@ HostMemory::HostMemory(size_t backing_size_, size_t virtual_size_)
         }
     }
 #endif
+    if (fallback_buffer && backing_base != nullptr) {
+        g_fallback_guest_memory.fetch_add(1, std::memory_order_relaxed);
+    }
 }
 
 HostMemory::~HostMemory() {
 #ifdef _WIN32
     if (fallback_buffer && backing_base) {
+        g_fallback_guest_memory.fetch_sub(1, std::memory_order_relaxed);
         VirtualFree(backing_base, 0, MEM_RELEASE);
     }
 #else
     if (fallback_buffer && backing_base) {
+        g_fallback_guest_memory.fetch_sub(1, std::memory_order_relaxed);
         munmap(backing_base, backing_size);
     }
 #endif
@@ -2062,17 +2062,29 @@ u64 HostMemory::RefusedCommits() noexcept {
     return g_refused_commits.load(std::memory_order_relaxed);
 }
 
-u64 HostMemory::SharedGuestBytes() noexcept {
+std::optional<u64> HostMemory::SharedGuestBytes() noexcept {
 #ifdef _WIN32
     const u64 all = g_section_bytes.load(std::memory_order_relaxed);
+    if (all == 0 && g_fallback_guest_memory.load(std::memory_order_relaxed) != 0) {
+        return std::nullopt;
+    }
     return all - (std::min)(all, UncommittedGuestBytes());
 #elif defined(__linux__)
     // The blocks of a file in memory are the pages it holds.
-    struct stat file;
     const int fd = g_guest_file.load(std::memory_order_relaxed);
-    return fd >= 0 && fstat(fd, &file) == 0 ? static_cast<u64>(file.st_blocks) * 512 : 0;
+    if (fd < 0) {
+        if (g_fallback_guest_memory.load(std::memory_order_relaxed) != 0) {
+            return std::nullopt;
+        }
+        return 0;
+    }
+    struct stat file;
+    if (fstat(fd, &file) != 0) {
+        return std::nullopt;
+    }
+    return static_cast<u64>(file.st_blocks) * 512;
 #else
-    return 0;
+    return std::nullopt;
 #endif
 }
 

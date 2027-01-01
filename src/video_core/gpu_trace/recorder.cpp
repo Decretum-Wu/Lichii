@@ -384,10 +384,14 @@ bool Snapshot(Recorder& r, Core::System& system) {
         r.writer->WritePod(RecordType::Channel,
                            ChannelRecord{channel->bind_id,
                                          static_cast<u32>(channel->memory_manager->GetID()),
-                                         channel->program_id});
+                                         channel->program_id,
+                                         channel->maxwell_process ? 1U : 0U});
         r.channels.insert(channel->bind_id);
         StateAccess::CaptureChannel(*r.writer, *channel);
-        any_channel = channel.get();
+        // The macro RAM is shared: any channel that has it will do. A Switch 1 applet's has none.
+        if (any_channel == nullptr || channel->UsesAmpere()) {
+            any_channel = channel.get();
+        }
     }
     StateAccess::CaptureGlobals(*r.writer, any_channel, system.Host1x().GetSyncpointManager());
     r.writer->Write(RecordType::SnapshotEnd, std::span<const u8>{});
@@ -463,7 +467,7 @@ RecorderStatus GetRecorderStatus() {
     };
 }
 
-void NoteCpuWrite(const u8* pointer, size_t size) {
+void NoteCpuWriteSlow(const u8* pointer, size_t size) {
     if (!g_recording.load(std::memory_order_relaxed) || size == 0) {
         return;
     }

@@ -47,8 +47,8 @@
 #include "core/file_sys/common_funcs.h"
 #include "core/file_sys/content_archive.h"
 #include "core/file_sys/control_metadata.h"
-#include "core/file_sys/patch_manager.h"
 #include "core/file_sys/program_metadata.h"
+#include "core/file_sys/update_switch.h"
 #include "core/file_sys/vfs/vfs_offset.h"
 
 namespace FileSys {
@@ -856,6 +856,7 @@ NupContainer::NupContainer(VirtualFile file_, std::size_t memory_cache_cap,
     cache->spill_dir = spill_dir_.empty()
                            ? Common::FS::GetEdenPath(Common::FS::EdenPath::CacheDir) / "nup"
                            : std::move(spill_dir_);
+    cache->spill_dir = Common::FS::NativePath(cache->spill_dir, Common::FS::PathUsage::Tree);
     static std::once_flag sweep;
     std::call_once(sweep, [dir = cache->spill_dir] { RemoveSpillsOfEndedRuns(dir); });
     if (file == nullptr) {
@@ -987,6 +988,8 @@ bool NupContainer::Parse() {
     }
 
     files.resize(header.file_count);
+    u64 mismatched = 0;
+    std::size_t first_mismatched = 0;
     for (u64 i = 0; i < header.file_count; ++i) {
         FileRecord record{};
         std::memcpy(&record, base + pos, sizeof(record));
@@ -1009,6 +1012,19 @@ bool NupContainer::Parse() {
         files[i].extent_offset = record.extent_offset;
         files[i].extent_size = record.extent_size;
         files[i].codec = record.codec;
+        // A raw file is stored as is, so its extent should be exactly its size (the writer aligns
+        // where an extent starts, not its length). The extent lies in the file and OpenFile reads
+        // it whole, so the game can still run; VerifyIntegrity refuses it.
+        if (record.codec == CodecRaw && record.size != record.extent_size && mismatched++ == 0) {
+            first_mismatched = i;
+        }
+    }
+    if (mismatched != 0) {
+        const FileNode& first = files[first_mismatched];
+        LOG_WARNING(Loader,
+                    "NUP: {} uncompressed files record a size other than their stored length, the "
+                    "first {} ({} bytes, {} stored). Using the stored length.",
+                    mismatched, first.name, first.size, first.extent_size);
     }
 
     children.resize(children_bytes / sizeof(u32));
@@ -1025,6 +1041,7 @@ bool NupContainer::Parse() {
         return false;
     }
 
+    ResolveSiblingRomFS();
     for (auto& package : packages) {
         if (!ParseMeta(package)) {
             status = Loader::ResultStatus::ErrorNUPBadFormat;
@@ -1083,6 +1100,103 @@ bool NupContainer::ValidateDirTree() const {
         }
     }
     return true;
+}
+
+void NupContainer::ResolveSiblingRomFS() {
+    // Some packers record program/<index>/exefs of a Switch 2 Edition but not the romfs next to it.
+    // Updates pointing at one of those program paths already mount the sibling through
+    // embedded_program_path in SelectProgram.
+    const auto is_embedded_update = [this](const PackageInfo& package) {
+        if (package.kind != PackageKind::Update || package.exefs_dir == NoDir) {
+            return false;
+        }
+        for (const auto path : EditionProgramPaths) {
+            if (FindSubdirectoryIndex(package.root_dir, fmt::format("{}/exefs", path)) ==
+                package.exefs_dir) {
+                return true;
+            }
+        }
+        return false;
+    };
+    const auto sibling_romfs = [this](std::span<const u32> siblings)
+        -> std::pair<bool, std::optional<u32>> {
+        std::optional<u32> exact;
+        bool ambiguous = false;
+        for (const u32 child : siblings) {
+            if (child >= dirs.size() || dirs[child].name != "romfs") {
+                continue;
+            }
+            if (!exact) {
+                exact = child;
+            } else if (*exact != child) {
+                ambiguous = true;
+            }
+        }
+        if (ambiguous || exact) {
+            return {ambiguous, exact};
+        }
+        std::optional<u32> folded;
+        for (const u32 child : siblings) {
+            if (child >= dirs.size() || Common::ToLower(dirs[child].name) != "romfs") {
+                continue;
+            }
+            if (!folded) {
+                folded = child;
+            } else if (*folded != child) {
+                ambiguous = true;
+            }
+        }
+        return {ambiguous, folded};
+    };
+    for (auto& package : packages) {
+        if (package.kind == PackageKind::Addon || package.exefs_dir == NoDir ||
+            package.romfs_dir != NoDir || is_embedded_update(package)) {
+            continue;
+        }
+        std::optional<u32> resolved;
+        bool ambiguous = false;
+        bool found_parent = false;
+        std::vector<u8> visited(dirs.size(), 0);
+        std::vector<u32> stack{package.root_dir};
+        while (!stack.empty()) {
+            const u32 parent = stack.back();
+            stack.pop_back();
+            if (visited[parent]) {
+                continue;
+            }
+            visited[parent] = 1;
+            const auto siblings =
+                std::span{children}.subspan(dirs[parent].first_child, dirs[parent].child_count);
+            bool holds_exefs = false;
+            for (const u32 child : siblings) {
+                if (child >= dirs.size()) {
+                    continue;
+                }
+                if (child == package.exefs_dir) {
+                    holds_exefs = true;
+                } else {
+                    stack.push_back(child);
+                }
+            }
+            if (!holds_exefs) {
+                continue;
+            }
+            found_parent = true;
+            const auto [parent_ambiguous, romfs] = sibling_romfs(siblings);
+            if (parent_ambiguous || !romfs) {
+                ambiguous = true;
+                continue;
+            }
+            if (!resolved) {
+                resolved = *romfs;
+            } else if (*resolved != *romfs) {
+                ambiguous = true;
+            }
+        }
+        if (found_parent && !ambiguous && resolved) {
+            package.romfs_dir = *resolved;
+        }
+    }
 }
 
 bool NupContainer::ParseMeta(PackageInfo& package) {
@@ -1370,10 +1484,13 @@ std::optional<NupContainer::ProgramSelection> NupContainer::SelectProgram(
             return select_base();
         }
         if (update_metadata.IsSwitch2()) {
+            // A Switch 2 Edition program keeps the base's slot (index 0) or uses program index 1.
+            const u64 switch1_executable = GetSwitch1ApplicationID(executable_id);
             const bool matching_edition =
                 (!have_base_metadata || !base_metadata.IsSwitch2()) && (base_id >> 56) == 0x01 &&
-                base_id == GetBaseTitleID(base_id) && (executable_id >> 56) == 0x04 &&
-                GetSwitch1ApplicationID(executable_id) == base_id + 1;
+                IsApplicationTitleID(base_id) && base_id == GetBaseTitleID(base_id) &&
+                (executable_id >> 56) == 0x04 &&
+                (switch1_executable == base_id || switch1_executable == base_id + 1);
             // A base packed without an ExeFS or NPDM has title ID 0 and claims no program.
             const bool base_claims_no_program = !base_exefs && base_id == 0;
             if (base && !base_claims_no_program && executable_id != base_id && !matching_edition) {
@@ -1631,12 +1748,8 @@ VirtualDir NupContainer::GetPackageDir(std::size_t package_index) {
     return BuildPackageDir(packages[package_index].root_dir, false);
 }
 
-std::optional<u32> NupContainer::FindPackageSubdirectoryIndex(std::size_t package_index,
-                                                              std::string_view path) const {
-    if (status != Loader::ResultStatus::Success || package_index >= packages.size()) {
-        return std::nullopt;
-    }
-    u32 index = packages[package_index].root_dir;
+std::optional<u32> NupContainer::FindSubdirectoryIndex(u32 root, std::string_view path) const {
+    u32 index = root;
     while (!path.empty()) {
         const auto separator = path.find('/');
         const auto name = path.substr(0, separator);
@@ -1662,6 +1775,14 @@ std::optional<u32> NupContainer::FindPackageSubdirectoryIndex(std::size_t packag
         path.remove_prefix(separator + 1);
     }
     return std::nullopt;
+}
+
+std::optional<u32> NupContainer::FindPackageSubdirectoryIndex(std::size_t package_index,
+                                                              std::string_view path) const {
+    if (status != Loader::ResultStatus::Success || package_index >= packages.size()) {
+        return std::nullopt;
+    }
+    return FindSubdirectoryIndex(packages[package_index].root_dir, path);
 }
 
 VirtualDir NupContainer::GetPackageSubdirectory(std::size_t package_index, std::string_view path) {

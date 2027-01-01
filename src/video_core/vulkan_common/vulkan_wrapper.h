@@ -281,6 +281,7 @@ struct DeviceDispatch : InstanceDispatch {
     PFN_vkCmdSetDepthTestEnableEXT vkCmdSetDepthTestEnableEXT{};
     PFN_vkCmdSetDepthWriteEnableEXT vkCmdSetDepthWriteEnableEXT{};
     PFN_vkCmdSetPrimitiveRestartEnableEXT vkCmdSetPrimitiveRestartEnableEXT{};
+    PFN_vkCmdSetPrimitiveRestartIndexEXT vkCmdSetPrimitiveRestartIndexEXT{};
     PFN_vkCmdSetRasterizerDiscardEnableEXT vkCmdSetRasterizerDiscardEnableEXT{};
     PFN_vkCmdSetAlphaToCoverageEnableEXT vkCmdSetAlphaToCoverageEnableEXT{};
     PFN_vkCmdSetAlphaToOneEnableEXT vkCmdSetAlphaToOneEnableEXT{};
@@ -726,10 +727,9 @@ public:
           allocation{allocation_}, dld{&dld_} {}
     Image() = default;
 
-    /// True for an image created without memory (an unbacked sparse image).
-#ifdef LICHII_ENABLE_VTX_HLE
     [[nodiscard]] bool IsDeviceLocal() const noexcept;
-#endif
+
+    /// True for an image created without memory (an unbacked sparse image).
     bool IsUnbacked() const noexcept {
         return handle != VK_NULL_HANDLE && allocation == VK_NULL_HANDLE;
     }
@@ -1771,6 +1771,11 @@ public:
 
     void SetPrimitiveRestartEnableEXT(bool enable) const noexcept {
         dld->vkCmdSetPrimitiveRestartEnableEXT(handle, enable ? VK_TRUE : VK_FALSE);
+    }
+
+    // Adapted from Eglantine src/video_core/vulkan_common/vulkan_wrapper.h at d8eb780f8a (kraibse).
+    void SetPrimitiveRestartIndexEXT(u32 index) const noexcept {
+        dld->vkCmdSetPrimitiveRestartIndexEXT(handle, index);
     }
 
     void SetRasterizerDiscardEnableEXT(bool enable) const noexcept {
