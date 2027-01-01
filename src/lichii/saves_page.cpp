@@ -1065,7 +1065,10 @@ void SavesList::ReadIncoming(const Console::Found& found) {
             } else if (Ask(this, {.icon = QStringLiteral("warning-circle"),
                                   .tint = Color::Warning(),
                                   .title = tr("Lichii can't use this backup"),
-                                  .text = SaveManager::Explain(*error),
+                                  .text = error->code == ErrorCode::Damaged
+                                              ? tr("It is damaged or has a password. Copy it from "
+                                                   "the card again, or choose another backup.")
+                                              : SaveManager::Explain(*error),
                                   .safe = tr("None of your saves changed."),
                                   .choices = {tr("Choose again"), tr("Cancel")}}) == 0) {
                 BringIn();
@@ -1118,8 +1121,9 @@ void SavesList::ChooseGame(const Incoming& backup) {
         const int index =
             Pick(this,
                  {.title = tr("Which game is this save from?"),
-                  .text = tr("%1 doesn't say. With the wrong game, the save doesn't work.")
-                              .arg(PathText(from.path))},
+                  .text = tr("“%1” doesn't say. With the wrong game, the save doesn't work.")
+                              .arg(QString::fromStdString(
+                                  Common::FS::PathToUTF8String(from.path.filename())))},
                  choices);
         if (index < 0) {
             return;
@@ -1896,18 +1900,16 @@ void SaveDetails::ChooseCopyFolder() {
         [this, copy](const Outcome&) {
             const auto& error = copy->error;
             if (copy->target.folder.empty()) {
-                if (Ask(this,
-                        {.icon = QStringLiteral("info"),
-                         .tint = Color::Info(),
-                         .title = tr("Make a backup in JKSV first"),
-                         .text = tr("JKSV has no folder for %1 on this card yet. Put the card "
-                                    "in your Switch, open JKSV and back up the save of this "
-                                    "game. Then try again.")
-                                     .arg(name),
-                         .safe = tr("You also need that backup to go back to the save that is "
-                                    "on your Switch now."),
-                         .choices = {tr("Choose again"), tr("Cancel")},
-                         .width = 480}) == 0) {
+                if (Ask(this, {.icon = QStringLiteral("info"),
+                               .tint = Color::Info(),
+                               .title = tr("Make a backup in JKSV first"),
+                               .text = tr("JKSV has no folder for %1 on this card yet. Put the "
+                                          "card in your Switch, open JKSV and back up the save of "
+                                          "this game. Then try again. With that backup you can "
+                                          "also go back to the save that is on your Switch now.")
+                                           .arg(name),
+                               .choices = {tr("Choose again"), tr("Cancel")},
+                               .width = 480}) == 0) {
                     ChooseCopyFolder();
                 }
                 return;
