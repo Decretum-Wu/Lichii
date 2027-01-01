@@ -3670,10 +3670,17 @@ NativeDrawAction PipelineCache::EvaluatePendingDrawAction(
         native ? mode != NativePendingMode::Wait && regs.zeta_enable != 0 &&
                      regs.depth_test_enable != 0 && has_target_history()
                : regs.zeta_enable != 0;
+    // A draw with rasterization disabled exists for its vertex-stage side effects, and one that
+    // writes storage, images or transform feedback changes data later draws read. Skipping it
+    // while its pipeline builds loses that data for the session: Super Mario Party Jamboree's
+    // vertex allocation passes stretch character meshes when one is dropped.
+    const bool side_effects = DrawHasPersistentSideEffects(
+        regs.rasterize_enable != 0, regs.transform_feedback_enabled != 0,
+        pipeline != nullptr && (pipeline->WritesStorage() || pipeline->WritesImages()));
     // Native draws are judged by the heuristic only when a mode other than Wait is chosen.
     const bool can_discard = CanDiscardPendingDraw(
         native, depth_tested, draw_state.draw_element_count, draw_state.draw_element_count,
-        native && mode != NativePendingMode::Wait);
+        native && mode != NativePendingMode::Wait, side_effects);
     if (!native) {
         return can_discard ? NativeDrawAction::Skip : NativeDrawAction::Wait;
     }
