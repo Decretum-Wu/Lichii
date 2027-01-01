@@ -629,6 +629,11 @@ target_link_libraries(syncpoint_publication_tests PRIVATE common Catch2::Catch2W
     ${PLATFORM_LIBRARIES} Threads::Threads)
 add_test(NAME syncpoint_publication_tests COMMAND syncpoint_publication_tests)
 
+add_executable(nx2_mapping_allocation_tests video_core/nx2_mapping_allocation.cpp)
+target_link_libraries(nx2_mapping_allocation_tests PRIVATE common Catch2::Catch2WithMain
+    ${PLATFORM_LIBRARIES} Threads::Threads)
+add_test(NAME nx2_mapping_allocation_tests COMMAND nx2_mapping_allocation_tests)
+
 add_executable(discord_ipc_tests
     qt_common/discord_ipc.cpp
     ../qt_common/discord/ipc/discord_ipc.cpp
