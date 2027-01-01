@@ -1399,6 +1399,30 @@ TEST_CASE("Stopping the game ends a read that waits for a NUP member",
     CHECK(ReadMatches(file, content, 1000, 5000));
 }
 
+#if defined(_WIN32) || defined(__linux__)
+TEST_CASE("Stopping the game ends the unpacking of a long run of equal bytes",
+          "[nup][nup-read][nup-seek]") {
+    // All of it is in one chunk of the container.
+    const std::vector<u8> content(std::size_t{32} << 20);
+    const auto backing = std::make_shared<GatedFile>(BuildNup({ZstdMember(content)}));
+    TempDir t;
+    NupContainer nup{backing, std::size_t{1} << 20, t.path};
+    REQUIRE(nup.GetStatus() == Loader::ResultStatus::Success);
+    const auto file = nup.OpenFile(0);
+    backing->gate = 0;
+    std::vector<u8> buffer(5000);
+    std::size_t read = 1;
+    std::thread game{
+        [&] { read = file->Read(buffer.data(), buffer.size(), content.size() - 5000); }};
+    backing->WaitUntilReached();
+    nup.CancelReads();
+    backing->Open();
+    game.join();
+    CHECK(read == 0);
+    CHECK(SpillBytes(t.path) < content.size() / 2);
+}
+#endif
+
 TEST_CASE("A zstd frame reads the same in place as decoded", "[nup][nup-read][nup-seek]") {
     using FileSys::ZstdSeekReader;
     const std::array levels{-5, 1, 3, 9, 19};
@@ -1413,6 +1437,8 @@ TEST_CASE("A zstd frame reads the same in place as decoded", "[nup][nup-read][nu
                               round % 3 == 0 ? std::size_t{1} << 20 : std::size_t{64} << 20};
         REQUIRE(reader.BuildIndex({}, 1 + round % 4, false) == ZstdSeekReader::State::Ready);
         REQUIRE(SeekReadsMatch(reader, content, round, 60));
+        reader.SetCacheBytes(300000);
+        REQUIRE(SeekReadsMatch(reader, content, round + 100, 20));
         std::vector<u8> all(content.size() + 10);
         REQUIRE(reader.Read(0, all) == content.size());
         all.resize(content.size());

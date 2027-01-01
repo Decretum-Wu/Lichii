@@ -60,6 +60,9 @@ public:
 
     State GetState() const;
 
+    /// Changes how much decoded data is kept, and drops what is past that.
+    void SetCacheBytes(std::size_t bytes);
+
     /// Bytes of the extent the index found in compressed blocks.
     u64 CompressedBytes() const;
 
@@ -108,6 +111,8 @@ private:
 
     Bytes CachedBlock(u32 index);
     void InsertBlock(u32 index, const Bytes& data);
+    /// Needs cache_mutex.
+    void EvictBlocks();
     Bytes GetBlock(u32 index);
     Bytes LoadPlain(u32 index);
     Bytes DecodeCompressed(u32 index, const LocalBlocks& local);

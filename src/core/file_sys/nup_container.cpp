@@ -448,6 +448,19 @@ struct NupDecompressCache {
     u64 spill_reserved{};
     u64 spill_outstanding{};
     std::atomic<bool> cancelled{};
+    std::vector<std::weak_ptr<ZstdSeekReader>> seeks;
+
+    /// Adds a reader in place and divides the memory for decoded blocks among those that are left.
+    void AddSeek(const std::shared_ptr<ZstdSeekReader>& seek) {
+        std::scoped_lock lock{mutex};
+        std::erase_if(seeks, [](const auto& other) { return other.expired(); });
+        seeks.push_back(seek);
+        for (const auto& entry : seeks) {
+            if (const auto other = entry.lock()) {
+                other->SetCacheBytes(ZstdSeekReader::DefaultCacheBytes / seeks.size());
+            }
+        }
+    }
 
     ~NupDecompressCache() {
         CancelReads();
@@ -694,8 +707,9 @@ private:
     /// The member's reader in place, if it has one or `start` asks for it.
     std::shared_ptr<ZstdSeekReader> InPlaceReader(NupMember& member, bool start, u64 offset,
                                                   u64 length) const {
-        std::scoped_lock lock{member.mutex};
-        if (member.seek || !start || member.failed || cache->cancelled) {
+        std::unique_lock lock{member.mutex};
+        if (member.seek || !start || member.failed || cache->cancelled ||
+            member.decoded.load(std::memory_order_relaxed) >= uncompressed_size) {
             return member.seek;
         }
         LOG_INFO(
@@ -715,7 +729,10 @@ private:
         member.worker = std::jthread{
             [file = std::make_unique<const NupVfsFile>(*this, *cache), &member,
              seek = member.seek](std::stop_token stop) { file->RunWorker(member, *seek, stop); }};
-        return member.seek;
+        const auto seek = member.seek;
+        lock.unlock();
+        cache->AddSeek(seek);
+        return seek;
     }
 
     void RunWorker(NupMember& member, ZstdSeekReader& seek, std::stop_token stop) const {
@@ -751,6 +768,9 @@ private:
             }
             LOG_INFO(Loader, "NUP: unpacked {}% of {} after {} ms", tenth * 10, name, elapsed());
         }
+        // Every read now takes the unpacked file.
+        std::scoped_lock lock{member.mutex};
+        member.seek.reset();
     }
 
     /// Decodes the member up to `target` bytes one step at a time, waiting while another thread
@@ -873,6 +893,11 @@ private:
         ZSTD_inBuffer in{input.data(), chunk, 0};
         bool flush = false;
         while (in.pos < in.size || flush) {
+            // One chunk of a long run of equal bytes can unpack to gigabytes. Nothing decodes this
+            // member after a cancel, so the rest of the chunk may be dropped.
+            if (cache->cancelled) {
+                return DecodeStepResult::RetryableFailure;
+            }
             ZSTD_outBuffer out =
                 spilled
                     ? ZSTD_outBuffer{output.data(), output.size(), 0}

@@ -988,6 +988,16 @@ void ZstdSeekReader::InsertBlock(u32 index, const Bytes& data) {
     lru.emplace_front(index, data);
     cached.emplace(index, lru.begin());
     cached_bytes += data->size();
+    EvictBlocks();
+}
+
+void ZstdSeekReader::SetCacheBytes(std::size_t bytes) {
+    std::scoped_lock lock{cache_mutex};
+    cache_bytes = bytes;
+    EvictBlocks();
+}
+
+void ZstdSeekReader::EvictBlocks() {
     while (cached_bytes > cache_bytes && !lru.empty()) {
         cached_bytes -= lru.back().second->size();
         cached.erase(lru.back().first);
