@@ -12,6 +12,7 @@
 #include "common/scratch_buffer.h"
 #include "common/settings.h"
 #include "core/core.h"
+#include "core/crypto/ncz_decompressor.h"
 #include "core/file_sys/common_funcs.h"
 #include "core/file_sys/errors.h"
 #include "core/file_sys/fssystem/fs_i_storage.h"
@@ -60,124 +61,126 @@ Result IStorage::Read(GuestOutBuffer out_bytes, s64 offset, s64 length) {
 
     const auto past_end = backend->DescribeReadPastEnd(start, total);
 
-    if (!past_end.chunkable) {
-        Common::ScratchBuffer<u8> buffer;
-        buffer.resize_destructive(out_bytes.size());
-        if (out_bytes.size() != 0) {
-            out_bytes.Read(0, std::span<u8>{buffer.data(), out_bytes.size()});
-        }
-        const u64 read = backend->Read(buffer.data(), total, start);
-        if (out_bytes.size() != 0) {
-            out_bytes.Write(0, std::span<const u8>{buffer.data(), out_bytes.size()});
-        }
-        Common::Nx2Activity::NoteGuestRead(read);
-        R_SUCCEED();
-    }
-
-    const auto zero_range = [&](size_t begin, size_t end) {
-        const std::array<u8, 4096> zeros{};
-        for (size_t at = begin; at < end;) {
-            const size_t count = std::min(end - at, zeros.size());
-            out_bytes.Write(at, std::span<const u8>{zeros.data(), count});
-            at += count;
-        }
-    };
-    const auto read_prefix = [&](size_t size) -> u64 {
-        Common::ScratchBuffer<u8> chunk;
-        chunk.resize_destructive(std::min(size, ChunkSize));
-        std::array<u8, 0x200> saved_head{};
-        const size_t head_size =
-            past_end.core_failure_zeroes
-                ? std::min(past_end.core_failure_begin, saved_head.size())
-                : 0;
-        if (head_size != 0) {
-            out_bytes.Read(0, std::span<u8>{saved_head.data(), head_size});
-        }
-        const auto core_failure = [&]() -> u64 {
-            zero_range(past_end.core_failure_begin, past_end.core_failure_end);
-            if (head_size != 0) {
-                out_bytes.Write(0, std::span<const u8>{saved_head.data(), head_size});
+    const Core::Crypto::NczCacheErrorScope cache_error;
+    const u64 delivered = [&]() -> u64 {
+        if (!past_end.chunkable) {
+            Common::ScratchBuffer<u8> buffer;
+            buffer.resize_destructive(out_bytes.size());
+            if (out_bytes.size() != 0) {
+                out_bytes.Read(0, std::span<u8>{buffer.data(), out_bytes.size()});
             }
-            return 0;
+            const u64 read = backend->Read(buffer.data(), total, start);
+            if (out_bytes.size() != 0) {
+                out_bytes.Write(0, std::span<const u8>{buffer.data(), out_bytes.size()});
+            }
+            return read;
+        }
+
+        const auto zero_range = [&](size_t begin, size_t end) {
+            const std::array<u8, 4096> zeros{};
+            for (size_t at = begin; at < end;) {
+                const size_t count = std::min(end - at, zeros.size());
+                out_bytes.Write(at, std::span<const u8>{zeros.data(), count});
+                at += count;
+            }
         };
-        u64 done = 0;
-        while (done < size) {
-            const size_t want = std::min(size - static_cast<size_t>(done), ChunkSize);
-            if (past_end.core_failure_zeroes && done < past_end.core_failure_end &&
-                past_end.core_failure_end < done + want) {
-                const size_t core_len = past_end.core_failure_end - done;
-                const size_t tail_len = want - core_len;
+        const auto read_prefix = [&](size_t size) -> u64 {
+            Common::ScratchBuffer<u8> chunk;
+            chunk.resize_destructive(std::min(size, ChunkSize));
+            std::array<u8, 0x200> saved_head{};
+            const size_t head_size =
+                past_end.core_failure_zeroes
+                    ? std::min(past_end.core_failure_begin, saved_head.size())
+                    : 0;
+            if (head_size != 0) {
+                out_bytes.Read(0, std::span<u8>{saved_head.data(), head_size});
+            }
+            const auto core_failure = [&]() -> u64 {
+                zero_range(past_end.core_failure_begin, past_end.core_failure_end);
+                if (head_size != 0) {
+                    out_bytes.Write(0, std::span<const u8>{saved_head.data(), head_size});
+                }
+                return 0;
+            };
+            u64 done = 0;
+            while (done < size) {
+                const size_t want = std::min(size - static_cast<size_t>(done), ChunkSize);
+                if (past_end.core_failure_zeroes && done < past_end.core_failure_end &&
+                    past_end.core_failure_end < done + want) {
+                    const size_t core_len = past_end.core_failure_end - done;
+                    const size_t tail_len = want - core_len;
+                    out_bytes.Read(static_cast<size_t>(done), std::span<u8>{chunk.data(), want});
+                    const size_t got_core = backend->Read(chunk.data(), core_len,
+                                                          start + static_cast<size_t>(done));
+                    if (got_core < core_len) {
+                        return core_failure();
+                    }
+                    const size_t got_tail = backend->Read(chunk.data() + core_len, tail_len,
+                                                          start + past_end.core_failure_end);
+                    out_bytes.Write(static_cast<size_t>(done),
+                                    std::span<const u8>{chunk.data(), want});
+                    if (got_tail < tail_len) {
+                        return 0;
+                    }
+                    done += want;
+                    continue;
+                }
                 out_bytes.Read(static_cast<size_t>(done), std::span<u8>{chunk.data(), want});
-                const size_t got_core = backend->Read(chunk.data(), core_len,
-                                                      start + static_cast<size_t>(done));
-                if (got_core < core_len) {
+                const size_t got =
+                    backend->Read(chunk.data(), want, start + static_cast<size_t>(done));
+                if (got < want && past_end.zero_all_on_failure) {
+                    zero_range(
+                        0, past_end.failure_zero_end != 0 ? past_end.failure_zero_end : total);
+                    return 0;
+                }
+                if (got < want && past_end.core_failure_zeroes &&
+                    done < past_end.core_failure_end) {
                     return core_failure();
                 }
-                const size_t got_tail = backend->Read(chunk.data() + core_len, tail_len,
-                                                      start + past_end.core_failure_end);
-                out_bytes.Write(static_cast<size_t>(done),
-                                std::span<const u8>{chunk.data(), want});
-                if (got_tail < tail_len) {
-                    return 0;
-                }
-                done += want;
-                continue;
-            }
-            out_bytes.Read(static_cast<size_t>(done), std::span<u8>{chunk.data(), want});
-            const size_t got =
-                backend->Read(chunk.data(), want, start + static_cast<size_t>(done));
-            if (got < want && past_end.zero_all_on_failure) {
-                zero_range(0, past_end.failure_zero_end != 0 ? past_end.failure_zero_end : total);
-                return 0;
-            }
-            if (got < want && past_end.core_failure_zeroes &&
-                done < past_end.core_failure_end) {
-                return core_failure();
-            }
-            out_bytes.Write(static_cast<size_t>(done), std::span<const u8>{chunk.data(), want});
-            if (got < want) {
-                if (past_end.core_failure_zeroes && done >= past_end.core_failure_end) {
-                    return 0;
-                }
-                if (past_end.zero_count_on_empty_read && got == 0) {
-                    return 0;
+                out_bytes.Write(static_cast<size_t>(done), std::span<const u8>{chunk.data(), want});
+                if (got < want) {
+                    if (past_end.core_failure_zeroes && done >= past_end.core_failure_end) {
+                        return 0;
+                    }
+                    if (past_end.zero_count_on_empty_read && got == 0) {
+                        return 0;
+                    }
+                    done += got;
+                    break;
                 }
                 done += got;
-                break;
             }
-            done += got;
-        }
-        return done;
-    };
+            return done;
+        };
 
-    switch (past_end.action) {
-    case FileSys::IStorage::ReadPastEnd::Action::NoWrite:
-        Common::Nx2Activity::NoteGuestRead(past_end.count);
-        break;
-    case FileSys::IStorage::ReadPastEnd::Action::ZeroRange:
-        zero_range(past_end.zero_begin, past_end.zero_end);
-        Common::Nx2Activity::NoteGuestRead(past_end.count);
-        break;
-    case FileSys::IStorage::ReadPastEnd::Action::ReadThenStop: {
-        const u64 got = read_prefix(past_end.read_size);
-        Common::Nx2Activity::NoteGuestRead(past_end.count_read_prefix ? got : past_end.count);
-        break;
-    }
-    case FileSys::IStorage::ReadPastEnd::Action::ReadAndZero:
-        zero_range(past_end.read_size,
-                   past_end.zero_end != 0 ? past_end.zero_end : total);
-        Common::Nx2Activity::NoteGuestRead(read_prefix(past_end.read_size));
-        break;
-    case FileSys::IStorage::ReadPastEnd::Action::Prefix:
-    default:
-        if (total == 0) {
-            u8 dummy{};
-            u8* const pointer = out_bytes.size() > 0 ? &dummy : nullptr;
-            Common::Nx2Activity::NoteGuestRead(backend->Read(pointer, 0, start));
-        } else {
-            Common::Nx2Activity::NoteGuestRead(read_prefix(total));
+        switch (past_end.action) {
+        case FileSys::IStorage::ReadPastEnd::Action::NoWrite:
+            return past_end.count;
+        case FileSys::IStorage::ReadPastEnd::Action::ZeroRange:
+            zero_range(past_end.zero_begin, past_end.zero_end);
+            return past_end.count;
+        case FileSys::IStorage::ReadPastEnd::Action::ReadThenStop: {
+            const u64 got = read_prefix(past_end.read_size);
+            return past_end.count_read_prefix ? got : past_end.count;
         }
-        break;
+        case FileSys::IStorage::ReadPastEnd::Action::ReadAndZero:
+            zero_range(past_end.read_size,
+                       past_end.zero_end != 0 ? past_end.zero_end : total);
+            return read_prefix(past_end.read_size);
+        case FileSys::IStorage::ReadPastEnd::Action::Prefix:
+        default:
+            if (total == 0) {
+                u8 dummy{};
+                u8* const pointer = out_bytes.size() > 0 ? &dummy : nullptr;
+                return backend->Read(pointer, 0, start);
+            }
+            return read_prefix(total);
+        }
+    }();
+    Common::Nx2Activity::NoteGuestRead(delivered);
+    if (const u64 size = cache_error.FailedCacheSize()) {
+        system.GetFileSystemController().NoteNczCacheFailure(size);
+        R_THROW(FileSys::ResultDataCorrupted);
     }
 
     R_SUCCEED();
