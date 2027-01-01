@@ -96,6 +96,9 @@ std::vector<SaveState> ReadSaves(const Backups::Folders& folders, const fs::path
 Backups::SaveKey FindSaveOf(const fs::path& save_root, u64 title_id, const std::string& owner,
                             std::optional<u64> in_library) {
     Backups::SaveKey best{in_library.value_or(title_id), owner};
+    if (in_library == title_id) {
+        return best;
+    }
     int best_rank = 0;
     for (const auto& save : Files::FindSaves(save_root)) {
         if (save.key.owner != owner ||

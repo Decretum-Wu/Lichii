@@ -257,6 +257,9 @@ private slots:
         QCOMPARE(find().title_id, Base);
         make(Base | 1, owner, true);
         QCOMPARE(find().title_id, Base | 1);
+
+        // The games of a collection have such ids too, and each has its own save.
+        QCOMPARE(FindSaveOf(root, Base | 2, owner, Base | 2).title_id, Base | 2);
     }
 };
 

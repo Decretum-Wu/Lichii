@@ -1158,9 +1158,10 @@ void SavesList::ChooseProfile(const Incoming& backup, u64 title_id, bool shared)
     std::optional<u64> in_library;
     if (const auto& list = SaveManager::Instance()->list_library) {
         for (const auto& [id, game] : list()) {
-            if (Files::BaseTitle(id) == Files::BaseTitle(title_id)) {
+            // The games of a collection differ only in the end of their ids.
+            if (id == title_id ||
+                (!in_library && Files::BaseTitle(id) == Files::BaseTitle(title_id))) {
                 in_library = id;
-                break;
             }
         }
     }
