@@ -22,6 +22,7 @@ namespace Service::FileSystem {
 
 class IFile;
 class IDirectory;
+class SaveWrites;
 
 class IFileSystem final : public ServiceFramework<IFileSystem> {
 public:
@@ -59,6 +60,7 @@ public:
 
 private:
     std::unique_ptr<FileSys::Fsa::IFileSystem> backend;
+    std::shared_ptr<SaveWrites> save_writes; ///< Only for a save
     SizeGetter size_getter;
 };
 

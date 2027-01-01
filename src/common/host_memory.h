@@ -88,6 +88,23 @@ public:
     /// reserves its pages, and this commits them: false when Windows is out of commit.
     [[nodiscard]] bool MarkUsed(size_t physical_offset, size_t length);
 
+    /// MarkUsed without the commit, for large allocations, which games often use a part of: on
+    /// Windows each 64 KiB is committed when it is first used.
+    void HandOut(size_t physical_offset, size_t length);
+
+    /// Before the system or a driver gets a pointer into guest memory: commits its pages, as a
+    /// system call fails on one not used yet instead of raising a fault. Does nothing for other
+    /// memory. False when Windows is out of commit and the reserve is gone.
+    [[nodiscard]] bool CommitHostRange(const void* host, size_t length);
+
+    /// Windows: takes the commit that lets a game go on for a while, to finish a save, once Windows
+    /// refuses a page it uses for the first time. Forgets an earlier game's refusal.
+    static void HoldCommitReserve();
+    static void DropCommitReserve();
+    /// Waits until Windows refuses a page a game uses for the first time, and returns the bytes
+    /// asked for. The game has to end then. No value once `stop` is requested.
+    static std::optional<u64> WaitForRefusedTouch(std::stop_token stop);
+
     /// Windows: commits the section pages behind [physical_offset, physical_offset + length), 64
     /// KiB at a time and once each. A committed page can't be decommitted again. Elsewhere, and
     /// when the section was committed whole (no fault handler for it), it does nothing. False
@@ -182,6 +199,13 @@ private:
     /// removed, before it waits for the fault handlers holding it (nullptr: none). Elsewhere it
     /// does nothing.
     static void SetRemoveRangeEnteredForTest(void (*entered)());
+    /// Windows: first touches are refused, as when it is out of commit, until the reserve helps.
+    static void RefuseTouchesForTest(bool refuse);
+#ifdef _WIN32
+    static void NoteRefusedTouch(size_t bytes) noexcept;
+#endif
+    /// Windows: nothing has used this granule yet, so it is zero.
+    [[nodiscard]] bool IsUntouched(size_t granule) const noexcept;
 
     size_t backing_size{};
     size_t virtual_size{};

@@ -33,6 +33,8 @@ A report has these when they are known (`Common::MemoryNumbers`):
 
 A crash reads them while it writes its record. A failed start gives its memory back before it is reported, so `NoteRefused` keeps the numbers of the moment of the refusal. When Windows refuses the game's own memory, the size stays for a later crash in the same game.
 
+Windows commits a game's large allocations as they are used, so it can refuse memory that is already in use. Lichii then writes the record at once (code `guest_memory`), lets the game go on with a small reserve for up to 10 seconds to finish a save, and ends it.
+
 ## How it goes
 
 1. `Common::CrashRecord` keeps one line about the session in memory: the report without its failure.

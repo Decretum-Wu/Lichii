@@ -71,6 +71,7 @@
 
 #include "common/alignment.h"
 #include "common/assert.h"
+#include "common/crash_record.h"
 #include "common/div_ceil.h"
 #include "common/free_region_manager.h"
 #include "common/host_memory.h"
@@ -95,6 +96,7 @@ thread_local HostMemory::AllocationTestControl* HostMemory::allocation_test_cont
 #ifndef _WIN32
 void HostMemory::SetFaultCommitPauseForTest(void (*)()) {}
 void HostMemory::SetRemoveRangeEnteredForTest(void (*)()) {}
+void HostMemory::RefuseTouchesForTest(bool) {}
 #endif
 
 [[maybe_unused]] constexpr size_t PageAlignment = 0x1000;
@@ -151,13 +153,14 @@ constexpr size_t CommitGranule = size_t{1} << 16;
 constexpr size_t FaultSlots = 32;
 
 // The guest memory section is created with SEC_RESERVE: its pages count against the Windows
-// commit limit only once committed, and HostMemory commits them when the kernel hands them out
-// (MarkUsed) or a view maps them (Map). A host access that reaches a page neither did (a path that
-// writes guest memory no kernel allocated) faults in the backing view: the handler commits that
-// 64 KiB and records it. It only touches atomics and makes system calls (no logging, no locks,
-// no allocation: the faulting thread may hold the logger's or the heap's lock); the zero-page pass
-// logs what it recorded later. The counters live in static storage, one set per range slot, so a
-// handler that read a range's stats just before it was released never touches freed memory.
+// commit limit only once committed. Small allocations are committed when the kernel hands them out
+// (MarkUsed), large ones at their first access: it faults in the backing view or in the game's, and
+// the handler commits that 64 KiB. The handler doesn't log or allocate (the faulting thread may
+// hold the logger's or the heap's lock) and takes only the placeholder lock, under which nothing
+// touches guest memory. Windows itself doesn't raise a fault for a page it can't reach: a system
+// call given guest memory fails, so what it gets is committed first (CommitHostRange). The counters
+// live in static storage, one set per range slot, so a handler that read a range's stats just
+// before it was released never touches freed memory.
 struct CommitStats {
     std::atomic<u64> committed_bytes{};
     std::atomic<u64> faults{};        ///< Faults the handler committed
@@ -170,7 +173,19 @@ struct CommitStats {
     std::array<std::atomic<bool>, FaultSlots> ready{};
 };
 
-/// A slot of the fault handler's table: one backing view's range while registered. The fields
+/// What the handler needs of the section a fault is in.
+class FaultSection {
+public:
+    /// The backing offset the game's view maps at this address, if it maps one.
+    virtual std::optional<size_t> BackingOffset(uintptr_t view_address) = 0;
+    /// Commits the 64 KiB around a backing offset, with the reserve when Windows refuses.
+    virtual bool CommitTouched(size_t offset) = 0;
+
+protected:
+    ~FaultSection() = default;
+};
+
+/// A slot of the fault handler's table: one section's views while registered. The fields
 /// change together under a sequence (a seqlock): odd while a registration is written or removed,
 /// even while the fields hold one registration, or none (begin 0). The handler takes the fields
 /// only between two equal even reads of it, so it never mixes the range of one registration with
@@ -182,6 +197,9 @@ struct AddressRange {
     std::atomic<u64> sequence{};
     std::atomic<uintptr_t> begin{};
     std::atomic<uintptr_t> end{};
+    std::atomic<uintptr_t> view_begin{}; ///< The game's view of the same section
+    std::atomic<uintptr_t> view_end{};
+    std::atomic<FaultSection*> section{};
     std::atomic<CommitStats*> stats{};
     std::atomic<u32> in_flight{};
 };
@@ -203,17 +221,23 @@ struct Registration {
     u64 sequence;
     uintptr_t begin;
     uintptr_t end;
+    uintptr_t view_begin;
+    uintptr_t view_end;
+    FaultSection* section;
     CommitStats* stats;
 };
 
 /// Writes a slot's fields as one change (the caller holds g_backing_ranges_mutex).
-void WriteRange(AddressRange& range, uintptr_t begin, uintptr_t end, CommitStats* stats) {
+void WriteRange(AddressRange& range, const Registration& registration) {
     const u64 sequence = range.sequence.load(std::memory_order_relaxed);
     range.sequence.store(sequence + 1, std::memory_order_relaxed);
     std::atomic_thread_fence(std::memory_order_release);
-    range.begin.store(begin, std::memory_order_relaxed);
-    range.end.store(end, std::memory_order_relaxed);
-    range.stats.store(stats, std::memory_order_relaxed);
+    range.begin.store(registration.begin, std::memory_order_relaxed);
+    range.end.store(registration.end, std::memory_order_relaxed);
+    range.view_begin.store(registration.view_begin, std::memory_order_relaxed);
+    range.view_end.store(registration.view_end, std::memory_order_relaxed);
+    range.section.store(registration.section, std::memory_order_relaxed);
+    range.stats.store(registration.stats, std::memory_order_relaxed);
     range.sequence.store(sequence + 2, std::memory_order_release);
 }
 
@@ -229,6 +253,9 @@ std::optional<Registration> ReadRange(const AddressRange& range) {
         .sequence = sequence,
         .begin = range.begin.load(std::memory_order_relaxed),
         .end = range.end.load(std::memory_order_relaxed),
+        .view_begin = range.view_begin.load(std::memory_order_relaxed),
+        .view_end = range.view_end.load(std::memory_order_relaxed),
+        .section = range.section.load(std::memory_order_relaxed),
         .stats = range.stats.load(std::memory_order_relaxed),
     };
     std::atomic_thread_fence(std::memory_order_acquire);
@@ -277,15 +304,16 @@ void ResetStats(CommitStats& stats) {
     }
 }
 
-/// Registers a backing range for the fault handler; returns the counters of its slot, or nullptr
-/// when every slot is taken.
-CommitStats* AddRange(uintptr_t begin, uintptr_t end) {
+/// Registers a section for the fault handler, which fills in its stats; returns the counters of its
+/// slot, or nullptr when every slot is taken.
+CommitStats* AddRange(Registration registration) {
     std::scoped_lock lock{g_backing_ranges_mutex};
     for (size_t i = 0; i < MaxRanges; ++i) {
         auto& range = g_backing_ranges[i];
         if (range.begin.load(std::memory_order_relaxed) == 0) {
             ResetStats(g_backing_stats[i]);
-            WriteRange(range, begin, end, &g_backing_stats[i]);
+            registration.stats = &g_backing_stats[i];
+            WriteRange(range, registration);
             return &g_backing_stats[i];
         }
     }
@@ -325,6 +353,9 @@ void RemoveRange(uintptr_t begin) {
         std::atomic_thread_fence(std::memory_order_release);
         range.begin.store(0, std::memory_order_relaxed);
         range.end.store(0, std::memory_order_relaxed);
+        range.view_begin.store(0, std::memory_order_relaxed);
+        range.view_end.store(0, std::memory_order_relaxed);
+        range.section.store(nullptr, std::memory_order_relaxed);
         range.stats.store(nullptr, std::memory_order_relaxed);
         range.sequence.store(sequence + 2, std::memory_order_release);
     }
@@ -373,17 +404,19 @@ LONG WINAPI ReservedBackingFaultHandler(PEXCEPTION_POINTERS info) {
     const auto address = static_cast<uintptr_t>(record->ExceptionInformation[1]);
     for (auto& range : g_backing_ranges) {
         const std::optional<Registration> registration = ReadRange(range);
-        if (!registration || address < registration->begin || address >= registration->end) {
+        if (!registration) {
             continue;
         }
-        const uintptr_t begin = registration->begin;
-        const uintptr_t end = registration->end;
-        CommitStats* const stats = registration->stats;
-        // Only reads and writes: the backing view is never executable.
+        const bool in_backing = address >= registration->begin && address < registration->end;
+        const bool in_view = address >= registration->view_begin && address < registration->view_end;
+        if (!in_backing && !in_view) {
+            continue;
+        }
+        // Only reads and writes: neither view is ever executable.
         if (access > 1) {
             return EXCEPTION_CONTINUE_SEARCH;
         }
-        // The view stays mapped from here until this returns: RemoveRange waits for the hold.
+        // The views stay mapped from here until this returns: RemoveRange waits for the hold.
         // Nothing from here to the return may fault: an exception unwinding through this frame
         // would skip SlotHold's destructor and leave the slot held for good.
         const SlotHold hold{range, *registration};
@@ -394,9 +427,11 @@ LONG WINAPI ReservedBackingFaultHandler(PEXCEPTION_POINTERS info) {
         if (VirtualQuery(reinterpret_cast<void*>(address), &mbi, sizeof(mbi)) == 0) {
             return EXCEPTION_CONTINUE_SEARCH;
         }
-        // The address must be in this registration's view: a view mapped at `begin` (the view's
-        // allocation base). The hold keeps it so until the commit or the retry below.
-        if (mbi.Type != MEM_MAPPED || reinterpret_cast<uintptr_t>(mbi.AllocationBase) != begin) {
+        // The address must be in a view of this section. In the backing that is the one mapped at
+        // `begin` (the view's allocation base); the hold keeps it so until the commit or the retry
+        // below. Where the game has nothing mapped, its range holds a placeholder instead.
+        if (mbi.Type != MEM_MAPPED ||
+            (in_backing && reinterpret_cast<uintptr_t>(mbi.AllocationBase) != registration->begin)) {
             return EXCEPTION_CONTINUE_SEARCH;
         }
         if (auto* const pause = g_fault_commit_pause.load(std::memory_order_acquire)) {
@@ -404,29 +439,63 @@ LONG WINAPI ReservedBackingFaultHandler(PEXCEPTION_POINTERS info) {
         }
         if (mbi.State == MEM_COMMIT) {
             // Another thread committed it after the fault: the access succeeds on a retry. Any
-            // other fault on a committed page is a real one.
+            // other fault on a committed page is a real one, or a write trap in the game's view.
             return ProtectionAllows(mbi.Protect, access) ? EXCEPTION_CONTINUE_EXECUTION
                                                           : EXCEPTION_CONTINUE_SEARCH;
         }
         if (mbi.State != MEM_RESERVE) {
             return EXCEPTION_CONTINUE_SEARCH;
         }
-        const uintptr_t granule = begin + ((address - begin) & ~(CommitGranule - 1));
-        const size_t length = (std::min)(CommitGranule, size_t(end - granule));
-        const uintptr_t pc = FaultPc(info->ContextRecord);
-        if (!VirtualAlloc(reinterpret_cast<void*>(granule), length, MEM_COMMIT, PAGE_READWRITE)) {
-            stats->failed_faults.fetch_add(1, std::memory_order_relaxed);
-            RecordFault(*stats, address - begin, pc, true);
+        const std::optional<size_t> offset =
+            in_backing ? std::optional<size_t>{address - registration->begin}
+                       : registration->section->BackingOffset(address);
+        if (!offset) {
             return EXCEPTION_CONTINUE_SEARCH;
         }
-        // Not counted in committed_bytes: the granule's bit isn't set here, and the next
-        // CommitBacking over it counts it then.
+        // Always through the backing: a commit through the game's view would make pages that
+        // another thread committed and protected meanwhile writable again.
+        CommitStats* const stats = registration->stats;
+        if (!registration->section->CommitTouched(*offset)) {
+            stats->failed_faults.fetch_add(1, std::memory_order_relaxed);
+            RecordFault(*stats, *offset, FaultPc(info->ContextRecord), true);
+            return EXCEPTION_CONTINUE_SEARCH;
+        }
         stats->faults.fetch_add(1, std::memory_order_relaxed);
-        RecordFault(*stats, address - begin, pc, false);
         return EXCEPTION_CONTINUE_EXECUTION;
     }
     return EXCEPTION_CONTINUE_SEARCH;
 }
+
+/// Commit that Lichii holds while a game runs and gives back piece by piece when Windows refuses
+/// the game's memory, so that the game can finish a save before it is ended. Taken and given back
+/// without a lock. Nothing ever writes to it, so it uses no RAM.
+constexpr size_t ReservePiece = size_t{1} << 20;
+constexpr size_t ReservePieces = 128;
+std::array<std::atomic<void*>, ReservePieces> g_reserve{};
+
+bool GiveBackReservePiece() {
+    for (auto& piece : g_reserve) {
+        if (piece.load(std::memory_order_relaxed) == nullptr) {
+            continue;
+        }
+        if (void* const memory = piece.exchange(nullptr, std::memory_order_acq_rel)) {
+            VirtualFree(memory, 0, MEM_RELEASE);
+            return true;
+        }
+    }
+    return false;
+}
+
+/// Goes up when Windows refuses a first touch, and when a wait for that has to look again.
+std::atomic<u32> g_refusal_signal{};
+/// The refused bytes, or 0 while nothing was refused.
+std::atomic<u64> g_refused_touch{};
+/// When the reserve ran out too (GetTickCount64), or 0.
+std::atomic<u64> g_reserve_gone{};
+/// Tests: first touches are refused while set.
+std::atomic<bool> g_refuse_touches{};
+/// How long threads wait for memory once nothing is left, while the game is being ended.
+constexpr u64 NoMemoryWaitMs = 15'000;
 } // namespace
 
 void HostMemory::SetFaultCommitPauseForTest(void (*pause)()) {
@@ -437,7 +506,11 @@ void HostMemory::SetRemoveRangeEnteredForTest(void (*entered)()) {
     g_remove_range_entered.store(entered, std::memory_order_release);
 }
 
-class HostMemory::Impl {
+void HostMemory::RefuseTouchesForTest(bool refuse) {
+    g_refuse_touches.store(refuse, std::memory_order_relaxed);
+}
+
+class HostMemory::Impl final : public FaultSection {
 public:
     explicit Impl(size_t backing_size_, size_t virtual_size_)
         : backing_size{backing_size_}
@@ -482,11 +555,19 @@ public:
         // section whole instead, as SEC_COMMIT did, and keep its fastmem arena.
         if (!InstallFaultHandler()) {
             LOG_ERROR(HW_Memory, "Couldn't install the guest memory fault handler: committing all {} MiB of this section", backing_size >> 20);
-        } else if (CommitStats* const range_stats = AddRange(reinterpret_cast<uintptr_t>(backing_base), reinterpret_cast<uintptr_t>(backing_base) + backing_size)) {
+        } else if (CommitStats* const range_stats = AddRange({
+                       .sequence = 0,
+                       .begin = reinterpret_cast<uintptr_t>(backing_base),
+                       .end = reinterpret_cast<uintptr_t>(backing_base) + backing_size,
+                       .view_begin = reinterpret_cast<uintptr_t>(virtual_base),
+                       .view_end = reinterpret_cast<uintptr_t>(virtual_base) + virtual_size,
+                       .section = this,
+                       .stats = nullptr,
+                   })) {
             stats = range_stats;
             g_uncommitted_bytes.fetch_add(backing_size, std::memory_order_relaxed);
             CountSection();
-            LOG_INFO(HW_Memory, "Guest memory section reserves {} MiB; pages are committed as the kernel hands them out", backing_size >> 20);
+            LOG_INFO(HW_Memory, "Guest memory section reserves {} MiB; pages are committed as the game uses them", backing_size >> 20);
             return true;
         } else {
             LOG_WARNING(HW_Memory, "{} guest memory sections are already tracked: committing all {} MiB of this one", MaxRanges, backing_size >> 20);
@@ -581,32 +662,117 @@ public:
         return VirtualAlloc(backing_base + offset, length, MEM_COMMIT, PAGE_READWRITE) != nullptr;
     }
 
+    /// Commits the granules of [offset, offset + length) that are not committed yet, each run of
+    /// them with commit(begin, size). Stops at the first run it can't.
+    template <typename F>
+    bool CommitGranules(size_t offset, size_t length, F&& commit) {
+        static_assert((size_t{1} << GranuleShift) == CommitGranule);
+        const size_t last = (offset + length - 1) >> GranuleShift;
+        for (size_t index = offset >> GranuleShift; index <= last;) {
+            if ((granules[index].load(std::memory_order_acquire) & GranuleCommitted) != 0) {
+                ++index;
+                continue;
+            }
+            size_t run_end = index + 1;
+            while (run_end <= last &&
+                   (granules[run_end].load(std::memory_order_acquire) & GranuleCommitted) == 0) {
+                ++run_end;
+            }
+            const size_t begin = index << GranuleShift;
+            const size_t end = (std::min)(run_end << GranuleShift, backing_size);
+            if (!commit(begin, end - begin)) {
+                return false;
+            }
+            // Racing commits of one granule are harmless (committing again does nothing): count it
+            // once.
+            u64 added = 0;
+            for (size_t i = index; i < run_end; ++i) {
+                if ((granules[i].fetch_or(GranuleCommitted, std::memory_order_acq_rel) &
+                     GranuleCommitted) == 0) {
+                    added += (std::min)((i + 1) << GranuleShift, backing_size) - (i << GranuleShift);
+                }
+            }
+            stats->committed_bytes.fetch_add(added, std::memory_order_relaxed);
+            g_uncommitted_bytes.fetch_sub(added, std::memory_order_relaxed);
+            index = run_end;
+        }
+        return true;
+    }
+
+    /// Commits pages that are about to be used and can't be refused any more: with the reserve when
+    /// Windows has nothing left, which also starts to end the game (WaitForRefusedTouch). False once
+    /// the reserve is gone too and waiting didn't help. Runs in the fault handler: no logging, no
+    /// allocation.
+    bool CommitUsed(size_t offset, size_t length) {
+        return CommitGranules(offset, length, [this](size_t begin, size_t size) {
+            while (g_refuse_touches.load(std::memory_order_relaxed) || !Commit(begin, size)) {
+                NoteRefusedTouch(size);
+                if (GiveBackReservePiece()) {
+                    if (g_refuse_touches.load(std::memory_order_relaxed)) {
+                        return Commit(begin, size);
+                    }
+                    continue;
+                }
+                const u64 now = GetTickCount64();
+                u64 gone = 0;
+                if (g_reserve_gone.compare_exchange_strong(gone, now)) {
+                    gone = now;
+                }
+                if (now - gone >= NoMemoryWaitMs) {
+                    CrashRecord::SetOutOfMemory(MemoryNumbers::Refused{
+                        .memory = MemoryNumbers::Refused::Memory::Pc, .bytes = size});
+                    return false;
+                }
+                Sleep(10);
+            }
+            return true;
+        });
+    }
+
+    std::optional<size_t> BackingOffset(uintptr_t view_address) override {
+        const size_t offset = view_address - reinterpret_cast<uintptr_t>(virtual_base);
+        std::scoped_lock lock{placeholder_mutex};
+        const auto it = placeholders.find({offset, offset + 1});
+        if (it == placeholders.end()) {
+            return std::nullopt;
+        }
+        const auto host_pointer_it = placeholder_host_pointers.find(it->lower());
+        if (host_pointer_it == placeholder_host_pointers.end()) {
+            return std::nullopt;
+        }
+        return host_pointer_it->second + (offset - it->lower());
+    }
+
+    bool CommitTouched(size_t offset) override {
+        return CommitUsed(offset & ~(CommitGranule - 1), 1);
+    }
+
     /// Logs the faults the handler recorded since the last call. Only the zero-page pass calls it,
     /// from one thread and without locks held.
     void ReportFaults() {
         const u64 recorded = (std::min<u64>)(stats->recorded.load(std::memory_order_acquire), FaultSlots);
         u64 reported = stats->reported.load(std::memory_order_relaxed);
         while (reported < recorded && stats->ready[reported].load(std::memory_order_acquire)) {
-            LOG_WARNING(HW_Memory, "{} guest memory at backing offset {:#x} on a host fault (pc {:#x})",
-                        stats->failed[reported].load(std::memory_order_relaxed) ? "Failed to commit" : "Committed",
+            LOG_ERROR(HW_Memory, "Failed to commit guest memory at backing offset {:#x} on its first touch (pc {:#x})",
                         stats->offsets[reported].load(std::memory_order_relaxed),
                         stats->pcs[reported].load(std::memory_order_relaxed));
             ++reported;
         }
         stats->reported.store(reported, std::memory_order_relaxed);
-        const u64 faults = stats->faults.load(std::memory_order_relaxed);
-        const u64 failed = stats->failed_faults.load(std::memory_order_relaxed);
-        if (faults + failed != reported_faults) {
-            reported_faults = faults + failed;
-            LOG_WARNING(HW_Memory, "Host faults on reserved guest memory so far: {} committed, {} failed{}",
-                        faults, failed, reported_faults > FaultSlots ? " (only the first 32 are logged)" : "");
+        const u64 committed = stats->committed_bytes.load(std::memory_order_relaxed);
+        constexpr int StepShift = 30;
+        if ((committed >> StepShift) != (reported_bytes >> StepShift)) {
+            reported_bytes = committed;
+            LOG_INFO(HW_Memory, "Guest memory committed: {} MiB, {} first touches", committed >> 20,
+                     stats->faults.load(std::memory_order_relaxed));
         }
     }
 
+    std::atomic<u8>* granules{}; ///< HostMemory's, one per 64 KiB of backing
     bool reserve_only{true};
     bool counted{}; ///< In g_section_bytes
     CommitStats* stats{&g_untracked_stats};
-    u64 reported_faults{}; ///< Faults in the last summary line
+    u64 reported_bytes{}; ///< Committed in the last summary line
 
     ~Impl() {
         Release();
@@ -662,6 +828,7 @@ public:
 
         // Protect within one view without the placeholder lock. Only partial remaps block this
         // path; a failed call drops the shared lock before looking up views under placeholder_mutex.
+        // Windows refuses a range that holds a page not committed yet, and changes none of it.
         DWORD old_flags{};
         {
             std::shared_lock lock{protect_mutex};
@@ -675,6 +842,12 @@ public:
         while (it != end) {
             const size_t offset = (std::max)(it->lower(), virtual_offset);
             const size_t protect_length = (std::min)(it->upper(), virtual_end) - offset;
+            const auto host_pointer_it = placeholder_host_pointers.find(it->lower());
+            if (reserve_only && host_pointer_it != placeholder_host_pointers.end() &&
+                !CommitUsed(host_pointer_it->second + offset - it->lower(), protect_length)) {
+                // Going on without the protection would miss the game's writes: wrong pictures.
+                std::abort();
+            }
             if (!VirtualProtect(virtual_base + offset, protect_length, new_flags, &old_flags)) {
                 LOG_CRITICAL(HW_Memory, "Failed to change virtual memory protect rules");
             }
@@ -858,15 +1031,18 @@ private:
                 UNREACHABLE_MSG("Failed to query protection at {:#x}, error {}", offset,
                                 GetLastError());
             }
-            if (info.State != MEM_COMMIT || info.Protect == 0) {
-                UNREACHABLE_MSG("Expected committed pages at {:#x}, got state {:#x}, protection {:#x}",
+            // A page not committed yet has no protection of its own: it gets read-write, like a
+            // remapped one.
+            const bool untouched = info.State == MEM_RESERVE && info.Type == MEM_MAPPED;
+            if (!untouched && (info.State != MEM_COMMIT || info.Protect == 0)) {
+                UNREACHABLE_MSG("Expected mapped pages at {:#x}, got state {:#x}, protection {:#x}",
                                 offset, info.State, info.Protect);
             }
             const size_t region_end =
                 static_cast<size_t>(static_cast<u8*>(info.BaseAddress) - virtual_base) +
                 info.RegionSize;
             const size_t run_end = (std::min)(region_end, end);
-            if (info.Protect != PAGE_READWRITE) {
+            if (!untouched && info.Protect != PAGE_READWRITE) {
                 kept_protections.push_back({offset, run_end - offset, info.Protect});
             }
             offset = run_end;
@@ -1471,6 +1647,9 @@ HostMemory::HostMemory(size_t backing_size_, size_t virtual_size_)
 #else
     // Try to allocate a fastmem arena.
     impl = std::make_unique<HostMemory::Impl>(AlignUp(backing_size, PageAlignment), AlignUp(virtual_size, PageAlignment) + HugePageSize);
+#ifdef _WIN32
+    impl->granules = granules.get();
+#endif
     if (impl->Init()) {
         backing_base = impl->backing_base;
         virtual_base = impl->virtual_base;
@@ -1497,6 +1676,8 @@ HostMemory::HostMemory(size_t backing_size_, size_t virtual_size_)
 
 HostMemory::~HostMemory() {
 #ifdef _WIN32
+    // Before the granules, which its fault handler uses.
+    impl.reset();
     if (fallback_buffer && backing_base) {
         g_fallback_guest_memory.fetch_sub(1, std::memory_order_relaxed);
         VirtualFree(backing_base, 0, MEM_RELEASE);
@@ -1549,6 +1730,67 @@ void CountRefusedCommit(u64 bytes) {
 }
 } // namespace
 
+#ifdef _WIN32
+void HostMemory::NoteRefusedTouch(size_t bytes) noexcept {
+    u64 none = 0;
+    if (g_refused_touch.compare_exchange_strong(none, bytes)) {
+        CountRefusedCommit(bytes);
+        g_refusal_signal.fetch_add(1, std::memory_order_release);
+        g_refusal_signal.notify_all();
+    }
+}
+#endif
+
+void HostMemory::HoldCommitReserve() {
+#ifdef _WIN32
+    g_refused_touch.store(0, std::memory_order_relaxed);
+    g_reserve_gone.store(0, std::memory_order_relaxed);
+    for (auto& piece : g_reserve) {
+        if (piece.load(std::memory_order_relaxed) != nullptr) {
+            continue;
+        }
+        void* const memory =
+            VirtualAlloc(nullptr, ReservePiece, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+        if (memory == nullptr) {
+            return;
+        }
+        void* none = nullptr;
+        if (!piece.compare_exchange_strong(none, memory)) {
+            VirtualFree(memory, 0, MEM_RELEASE);
+        }
+    }
+#endif
+}
+
+void HostMemory::DropCommitReserve() {
+#ifdef _WIN32
+    while (GiveBackReservePiece()) {
+    }
+#endif
+}
+
+std::optional<u64> HostMemory::WaitForRefusedTouch(std::stop_token stop) {
+#ifdef _WIN32
+    const std::stop_callback wake{stop, [] {
+                                      g_refusal_signal.fetch_add(1, std::memory_order_release);
+                                      g_refusal_signal.notify_all();
+                                  }};
+    while (true) {
+        const u32 seen = g_refusal_signal.load(std::memory_order_acquire);
+        if (stop.stop_requested()) {
+            return std::nullopt;
+        }
+        if (const u64 bytes = g_refused_touch.load(std::memory_order_acquire); bytes != 0) {
+            return bytes;
+        }
+        g_refusal_signal.wait(seen, std::memory_order_acquire);
+    }
+#else
+    static_cast<void>(stop);
+    return std::nullopt;
+#endif
+}
+
 void HostMemory::Map(size_t virtual_offset, size_t host_offset, size_t length, MemoryPermission perms, bool separate_heap) {
 #if !(defined(__OPENORBIS__) || defined(__managarm__))
 #ifdef HAS_NCE
@@ -1565,14 +1807,6 @@ void HostMemory::Map(size_t virtual_offset, size_t host_offset, size_t length, M
         return;
     }
     g_mapped_bytes.fetch_add(length, std::memory_order_relaxed);
-    // Every page a view reaches is committed: VirtualProtect refuses a view range holding a
-    // reserved page, so a write trap set on it would be lost. What can't be committed stays
-    // unmapped: its accesses take the slow path, which faults in the backing view.
-    if (!CommitBacking(host_offset, length)) {
-        LOG_CRITICAL(HW_Memory, "Left {} KiB of guest memory at {:#x} unmapped: it could not be committed",
-                     length >> 10, host_offset);
-        return;
-    }
     impl->Map(virtual_offset + virtual_base_offset, host_offset, length, perms);
 #endif
 }
@@ -1793,6 +2027,12 @@ bool HostMemory::PinHostRange(const void* host, size_t length) {
     if (!backing_base || length == 0 || offset >= backing_size || length > backing_size - offset) {
         return false;
     }
+#ifdef _WIN32
+    // The driver can't import a page that isn't committed.
+    if (!CommitHostRange(host, length)) {
+        return false;
+    }
+#endif
 #ifdef __linux__
     if (impl) {
         std::scoped_lock lock{impl->pin_mutex};
@@ -1838,7 +2078,10 @@ void HostMemory::ClearBackingRegion(size_t physical_offset, size_t length, u32 f
     if (length == 0) {
         return;
     }
-    if (!MarkUsed(physical_offset, length)) {
+    if (fill_value == 0 && UncommittedBytes(physical_offset, length) != 0) {
+        // Pages not committed yet are zero, and clearing them would commit them.
+        HandOut(physical_offset, length);
+    } else if (!MarkUsed(physical_offset, length)) {
         // Its callers can't fail: a write below faults and the handler tries once more.
         LOG_ERROR(HW_Memory, "Clearing {} KiB of guest memory at {:#x} that could not be committed",
                   length >> 10, physical_offset);
@@ -1866,7 +2109,7 @@ void HostMemory::ClearBackingRegion(size_t physical_offset, size_t length, u32 f
         const size_t clear_end = (std::min)(granule_end, end);
         if ((granules[index].load(std::memory_order_acquire) & GranuleDirty) != 0) {
             const bool whole = offset == granule_begin && clear_end == granule_end;
-            bool cleared = false;
+            bool cleared = IsUntouched(index);
 #ifdef __linux__
 #ifdef LICHII_ENABLE_VTX_HLE
             // Reserve the granule for the syscall instead of taking the import mutex on every
@@ -1910,13 +2153,42 @@ bool HostMemory::MarkUsed(size_t physical_offset, size_t length) {
     if (!CommitBacking(physical_offset, length)) {
         return false;
     }
+    HandOut(physical_offset, length);
+    return true;
+}
+
+void HostMemory::HandOut(size_t physical_offset, size_t length) {
+    if (length == 0) {
+        return;
+    }
     const size_t last = (physical_offset + length - 1) >> GranuleShift;
     for (size_t index = physical_offset >> GranuleShift; index <= last; ++index) {
         if ((granules[index].load(std::memory_order_relaxed) & GranuleUsed) == 0) {
             granules[index].fetch_or(GranuleUsed, std::memory_order_release);
         }
     }
+}
+
+bool HostMemory::IsUntouched([[maybe_unused]] size_t granule) const noexcept {
+#ifdef _WIN32
+    return impl && impl->reserve_only &&
+           (granules[granule].load(std::memory_order_acquire) & GranuleCommitted) == 0;
+#else
+    return false;
+#endif
+}
+
+bool HostMemory::CommitHostRange([[maybe_unused]] const void* host,
+                                 [[maybe_unused]] size_t length) {
+#ifdef _WIN32
+    const size_t offset = reinterpret_cast<uintptr_t>(host) - reinterpret_cast<uintptr_t>(backing_base);
+    if (length == 0 || !impl || !impl->reserve_only || offset >= backing_size) {
+        return true;
+    }
+    return impl->CommitUsed(offset, (std::min)(length, backing_size - offset));
+#else
     return true;
+#endif
 }
 
 bool HostMemory::CommitBacking(size_t physical_offset, size_t length) {
@@ -1943,53 +2215,24 @@ bool HostMemory::CommitBacking(size_t physical_offset, size_t length) {
     if (!impl || !impl->reserve_only) {
         return true;
     }
-    static_assert((size_t{1} << GranuleShift) == CommitGranule);
-    // Requests stay within backing_size; the commits cover whole pages of the section.
-    const size_t limit = AlignUp(backing_size, PageAlignment);
-    const size_t last = (physical_offset + length - 1) >> GranuleShift;
-    for (size_t index = physical_offset >> GranuleShift; index <= last;) {
-        if ((granules[index].load(std::memory_order_acquire) & GranuleCommitted) != 0) {
-            ++index;
-            continue;
+    return impl->CommitGranules(physical_offset, length, [&](size_t begin, size_t size) {
+        if (impl->Commit(begin, size)) {
+            return true;
         }
-        size_t run_end = index + 1;
-        while (run_end <= last &&
-               (granules[run_end].load(std::memory_order_acquire) & GranuleCommitted) == 0) {
-            ++run_end;
-        }
-        const size_t begin = index << GranuleShift;
-        const size_t end = (std::min)(run_end << GranuleShift, limit);
-        if (!impl->Commit(begin, end - begin)) {
-            const DWORD error = GetLastError();
-            const ProcessMemoryUsage usage = GetProcessMemoryUsage();
-            LOG_ERROR(HW_Memory,
-                      "Failed to commit {} KiB of guest memory at {:#x} (error {}): Windows commit "
-                      "is {} of {} MiB, {} MiB of guest memory committed",
-                      (end - begin) >> 10, begin, error, usage.system_commit >> 20,
-                      usage.system_commit_limit >> 20,
-                      impl->stats->committed_bytes.load(std::memory_order_relaxed) >> 20);
-            CountRefusedCommit(length);
-            return false;
-        }
-        // Racing commits of one granule are harmless (committing again does nothing): count it
-        // once.
-        u64 added = 0;
-        for (size_t i = index; i < run_end; ++i) {
-            if ((granules[i].fetch_or(GranuleCommitted, std::memory_order_acq_rel) &
-                 GranuleCommitted) == 0) {
-                added += (std::min)((i + 1) << GranuleShift, limit) - (i << GranuleShift);
-            }
-        }
-        const u64 before = impl->stats->committed_bytes.fetch_add(added, std::memory_order_relaxed);
-        g_uncommitted_bytes.fetch_sub(added, std::memory_order_relaxed);
-        constexpr int StepShift = 30;
-        if ((before >> StepShift) != ((before + added) >> StepShift)) {
-            LOG_INFO(HW_Memory, "Guest memory committed: {} MiB", (before + added) >> 20);
-        }
-        index = run_end;
-    }
-#endif
+        const DWORD error = GetLastError();
+        const ProcessMemoryUsage usage = GetProcessMemoryUsage();
+        LOG_ERROR(HW_Memory,
+                  "Failed to commit {} KiB of guest memory at {:#x} (error {}): Windows commit "
+                  "is {} of {} MiB, {} MiB of guest memory committed",
+                  size >> 10, begin, error, usage.system_commit >> 20,
+                  usage.system_commit_limit >> 20,
+                  impl->stats->committed_bytes.load(std::memory_order_relaxed) >> 20);
+        CountRefusedCommit(length);
+        return false;
+    });
+#else
     return true;
+#endif
 }
 
 size_t HostMemory::UncommittedBytes(size_t physical_offset, size_t length) const noexcept {

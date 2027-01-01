@@ -310,6 +310,11 @@ Result KMemoryManager::AllocatePageGroupImpl(KPageGroup* out, size_t num_pages, 
         out->Finalize();
     };
 
+    // Games take their heap in one piece and use a part of it: Windows commits the pages of a large
+    // group when they are first used. A small one is committed below, where it can still fail.
+    constexpr size_t FirstUseSize = size_t{2} << 20;
+    const bool commit_at_first_use = num_pages * PageSize >= FirstUseSize;
+
     // Keep allocating until we've allocated all our pages.
     boost::container::small_vector<std::pair<KPhysicalAddress, size_t>, 64> blocks;
     size_t uncommitted = 0;
@@ -342,11 +347,16 @@ Result KMemoryManager::AllocatePageGroupImpl(KPageGroup* out, size_t num_pages, 
     // Only succeed if we allocated as many pages as we wanted.
     R_UNLESS(num_pages == 0, ResultOutOfMemory);
 
-    // Windows commits the pages here: out of commit, the allocation fails instead of the access.
-    // Committed pages can't be given back, so the whole group has to fit before the first is.
+    // Out of commit, the allocation fails instead of the access. Committed pages can't be given
+    // back, so the whole group has to fit before the first is.
     R_UNLESS(this->HasCommitRoom(uncommitted), ResultOutOfMemory);
     for (const auto& [address, pages] : blocks) {
-        R_UNLESS(this->MarkUsed(address, pages), ResultOutOfMemory);
+        if (commit_at_first_use) {
+            m_system.DeviceMemory().buffer.HandOut(
+                GetInteger(address) - Core::DramMemoryMap::Base, pages * PageSize);
+        } else {
+            R_UNLESS(this->MarkUsed(address, pages), ResultOutOfMemory);
+        }
 
         // Maintain the optimized memory bitmap, if we should.
         if (unoptimized) {

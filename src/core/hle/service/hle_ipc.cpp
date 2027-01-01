@@ -16,6 +16,7 @@
 #include "common/logging.h"
 #include "common/scratch_buffer.h"
 #include "core/core.h"
+#include "core/device_memory.h"
 #include "core/guest_memory.h"
 #include "core/hle/kernel/k_auto_object.h"
 #include "core/hle/kernel/k_handle_table.h"
@@ -408,14 +409,25 @@ std::vector<u8> HLERequestContext::ReadBufferCopy(std::size_t buffer_index) cons
     }
 }
 
+/// The handlers give these bytes to the system (file writes, sockets), which fails on a page of
+/// guest memory that Windows has not committed yet instead of raising a fault.
+std::span<const u8> HLERequestContext::Committed(std::span<const u8> buffer) const {
+    if (!kernel.System().DeviceMemory().buffer.CommitHostRange(buffer.data(), buffer.size())) {
+        LOG_CRITICAL(Service, "Windows is out of memory for a request's {} bytes", buffer.size());
+        return {};
+    }
+    return buffer;
+}
+
 std::span<const u8> HLERequestContext::ReadBufferA(std::size_t buffer_index) const {
     Core::Memory::CpuGuestMemory<u8, Core::Memory::GuestMemoryFlags::UnsafeRead> gm(memory, 0, 0);
 
     ASSERT_OR_EXECUTE_MSG(
         BufferDescriptorA().size() > buffer_index, { return {}; },
         "BufferDescriptorA invalid buffer_index {}", buffer_index);
-    return gm.Read(BufferDescriptorA()[buffer_index].Address(),
-                   BufferDescriptorA()[buffer_index].Size(), &read_buffer_data_a[buffer_index]);
+    return Committed(gm.Read(BufferDescriptorA()[buffer_index].Address(),
+                             BufferDescriptorA()[buffer_index].Size(),
+                             &read_buffer_data_a[buffer_index]));
 }
 
 std::span<const u8> HLERequestContext::ReadBufferX(std::size_t buffer_index) const {
@@ -424,8 +436,9 @@ std::span<const u8> HLERequestContext::ReadBufferX(std::size_t buffer_index) con
     ASSERT_OR_EXECUTE_MSG(
         BufferDescriptorX().size() > buffer_index, { return {}; },
         "BufferDescriptorX invalid buffer_index {}", buffer_index);
-    return gm.Read(BufferDescriptorX()[buffer_index].Address(),
-                   BufferDescriptorX()[buffer_index].Size(), &read_buffer_data_x[buffer_index]);
+    return Committed(gm.Read(BufferDescriptorX()[buffer_index].Address(),
+                             BufferDescriptorX()[buffer_index].Size(),
+                             &read_buffer_data_x[buffer_index]));
 }
 
 std::span<const u8> HLERequestContext::ReadBuffer(std::size_t buffer_index) const {
@@ -446,14 +459,16 @@ std::span<const u8> HLERequestContext::ReadBuffer(std::size_t buffer_index) cons
         ASSERT_OR_EXECUTE_MSG(
             BufferDescriptorA().size() > buffer_index, { return {}; },
             "BufferDescriptorA invalid buffer_index {}", buffer_index);
-        return gm.Read(BufferDescriptorA()[buffer_index].Address(),
-                       BufferDescriptorA()[buffer_index].Size(), &read_buffer_data_a[buffer_index]);
+        return Committed(gm.Read(BufferDescriptorA()[buffer_index].Address(),
+                                 BufferDescriptorA()[buffer_index].Size(),
+                                 &read_buffer_data_a[buffer_index]));
     } else {
         ASSERT_OR_EXECUTE_MSG(
             BufferDescriptorX().size() > buffer_index, { return {}; },
             "BufferDescriptorX invalid buffer_index {}", buffer_index);
-        return gm.Read(BufferDescriptorX()[buffer_index].Address(),
-                       BufferDescriptorX()[buffer_index].Size(), &read_buffer_data_x[buffer_index]);
+        return Committed(gm.Read(BufferDescriptorX()[buffer_index].Address(),
+                                 BufferDescriptorX()[buffer_index].Size(),
+                                 &read_buffer_data_x[buffer_index]));
     }
 }
 

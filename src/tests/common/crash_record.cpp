@@ -124,6 +124,18 @@ TEST_CASE("A crash record has the memory numbers", "[common][crash_record]") {
     }
 }
 
+#ifdef _WIN32
+TEST_CASE("Game memory refused at its first use is recorded as out of memory",
+          "[common][crash_record]") {
+    const std::string record = RecordOf("first_touch");
+    INFO(record);
+    CHECK(Has(record, "kind out_of_memory\n"));
+    CHECK(Has(record, "code 0xc0000005\n"));
+    CHECK(Has(record, "memory refused_pc 0x10000\n"));
+    CHECK(record.ends_with("\nend\n"));
+}
+#endif
+
 TEST_CASE("A lost graphics device leaves a record", "[common][crash_record]") {
     const std::string record = RecordOf("device");
     INFO(record);

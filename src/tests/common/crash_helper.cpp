@@ -25,6 +25,7 @@
 #include "common/thread.h"
 #ifdef _WIN32
 #include "common/windows/crash_handler.h"
+#include "tests/common/host_memory_test_access.h"
 #endif
 
 namespace {
@@ -144,6 +145,14 @@ void Fail(std::string_view how) {
     } else if (how == "guest_memory") {
         Common::MemoryNumbers::NoteRefusedGuest(0x30000);
         std::abort();
+#ifdef _WIN32
+    } else if (how == "first_touch") {
+        // No reserve is held, so nothing helps the refused touch.
+        Common::HostMemory memory{0x100000, 0x400000};
+        Common::HostMemoryTestAccess::RefuseTouches(true);
+        memory.BackingBasePointer()[0] = 1;
+        std::_Exit(0);
+#endif
 #ifdef __linux__
     } else if (how == "bad_alloc_nothing_left") {
         const rlimit none{};

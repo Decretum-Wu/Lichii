@@ -12,12 +12,17 @@
 
 namespace Service::FileSystem {
 
+class SaveWrites;
+
 class IFile final : public ServiceFramework<IFile> {
 public:
-    explicit IFile(Core::System& system_, FileSys::VirtualFile file_);
+    /// `save_writes_` is that of the save the file is in, if it is in one.
+    explicit IFile(Core::System& system_, FileSys::VirtualFile file_,
+                   std::shared_ptr<SaveWrites> save_writes_ = {});
 
 private:
     std::unique_ptr<FileSys::Fsa::IFile> backend;
+    std::shared_ptr<SaveWrites> save_writes;
 
     Result Read(FileSys::ReadOption option, Out<s64> out_size, s64 offset,
                 const OutBuffer<BufferAttr_HipcMapAlias | BufferAttr_HipcMapTransferAllowsNonSecure>

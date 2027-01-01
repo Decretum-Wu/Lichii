@@ -11,11 +11,14 @@
 #include <memory>
 #include <mutex>
 #include <new>
+#include <source_location>
 #include <stdexcept>
+#include <thread>
 #include <utility>
 
 #include "game_settings.h"
 #include "common/cpu_features.h"
+#include "common/crash_record.h"
 #include "audio_core/audio_core.h"
 #include "common/fs/fs.h"
 #include "common/game_presets.h"
@@ -77,6 +80,7 @@
 #include "core/hle/service/apm/apm_controller.h"
 #include "core/hle/service/filesystem/filesystem.h"
 #include "core/hle/service/filesystem/fsp/fs_read_trace.h"
+#include "core/hle/service/filesystem/save_writes.h"
 #include "core/hle/service/glue/glue_manager.h"
 #include "core/hle/service/glue/time/static.h"
 #include "core/hle/service/glue/time/time_zone_binary.h"
@@ -466,6 +470,33 @@ struct System::Impl {
         debugger.emplace(system, port);
     }
 
+#ifdef _WIN32
+    /// Windows commits a game's large allocations as they are used, and can refuse one that is in
+    /// use already. The game then goes on with the reserve until its save is whole, and is ended.
+    static void EndGameOnRefusedTouch(System& system, std::stop_token stop) {
+        Common::SetCurrentThreadName("RefusedTouch");
+        const std::optional<u64> refused = Common::HostMemory::WaitForRefusedTouch(stop);
+        if (!refused) {
+            return;
+        }
+        // First, as what follows may fail too.
+        Common::CrashRecord::SetOutOfMemory(Common::MemoryNumbers::Refused{
+            .memory = Common::MemoryNumbers::Refused::Memory::Pc, .bytes = *refused});
+        Common::CrashRecord::WriteHere(Common::CrashRecord::Kind::Crash,
+                                       std::source_location::current(), "guest_memory");
+        LOG_CRITICAL(Core, "Windows refused {} KiB of memory the game is using: ending the game",
+                     *refused >> 10);
+        constexpr std::chrono::seconds SaveTime{10};
+        if (!Service::FileSystem::SaveWrites::CloseWhenDone(SaveTime, stop) &&
+            !stop.stop_requested()) {
+            LOG_CRITICAL(Core, "The game did not finish its save in time: it may be damaged");
+        }
+        if (!stop.stop_requested()) {
+            system.Exit();
+        }
+    }
+#endif
+
     /// The memory numbers for the report, when nothing says which request was refused.
     static void NoteMemoryFailure() {
         if (!Common::MemoryNumbers::LastRefusal()) {
@@ -583,6 +614,13 @@ struct System::Impl {
         if (!buffer.HasCommitRoom((std::min<size_t>)(StartRoom, buffer.BackingSize() - buffer.CommittedBytes()))) {
             return SystemResultStatus::ErrorMemoryAllocation;
         }
+
+#ifdef _WIN32
+        Common::HostMemory::HoldCommitReserve();
+        Service::FileSystem::SaveWrites::Reopen();
+        refused_touch_watch = std::jthread{
+            [&system](std::stop_token stop) { EndGameOnRefusedTouch(system, stop); }};
+#endif
 
         audio_core.emplace(system);
 
@@ -870,6 +908,9 @@ struct System::Impl {
         VideoCore::Nx2Debug::EndSession();
         debug_service.reset();
         SetShuttingDown(true);
+#ifdef _WIN32
+        refused_touch_watch = {};
+#endif
         Common::ADPF::Shutdown();
 
         // Reset per-game flags
@@ -987,6 +1028,8 @@ struct System::Impl {
             guest_memory_released = true;
         }
 
+        Common::HostMemory::DropCommitReserve();
+
         // The back releases its core when it stops; this covers a back that never got to.
         Common::ReleaseGpuBackCore();
         Settings::values.UpdateRescalingInfo(0);
@@ -1045,6 +1088,9 @@ struct System::Impl {
     std::optional<Core::PerfStats> perf_stats;
     std::optional<Tegra::Host1x::Host1x> host1x_core;
     std::optional<Core::DeviceMemory> device_memory;
+#ifdef _WIN32
+    std::jthread refused_touch_watch;
+#endif
     bool guest_memory_released{};
     bool kernel_stayed_up{};
     bool shutdown_failed{}; ///< It threw partway. Only a restart of Lichii helps.

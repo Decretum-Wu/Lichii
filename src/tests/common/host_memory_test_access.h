@@ -71,6 +71,11 @@ public:
         HostMemory::SetRemoveRangeEnteredForTest(entered);
     }
 
+    /// Windows: first touches are refused while set; each piece of the reserve lets one through.
+    static void RefuseTouches(bool refuse) {
+        HostMemory::RefuseTouchesForTest(refuse);
+    }
+
     /// Makes every CommitBacking of the memory fail, as when Windows is out of commit.
     static void FailCommits(HostMemory& memory, bool fail) {
         memory.commits_left_for_test = fail ? 0 : HostMemory::NoCommitLimit;

@@ -10,6 +10,7 @@
 #include "core/hle/service/filesystem/fsp/fs_i_directory.h"
 #include "core/hle/service/filesystem/fsp/fs_i_file.h"
 #include "core/hle/service/filesystem/fsp/fs_i_filesystem.h"
+#include "core/hle/service/filesystem/save_writes.h"
 
 namespace Service::FileSystem {
 
@@ -17,6 +18,7 @@ IFileSystem::IFileSystem(Core::System& system_, FileSys::VirtualDir dir_, SizeGe
                          bool is_save_data)
     : ServiceFramework{system_, "IFileSystem"},
       backend{std::make_unique<FileSys::Fsa::IFileSystem>(dir_, is_save_data)},
+      save_writes{is_save_data ? std::make_shared<SaveWrites>() : nullptr},
       size_getter{std::move(size_getter_)} {
     static const FunctionInfo functions[] = {
         {0, D<&IFileSystem::CreateFile>, "CreateFile"},
@@ -45,6 +47,7 @@ Result IFileSystem::CreateFile(const InLargeData<FileSys::Sf::Path, BufferAttr_H
     R_UNLESS(FileSys::Sf::Path::IsTerminated(*path), FileSys::ResultTooLongPath);
     LOG_DEBUG(Service_FS, "called. file={}, option={:#x}, size={:#08x}", path->str, option, size);
 
+    R_UNLESS(!save_writes || save_writes->Begin(), ResultUnknown);
     R_RETURN(backend->CreateFile(FileSys::Path(path->str), size));
 }
 
@@ -52,6 +55,7 @@ Result IFileSystem::DeleteFile(const InLargeData<FileSys::Sf::Path, BufferAttr_H
     R_UNLESS(FileSys::Sf::Path::IsTerminated(*path), FileSys::ResultTooLongPath);
     LOG_DEBUG(Service_FS, "called. file={}", path->str);
 
+    R_UNLESS(!save_writes || save_writes->Begin(), ResultUnknown);
     R_RETURN(backend->DeleteFile(FileSys::Path(path->str)));
 }
 
@@ -60,6 +64,7 @@ Result IFileSystem::CreateDirectory(
     R_UNLESS(FileSys::Sf::Path::IsTerminated(*path), FileSys::ResultTooLongPath);
     LOG_DEBUG(Service_FS, "called. directory={}", path->str);
 
+    R_UNLESS(!save_writes || save_writes->Begin(), ResultUnknown);
     R_RETURN(backend->CreateDirectory(FileSys::Path(path->str)));
 }
 
@@ -68,6 +73,7 @@ Result IFileSystem::DeleteDirectory(
     R_UNLESS(FileSys::Sf::Path::IsTerminated(*path), FileSys::ResultTooLongPath);
     LOG_DEBUG(Service_FS, "called. directory={}", path->str);
 
+    R_UNLESS(!save_writes || save_writes->Begin(), ResultUnknown);
     R_RETURN(backend->DeleteDirectory(FileSys::Path(path->str)));
 }
 
@@ -76,6 +82,7 @@ Result IFileSystem::DeleteDirectoryRecursively(
     R_UNLESS(FileSys::Sf::Path::IsTerminated(*path), FileSys::ResultTooLongPath);
     LOG_DEBUG(Service_FS, "called. directory={}", path->str);
 
+    R_UNLESS(!save_writes || save_writes->Begin(), ResultUnknown);
     R_RETURN(backend->DeleteDirectoryRecursively(FileSys::Path(path->str)));
 }
 
@@ -84,6 +91,7 @@ Result IFileSystem::CleanDirectoryRecursively(
     R_UNLESS(FileSys::Sf::Path::IsTerminated(*path), FileSys::ResultTooLongPath);
     LOG_DEBUG(Service_FS, "called. Directory: {}", path->str);
 
+    R_UNLESS(!save_writes || save_writes->Begin(), ResultUnknown);
     R_RETURN(backend->CleanDirectoryRecursively(FileSys::Path(path->str)));
 }
 
@@ -94,6 +102,7 @@ Result IFileSystem::RenameFile(
     R_UNLESS(FileSys::Sf::Path::IsTerminated(*new_path), FileSys::ResultTooLongPath);
     LOG_DEBUG(Service_FS, "called. file '{}' to file '{}'", old_path->str, new_path->str);
 
+    R_UNLESS(!save_writes || save_writes->Begin(), ResultUnknown);
     R_RETURN(backend->RenameFile(FileSys::Path(old_path->str), FileSys::Path(new_path->str)));
 }
 
@@ -104,6 +113,7 @@ Result IFileSystem::RenameDirectory(
     R_UNLESS(FileSys::Sf::Path::IsTerminated(*new_path), FileSys::ResultTooLongPath);
     LOG_DEBUG(Service_FS, "called. directory '{}' to directory '{}'", old_path->str, new_path->str);
 
+    R_UNLESS(!save_writes || save_writes->Begin(), ResultUnknown);
     R_RETURN(backend->RenameDirectory(FileSys::Path(old_path->str), FileSys::Path(new_path->str)));
 }
 
@@ -117,7 +127,7 @@ Result IFileSystem::OpenFile(OutInterface<IFile> out_interface,
     R_TRY(backend->OpenFile(&vfs_file, FileSys::Path(path->str),
                             static_cast<FileSys::OpenMode>(mode)));
 
-    *out_interface = std::make_shared<IFile>(system, vfs_file);
+    *out_interface = std::make_shared<IFile>(system, vfs_file, save_writes);
     R_SUCCEED();
 }
 
@@ -150,6 +160,9 @@ Result IFileSystem::GetEntryType(
 
 Result IFileSystem::Commit() {
     LOG_DEBUG(Service_FS, "called");
+    if (save_writes) {
+        save_writes->Done();
+    }
     R_RETURN(backend->Commit());
 }
 

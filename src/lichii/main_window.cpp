@@ -4327,6 +4327,8 @@ void MainWindow::OnEmulationStopped() {
         QtCommon::emu_thread.reset();
     }
     save_manager->EndPlay();
+    // The status bar's timer may not have run since a refusal that ended the game.
+    NotifyRefusedGuestMemory();
 
     if (shutdown_dialog) {
         shutdown_dialog->deleteLater();
@@ -8911,6 +8913,27 @@ void MainWindow::OnTasStateChanged() {
     ui->action_TAS_Reset->setEnabled(emulation_running);
 }
 
+/// Most games stop without a message when an allocation fails, and Lichii ends one that Windows
+/// refuses memory it is using: say why, once per game.
+void MainWindow::NotifyRefusedGuestMemory() {
+    constexpr u64 Told = ~u64{0};
+    if (refused_guest_memory == Told ||
+        refused_guest_memory == Common::HostMemory::RefusedCommits()) {
+        return;
+    }
+    refused_guest_memory = Told;
+    QMetaObject::invokeMethod(
+        this,
+        [this] {
+            Spotlight::StartupPrompt::Notify(
+                this, Spotlight::StartupPrompt::Tone::Error, tr("Windows is out of memory"),
+                tr("The game asked for more memory, and Windows had none left. The game may "
+                   "freeze or close. Close other programs or make the Windows page file "
+                   "larger, then start the game again."));
+        },
+        Qt::QueuedConnection);
+}
+
 void MainWindow::UpdateStatusBar() {
     if (QtCommon::emu_thread == nullptr || !QtCommon::system->IsPoweredOn()) {
         status_bar_update_timer.stop();
@@ -8925,22 +8948,7 @@ void MainWindow::UpdateStatusBar() {
             }
         });
 
-    // Most games stop without a message when an allocation fails: say why, once per game.
-    constexpr u64 Told = ~u64{0};
-    if (refused_guest_memory != Told &&
-        refused_guest_memory != Common::HostMemory::RefusedCommits()) {
-        refused_guest_memory = Told;
-        QMetaObject::invokeMethod(
-            this,
-            [this] {
-                Spotlight::StartupPrompt::Notify(
-                    this, Spotlight::StartupPrompt::Tone::Error, tr("Windows is out of memory"),
-                    tr("The game asked for more memory, and Windows had none left. The game may "
-                       "freeze or close. Close other programs or make the Windows page file "
-                       "larger, then start the game again."));
-            },
-            Qt::QueuedConnection);
-    }
+    NotifyRefusedGuestMemory();
 
     Common::Nx2Activity::CheckForSleep();
     loading_screen->SetWaitsForDebugger(Common::Nx2Activity::WaitsForDebugger());

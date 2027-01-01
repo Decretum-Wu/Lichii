@@ -8,11 +8,14 @@
 #include "core/hle/service/cmif_serialization.h"
 #include "core/hle/service/filesystem/fsp/fs_i_file.h"
 #include "core/hle/service/filesystem/fsp/fs_read_trace.h"
+#include "core/hle/service/filesystem/save_writes.h"
 
 namespace Service::FileSystem {
 
-IFile::IFile(Core::System& system_, FileSys::VirtualFile file_)
-    : ServiceFramework{system_, "IFile"}, backend{std::make_unique<FileSys::Fsa::IFile>(file_)} {
+IFile::IFile(Core::System& system_, FileSys::VirtualFile file_,
+             std::shared_ptr<SaveWrites> save_writes_)
+    : ServiceFramework{system_, "IFile"}, backend{std::make_unique<FileSys::Fsa::IFile>(file_)},
+      save_writes{std::move(save_writes_)} {
     // clang-format off
     static const FunctionInfo functions[] = {
         {0, D<&IFile::Read>, "Read"},
@@ -53,6 +56,7 @@ Result IFile::Write(
               size);
 
     R_UNLESS(size >= 0 && static_cast<u64>(size) <= buffer.size(), FileSys::ResultInvalidSize);
+    R_UNLESS(!save_writes || save_writes->Begin(), ResultUnknown);
     R_RETURN(backend->Write(offset, buffer.data(), size, option));
 }
 
@@ -65,6 +69,7 @@ Result IFile::Flush() {
 Result IFile::SetSize(s64 size) {
     LOG_DEBUG(Service_FS, "called, size={}", size);
 
+    R_UNLESS(!save_writes || save_writes->Begin(), ResultUnknown);
     R_RETURN(backend->SetSize(size));
 }
 

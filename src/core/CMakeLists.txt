@@ -674,6 +674,8 @@ add_library(core STATIC
     hle/service/filesystem/filesystem.h
     hle/service/filesystem/fsp/fs_i_directory.cpp
     hle/service/filesystem/fsp/fs_i_directory.h
+    hle/service/filesystem/save_writes.cpp
+    hle/service/filesystem/save_writes.h
     hle/service/filesystem/fsp/fs_i_file.cpp
     hle/service/filesystem/fsp/fs_i_file.h
     hle/service/filesystem/fsp/fs_i_filesystem.cpp
