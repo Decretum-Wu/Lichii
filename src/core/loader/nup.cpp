@@ -383,9 +383,11 @@ ResultStatus AppLoader_NUP::ReadRomFS(FileSys::VirtualFile& out_file) {
         switch2_program_id == base_title_id) {
         const u64 switch1_base = nup->GetPackages()[*boot_base_package].title_id;
         // A Switch 2 program in its Switch 1 base's slot has a whole RomFS of its own. Files that
-        // only the base has are the Switch 1 program's: Unreal would mount its paks too.
+        // only the base has are the Switch 1 program's: Unreal would mount its paks too. Older
+        // conversions to NUP left out what the update shares with the base, so those stay layered.
         if (switch1_base != base_title_id &&
-            switch1_base == FileSys::GetSwitch1ApplicationID(base_title_id)) {
+            switch1_base == FileSys::GetSwitch1ApplicationID(base_title_id) &&
+            !nup->HoldsChangesOnly(*update_index, *boot_base_package)) {
             LOG_INFO(Loader, "NUP update RomFS replaces the Switch 1 base's for {:016X}",
                      base_title_id);
             base_romfs = nullptr;

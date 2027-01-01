@@ -437,12 +437,12 @@ TEST_CASE("A same-slot Switch 2 Edition update's RomFS replaces its Switch 1 bas
     constexpr u64 Switch2Program1 = 0x0400ABCD00010001ULL;
     // An Unreal game: each platform's build has paks of its own, and the engine mounts every pak
     // it finds, a <project>- one over a pakchunk one.
-    const Files base_files{{"Game/Content/Paks/Game-Switch.pak", "switch 1 pak"},
-                           {"Game/Content/Paks/global.utoc", "switch 1 toc"},
-                           {"CommandLine.txt", "same"}};
-    const Files update_files{{"Game/Content/Paks/pakchunk0-Second.pak", "switch 2 pak"},
-                             {"Game/Content/Paks/global.utoc", "switch 2 toc"},
-                             {"CommandLine.txt", "same"}};
+    Files base_files{{"Game/Content/Paks/Game-Switch.pak", "switch 1 pak"},
+                     {"Game/Content/Paks/global.utoc", "switch 1 toc"},
+                     {"CommandLine.txt", "same"}};
+    Files update_files{{"Game/Content/Paks/pakchunk0-Second.pak", "switch 2 pak"},
+                       {"Game/Content/Paks/global.utoc", "switch 2 toc"},
+                       {"CommandLine.txt", "same"}};
     Files layered = update_files;
     layered.insert(base_files.begin(), base_files.end());
 
@@ -451,6 +451,20 @@ TEST_CASE("A same-slot Switch 2 Edition update's RomFS replaces its Switch 1 bas
     bool update_has_romfs = true;
     Files expected = update_files;
     SECTION("the update's files only") {}
+    SECTION("the update's files only when it shares none with the base") {
+        update_files["CommandLine.txt"] = "switch 2";
+        expected = update_files;
+    }
+    SECTION("the update's files only when it has fewer but repeats one") {
+        update_files.erase("Game/Content/Paks/global.utoc");
+        expected = update_files;
+    }
+    SECTION("an update converted without the files it shares is still layered") {
+        update_files.erase("CommandLine.txt");
+        base_files.emplace("Game/Content/shared.bin", "left out of the update");
+        expected = update_files;
+        expected.insert(base_files.begin(), base_files.end());
+    }
     SECTION("the base's files when the update has none") {
         update_has_romfs = false;
         expected = base_files;
