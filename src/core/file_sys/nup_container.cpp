@@ -486,6 +486,7 @@ struct NupDecompressCache {
             if (member->seek) {
                 member->seek->Cancel();
             }
+            member->progress.notify_all();
         }
     }
 

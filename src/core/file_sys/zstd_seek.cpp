@@ -752,7 +752,7 @@ bool ZstdSeekReader::AppendBlock(BlockType type, u64 position, u32 field, bool l
         next_tables = info.tables;
         next_repeats = parsed.repeats;
     }
-    if (block.size > block_limit || block.size > size - indexed) {
+    if (block.size > block_limit || block.size > size - indexed || blocks.size() == MaxBlocks) {
         return false;
     }
     {
@@ -928,7 +928,7 @@ ZstdSeekReader::State ZstdSeekReader::Walk(std::stop_token stop, std::size_t thr
             chunk_bytes = 0;
         }
         if (limit_compressed && compressed_total > CompressedAllowance &&
-            compressed_total > position / 4) {
+            compressed_total > extent_size / 4) {
             return State::Unsuitable;
         }
     }

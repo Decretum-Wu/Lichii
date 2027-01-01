@@ -9,6 +9,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <future>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -1385,15 +1386,23 @@ TEST_CASE("Stopping the game ends a read that waits for a NUP member",
     REQUIRE(nup.GetStatus() == Loader::ResultStatus::Success);
     const auto file = nup.OpenFile(0);
     backing->gate = backing->GetSize() / 4 * 3;
-    std::vector<u8> buffer(5000);
-    std::size_t read = 1;
-    std::thread game{
-        [&] { read = file->Read(buffer.data(), buffer.size(), content.size() - 5000); }};
+    // The worker unpacks on after this read, up to the gate.
+    CHECK(ReadMatches(file, content, content.size() / 2, 5000));
     backing->WaitUntilReached();
+    std::vector<u8> buffer(5000);
+    std::promise<std::size_t> read;
+    auto result = read.get_future();
+    std::thread game{
+        [&] { read.set_value(file->Read(buffer.data(), buffer.size(), content.size() - 5000)); }};
+    // Lets the read wait for the worker. It returns nothing too if the cancel comes first.
+    std::this_thread::sleep_for(std::chrono::milliseconds{200});
     nup.CancelReads();
+    // The worker is still held at the gate. Only a read that is never woken takes this long.
+    const bool woken = result.wait_for(std::chrono::seconds{30}) == std::future_status::ready;
     backing->Open();
     game.join();
-    CHECK(read == 0);
+    CHECK(woken);
+    CHECK(result.get() == 0);
     CHECK(file->Read(buffer.data(), buffer.size(), content.size() - 5000) == 0);
     // What was unpacked before still reads.
     CHECK(ReadMatches(file, content, 1000, 5000));
@@ -1465,6 +1474,36 @@ TEST_CASE("A damaged zstd frame is not read past its ends", "[nup][nup-read][nup
         const auto read = reader.Read(0, all);
         REQUIRE((state == ZstdSeekReader::State::Ready || !read));
     }
+}
+
+TEST_CASE("A zstd frame that starts with its compressed part is read in place",
+          "[nup][nup-read][nup-seek]") {
+    using FileSys::ZstdSeekReader;
+    auto content = Content(std::size_t{64} << 20, 11);
+    const auto front = ZstdMember(content).extent.size();
+    REQUIRE(front > std::size_t{16} << 20);
+    const auto rest = Noise(std::size_t{128} << 20, 12);
+    content.insert(content.end(), rest.begin(), rest.end());
+    const auto stored = Stream(content, 3, 0, content.size());
+    ZstdSeekReader reader{MemoryReader(stored), stored.size(), content.size()};
+    CHECK(reader.BuildIndex({}, 2) == ZstdSeekReader::State::Ready);
+    CHECK(SeekReadsMatch(reader, content, 3, 20));
+}
+
+TEST_CASE("The index of a zstd frame of tiny blocks stays small", "[nup][nup-read][nup-seek]") {
+    using FileSys::ZstdSeekReader;
+    const u32 size = static_cast<u32>(ZstdSeekReader::MaxBlocks) + 1;
+    // A frame header with the size and no window, then blocks that each repeat one byte once.
+    std::vector<u8> stored{0x28, 0xB5, 0x2F, 0xFD, 0xA0};
+    for (u32 i = 0; i < 4; ++i) {
+        stored.push_back(static_cast<u8>(size >> (i * 8)));
+    }
+    for (u32 i = 0; i < size; ++i) {
+        stored.insert(stored.end(), {static_cast<u8>(i + 1 == size ? 0x0B : 0x0A), 0, 0, 7});
+    }
+    REQUIRE(ZSTD_getFrameContentSize(stored.data(), stored.size()) == size);
+    ZstdSeekReader reader{MemoryReader(stored), stored.size(), size};
+    CHECK(reader.BuildIndex({}, 1) == ZstdSeekReader::State::Unsuitable);
 }
 
 TEST_CASE("Reads in place wait for the index and end when it is cancelled",

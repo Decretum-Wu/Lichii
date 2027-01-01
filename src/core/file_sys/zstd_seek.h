@@ -42,6 +42,9 @@ public:
     };
 
     static constexpr std::size_t DefaultCacheBytes = 64 * 1024 * 1024;
+    /// A frame of more blocks is Unsuitable, so the index stays small. Blocks of 8 KiB, the
+    /// smallest zstd usually cuts, reach 32 GiB with this.
+    static constexpr std::size_t MaxBlocks = 4 * 1024 * 1024;
 
     ZstdSeekReader(ReadFn read_, u64 extent_size_, u64 size_,
                    std::size_t cache_bytes_ = DefaultCacheBytes);
