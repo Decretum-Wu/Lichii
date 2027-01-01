@@ -219,10 +219,14 @@ public:
     }
 
 private:
-    /// False if the name is taken. Windows and macOS have one name for "Save" and "save".
+    /// False if the name is taken. Windows and macOS have one name for "Save" and "save", and macOS
+    /// has one for both ways to spell a letter with an accent.
     bool AddName(const std::string& path, bool folder) {
-        const auto [it, added] =
-            names.try_emplace(Text(path).toCaseFolded(), std::pair{path, folder});
+        const auto [it, added] = names.try_emplace(Text(path)
+                                                       .normalized(QString::NormalizationForm_D)
+                                                       .toCaseFolded()
+                                                       .normalized(QString::NormalizationForm_D),
+                                                   std::pair{path, folder});
         if (!added) {
             return folder && it->second == std::pair{path, true};
         }
@@ -263,9 +267,15 @@ Error ForEachEntry(QuaZip& zip, const fs::path& path, F&& visit) {
     return zip.getZipError() == UNZ_OK && seen == zip.getEntriesCount() ? Error{} : Damaged(path);
 }
 
-QByteArray ReadSmallEntry(QuaZip& zip) {
+/// Reads the record at the current entry. Fails if its checksum is wrong.
+bool ReadMeta(QuaZip& zip, std::optional<Meta>& out) {
     QuaZipFile file(&zip);
-    return file.open(QIODevice::ReadOnly) ? file.read(4096) : QByteArray{};
+    if (!file.open(QIODevice::ReadOnly)) {
+        return false;
+    }
+    out = ParseMeta(file.read(4096));
+    file.close();
+    return file.getZipError() == UNZ_OK;
 }
 
 /// The record in a ZIP, and the folder that it is in if somebody packed the folder of a backup.
@@ -289,7 +299,10 @@ Error FindMeta(QuaZip& zip, const fs::path& path, ZipMeta& out) {
         }
         inner.insert(slash == std::string::npos ? std::string{} : name.substr(0, slash + 1));
         if (inner.size() == 1 || slash == std::string::npos) {
-            out = {ParseMeta(ReadSmallEntry(zip)), *inner.begin()};
+            out.inner = *inner.begin();
+            if (!ReadMeta(zip, out.meta)) {
+                return Damaged(path);
+            }
         }
         return {};
     });

@@ -427,6 +427,13 @@ private slots:
         entry("a question mark", "what?.bin");
         entry("a control character", "line\nbreak.bin");
         entry("only the case differs", "SLOT_00/Progress.sav");
+        row("only the spelling of an accent differs", ErrorCode::Unsupported,
+            [](const fs::path& zip) {
+                auto entries = JksvEntries(Progress, Meta());
+                entries.push_back({QStringLiteral("caf\u00e9/a.bin"), "a"});
+                entries.push_back({QStringLiteral("cafe\u0301/a.bin"), "b"});
+                WriteZip(zip, entries);
+            });
         entry("the same name twice", "nothing.bin");
         entry("a file that is also a folder", "nothing.bin/x.bin");
         entry("a folder that is also a file", "slot_00");
@@ -469,6 +476,10 @@ private slots:
         row("a wrong checksum", ErrorCode::Damaged, [](const fs::path& zip) {
             WriteZip(zip, JksvEntries({{"a.bin", "a"}}, Meta()));
             Patch(zip, "a.bin", -30, "xxxx");
+        });
+        row("a wrong checksum of the record", ErrorCode::Damaged, [](const fs::path& zip) {
+            WriteZip(zip, JksvEntries(Progress, Meta()));
+            Patch(zip, std::string(MetaName), -30, "xxxx");
         });
         row("a password", ErrorCode::Damaged, [](const fs::path& zip) {
             WriteZip(zip, JksvEntries({{"a.bin", "a"}}, Meta()));
