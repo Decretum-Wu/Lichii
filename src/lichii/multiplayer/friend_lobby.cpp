@@ -199,7 +199,6 @@ LobbyDialog::LobbyDialog(QWidget* parent) : Spotlight::Dialog(parent) {
     field(5, 1, 1, tr("Password"), password);
     description = new QLineEdit;
     description->setMaxLength(256);
-    description->setPlaceholderText(tr("Optional • No links or contact details"));
     field(7, 0, 2, tr("Description"), description);
     direct = new QCheckBox(tr("Allow direct connections (P2P)"));
     direct->setProperty("toggle", true);
@@ -279,7 +278,20 @@ LobbyDialog::LobbyDialog(QWidget* parent) : Spotlight::Dialog(parent) {
         }
     });
     connect(message, &QLineEdit::returnPressed, send, &QPushButton::click);
-    connect(leave, &QPushButton::clicked, this, &LobbyDialog::LeaveRequested);
+    connect(leave, &QPushButton::clicked, this, [this] {
+        const auto self = std::ranges::find(membership.members, membership.member_id,
+                                            &FriendPlay::Member::member_id);
+        const auto id = membership.member_id;
+        if (self != membership.members.end() && self->host && membership.members.size() > 1 &&
+            QMessageBox::question(
+                this, tr("Close lobby?"),
+                tr("Leaving closes the lobby for everyone. Games will keep running."),
+                QMessageBox::Yes | QMessageBox::No, QMessageBox::No) != QMessageBox::Yes) {
+            return;
+        }
+        if (id == membership.member_id)
+            emit LeaveRequested();
+    });
     connect(start, &QPushButton::clicked, this, &LobbyDialog::StartRequested);
     connect(invite, &QPushButton::clicked, this, [this] {
         ShowMessage(tr("In a Discord direct message, right-click your friend and choose Apps → "
@@ -360,6 +372,10 @@ bool LobbyDialog::IsBrowsing() const {
 void LobbyDialog::SetRefreshing(bool refreshing) {
     refresh->setEnabled(!refreshing);
     create->setEnabled(!refreshing);
+    if (listings.empty()) {
+        empty->setText(refreshing ? tr("Looking for lobbies…")
+                                  : tr("No lobbies yet. Create one for a game in your library."));
+    }
     UpdateSelection();
 }
 
@@ -480,6 +496,7 @@ void LobbyDialog::Create() {
     room_name->clear();
     description->setReadOnly(false);
     description->clear();
+    description->setPlaceholderText(tr("Optional • No links or contact details"));
     capacity->setEnabled(true);
     password->setEnabled(true);
     password->clear();
@@ -507,6 +524,7 @@ void LobbyDialog::Join(const FriendPlay::Lobby& lobby) {
     room_name->setText(Text(lobby.name));
     room_name->setReadOnly(true);
     description->setText(Text(lobby.description));
+    description->setPlaceholderText(tr("No description"));
     description->setReadOnly(true);
     description->setCursorPosition(0);
     capacity->setMaximum(FriendPlay::MaxPlayers);
@@ -671,9 +689,9 @@ void LobbyDialog::ReportPlayer() {
     const auto id = item->data(0, Qt::UserRole).toString().toStdString();
     const QStringList reasons{tr("Abuse"), tr("Spam"), tr("Cheating"), tr("Other")};
     bool accepted{};
-    const auto reason =
-        QInputDialog::getItem(this, tr("Report %1").arg(item->text(0)),
-                              tr("Reason for reporting this player"), reasons, 0, false, &accepted);
+    const auto reason = QInputDialog::getItem(this, tr("Report player"),
+                                              tr("Reason for reporting %1").arg(item->text(0)),
+                                              reasons, 0, false, &accepted);
     if (accepted && reasons.contains(reason)) {
         static constexpr const char* codes[]{"abuse", "spam", "cheating", "other"};
         emit Report(id, codes[reasons.indexOf(reason)]);
