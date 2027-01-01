@@ -19,7 +19,7 @@ KhronosGroup/MoltenVK 1.4.2 pins SPIRV-Cross `6c09849f` (July 2026). So the pin 
 asset this repository builds: the pinned MoltenVK tag, rebuilt with only
 `ExternalRevisions/SPIRV-Cross_repo_revision` moved to `95fe5ad403`, the deployment target at
 12.0, which Xcode 27 requires, and patches `0001` to `0007` below: two pipeline cache fixes
-and `VK_KHR_cooperative_matrix`. Recipe `651bae27` predates `0008`. The eight-set limit takes
+and `VK_KHR_cooperative_matrix`. Recipe `651bae27` predates `0008` and `0009`. The eight-set limit takes
 effect only in a rebuilt dylib, not by changing the recipe under an existing pin.
 
 Before moving to a MoltenVK release with that SPIRV-Cross fix, check the patches below, including
@@ -100,6 +100,14 @@ reverted sizing it by the number of sets because that moved push constants betwe
 layouts. Lichii uses at most two sets. Recheck the slot budget before dropping this patch or
 changing the renderer: stock 1.4.2 still reserves the translator's limit, but pins a translator
 with an eight-set limit and puts the same output at slot 10.
+
+### Occlusion queries
+
+`0009` is KhronosGroup/MoltenVK#2867 (martinellimarco, open upstream) without its `Whats_New.md` line.
+MoltenVK adds each query's visibility results to its pool in a compute encoder, and the tag starts one
+after every render pass in which a query ended. Lichii keeps a query open through most passes of a
+frame, so Ocarina of Time paid for about 128 of them a frame in Hyrule Field. The patch waits until the
+results are copied or reset, or the command buffer ends. Drop it once the pinned MoltenVK has #2867.
 
 ## Build it against an SDK with Metal 4
 
