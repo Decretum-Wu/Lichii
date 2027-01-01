@@ -7,6 +7,22 @@
 
 namespace FileSys {
 
+IStorage::ReadPastEnd SparseStorage::DescribeReadPastEnd(size_t offset, size_t length) const {
+    if (length != 0 && this->GetEntryTable().IsEmpty()) {
+        const size_t size = GetSize();
+        if (offset > size || length > size - offset) {
+            ReadPastEnd plan;
+            plan.action = ReadPastEnd::Action::ZeroRange;
+            plan.zero_begin = 0;
+            plan.zero_end = length;
+            plan.count = length;
+            return plan;
+        }
+        return {};
+    }
+    return IndirectStorage::DescribeReadPastEnd(offset, length);
+}
+
 size_t SparseStorage::Read(u8* buffer, size_t size, size_t offset) const {
     // Validate preconditions.
     ASSERT(this->IsInitialized());

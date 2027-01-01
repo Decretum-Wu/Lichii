@@ -48,6 +48,12 @@ public:
         return m_inside_region_storage->GetSize();
     }
 
+    virtual ReadPastEnd DescribeReadPastEnd(size_t offset, size_t length) const override {
+        ReadPastEnd plan;
+        plan.chunkable = false;
+        return plan;
+    }
+
 private:
     bool CheckRegions(s64* out_current_size, s64 offset, s64 size) const {
         // Check if our region contains the access.

@@ -128,9 +128,52 @@ public:
     // Returns whether or not the file can be read from.
     virtual bool IsReadable() const = 0;
 
+    /// What Read does when the requested range extends past GetSize().
+    struct ReadPastEnd {
+        enum class Action {
+            /// Read the bytes that exist, leave the rest of the caller's buffer alone, and return
+            /// how many bytes were read.
+            Prefix,
+            /// Leave the caller's buffer alone and return count.
+            NoWrite,
+            /// Zero [zero_begin, zero_end) of the request, leave the rest alone, and return count.
+            ZeroRange,
+            /// Read read_size bytes from the start of the request, leave the rest alone, and return
+            /// count.
+            ReadThenStop,
+            /// Zero [read_size, request length), then read read_size bytes from the start of the
+            /// request and return how many were read.
+            ReadAndZero,
+        };
+        Action action{Action::Prefix};
+        std::size_t count{};
+        std::size_t zero_begin{};
+        std::size_t zero_end{};
+        std::size_t read_size{};
+        /// A read that cannot be completed zeroes [0, failure_zero_end) and returns 0.
+        bool zero_all_on_failure{};
+        std::size_t failure_zero_end{};
+        /// A read that cannot be completed returns 0 instead of the bytes read before it.
+        bool zero_count_on_empty_read{};
+        /// ReadThenStop counts the bytes read instead of count.
+        bool count_read_prefix{};
+        /// A failed aligned core read zeroes [core_failure_begin, core_failure_end) and restores
+        /// the guest bytes before core_failure_begin, as one whole read would have.
+        bool core_failure_zeroes{};
+        std::size_t core_failure_begin{};
+        std::size_t core_failure_end{};
+        /// False when Read cannot be called in pieces without changing what it does.
+        bool chunkable{true};
+    };
+
     // The primary method of reading from the file. Reads length bytes into data starting at offset
     // into file. Returns number of bytes successfully read.
     virtual std::size_t Read(u8* data, std::size_t length, std::size_t offset = 0) const = 0;
+    // Describes how Read behaves for a range past the end of the file, so a caller can read in
+    // pieces without changing what Read would leave in the buffer or return.
+    virtual ReadPastEnd DescribeReadPastEnd(std::size_t offset, std::size_t length) const {
+        return {};
+    }
     // The primary method of writing to the file. Writes length bytes from data starting at offset
     // into file. Returns number of bytes successfully written.
     virtual std::size_t Write(const u8* data, std::size_t length, std::size_t offset = 0) = 0;

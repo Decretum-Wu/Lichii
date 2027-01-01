@@ -59,6 +59,7 @@ enum class ArgumentType {
     InLargeData,
     OutBuffer,
     OutLargeData,
+    GuestOutBuffer,
 };
 
 template <typename T>
@@ -112,6 +113,11 @@ struct ArgumentTraits<InLargeData<T, A>> {
 template <typename T, int A>
 struct ArgumentTraits<OutLargeData<T, A>> {
     static constexpr ArgumentType Type = ArgumentType::OutLargeData;
+};
+
+template <>
+struct ArgumentTraits<GuestOutBuffer> {
+    static constexpr ArgumentType Type = ArgumentType::GuestOutBuffer;
 };
 
 template <typename T>
@@ -384,6 +390,10 @@ void ReadInArgument(bool is_domain, CallArguments& args, const u8* raw_data, HLE
             std::get<ArgIndex>(args) = std::span(ptr, size);
 
             return ReadInArgument<MethodArguments, CallArguments, PrevAlign, DataOffset, HandleIndex, InBufferIndex, OutBufferIndex + 1, RawDataFinished, ArgIndex + 1>(is_domain, args, raw_data, ctx, temp);
+        } else if constexpr (ArgumentTraits<ArgType>::Type == ArgumentType::GuestOutBuffer) {
+            std::get<ArgIndex>(args) = ArgType{ctx, OutBufferIndex};
+
+            return ReadInArgument<MethodArguments, CallArguments, PrevAlign, DataOffset, HandleIndex, InBufferIndex, OutBufferIndex + 1, RawDataFinished, ArgIndex + 1>(is_domain, args, raw_data, ctx, temp);
         } else {
             return ReadInArgument<MethodArguments, CallArguments, PrevAlign, DataOffset, HandleIndex, InBufferIndex, OutBufferIndex, RawDataFinished, ArgIndex + 1>(is_domain, args, raw_data, ctx, temp);
         }
@@ -457,6 +467,8 @@ void WriteOutArgument(bool is_domain, CallArguments& args, u8* raw_data, HLERequ
                 }
             }
 
+            return WriteOutArgument<MethodArguments, CallArguments, PrevAlign, DataOffset, OutBufferIndex + 1, RawDataFinished, ArgIndex + 1>(is_domain, args, raw_data, ctx, temp);
+        } else if constexpr (ArgumentTraits<ArgType>::Type == ArgumentType::GuestOutBuffer) {
             return WriteOutArgument<MethodArguments, CallArguments, PrevAlign, DataOffset, OutBufferIndex + 1, RawDataFinished, ArgIndex + 1>(is_domain, args, raw_data, ctx, temp);
         } else {
             return WriteOutArgument<MethodArguments, CallArguments, PrevAlign, DataOffset, OutBufferIndex, RawDataFinished, ArgIndex + 1>(is_domain, args, raw_data, ctx, temp);

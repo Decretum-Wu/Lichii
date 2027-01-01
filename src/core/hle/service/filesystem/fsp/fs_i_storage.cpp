@@ -4,14 +4,17 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <thread>
 
 #include "common/nx2_activity.h"
+#include "common/scratch_buffer.h"
 #include "common/settings.h"
 #include "core/core.h"
 #include "core/file_sys/common_funcs.h"
 #include "core/file_sys/errors.h"
+#include "core/file_sys/fssystem/fs_i_storage.h"
 #include "core/hle/service/cmif_serialization.h"
 #include "core/hle/service/filesystem/fsp/fs_i_storage.h"
 #include "core/hle/service/filesystem/fsp/fs_read_trace.h"
@@ -33,9 +36,7 @@ IStorage::IStorage(Core::System& system_, FileSys::VirtualFile backend_)
     RegisterHandlers(functions);
 }
 
-Result IStorage::Read(
-    OutBuffer<BufferAttr_HipcMapAlias | BufferAttr_HipcMapTransferAllowsNonSecure> out_bytes,
-    s64 offset, s64 length) {
+Result IStorage::Read(GuestOutBuffer out_bytes, s64 offset, s64 length) {
     LOG_DEBUG(Service_FS, "called, offset={:#x}, length={}", offset, length);
 
     R_UNLESS(length >= 0, FileSys::ResultInvalidSize);
@@ -51,9 +52,133 @@ Result IStorage::Read(
                          throttle.Delay(std::min(length, static_cast<s64>(out_bytes.size())));
     }
 
-    // Read the data from the Storage backend
+    // Read the data from the Storage backend.
     const ReadTraceScope trace{ReadTraceSource::Storage, length};
-    Common::Nx2Activity::NoteGuestRead(backend->Read(out_bytes.data(), length, offset));
+    constexpr size_t ChunkSize = 1 << 20;
+    const size_t total = static_cast<size_t>(length);
+    const size_t start = static_cast<size_t>(offset);
+
+    const auto past_end = backend->DescribeReadPastEnd(start, total);
+
+    if (!past_end.chunkable) {
+        Common::ScratchBuffer<u8> buffer;
+        buffer.resize_destructive(out_bytes.size());
+        if (out_bytes.size() != 0) {
+            out_bytes.Read(0, std::span<u8>{buffer.data(), out_bytes.size()});
+        }
+        const u64 read = backend->Read(buffer.data(), total, start);
+        if (out_bytes.size() != 0) {
+            out_bytes.Write(0, std::span<const u8>{buffer.data(), out_bytes.size()});
+        }
+        Common::Nx2Activity::NoteGuestRead(read);
+        R_SUCCEED();
+    }
+
+    const auto zero_range = [&](size_t begin, size_t end) {
+        const std::array<u8, 4096> zeros{};
+        for (size_t at = begin; at < end;) {
+            const size_t count = std::min(end - at, zeros.size());
+            out_bytes.Write(at, std::span<const u8>{zeros.data(), count});
+            at += count;
+        }
+    };
+    const auto read_prefix = [&](size_t size) -> u64 {
+        Common::ScratchBuffer<u8> chunk;
+        chunk.resize_destructive(std::min(size, ChunkSize));
+        std::array<u8, 0x200> saved_head{};
+        const size_t head_size =
+            past_end.core_failure_zeroes
+                ? std::min(past_end.core_failure_begin, saved_head.size())
+                : 0;
+        if (head_size != 0) {
+            out_bytes.Read(0, std::span<u8>{saved_head.data(), head_size});
+        }
+        const auto core_failure = [&]() -> u64 {
+            zero_range(past_end.core_failure_begin, past_end.core_failure_end);
+            if (head_size != 0) {
+                out_bytes.Write(0, std::span<const u8>{saved_head.data(), head_size});
+            }
+            return 0;
+        };
+        u64 done = 0;
+        while (done < size) {
+            const size_t want = std::min(size - static_cast<size_t>(done), ChunkSize);
+            if (past_end.core_failure_zeroes && done < past_end.core_failure_end &&
+                past_end.core_failure_end < done + want) {
+                const size_t core_len = past_end.core_failure_end - done;
+                const size_t tail_len = want - core_len;
+                out_bytes.Read(static_cast<size_t>(done), std::span<u8>{chunk.data(), want});
+                const size_t got_core = backend->Read(chunk.data(), core_len,
+                                                      start + static_cast<size_t>(done));
+                if (got_core < core_len) {
+                    return core_failure();
+                }
+                const size_t got_tail = backend->Read(chunk.data() + core_len, tail_len,
+                                                      start + past_end.core_failure_end);
+                out_bytes.Write(static_cast<size_t>(done),
+                                std::span<const u8>{chunk.data(), want});
+                if (got_tail < tail_len) {
+                    return 0;
+                }
+                done += want;
+                continue;
+            }
+            out_bytes.Read(static_cast<size_t>(done), std::span<u8>{chunk.data(), want});
+            const size_t got =
+                backend->Read(chunk.data(), want, start + static_cast<size_t>(done));
+            if (got < want && past_end.zero_all_on_failure) {
+                zero_range(0, past_end.failure_zero_end != 0 ? past_end.failure_zero_end : total);
+                return 0;
+            }
+            if (got < want && past_end.core_failure_zeroes &&
+                done < past_end.core_failure_end) {
+                return core_failure();
+            }
+            out_bytes.Write(static_cast<size_t>(done), std::span<const u8>{chunk.data(), want});
+            if (got < want) {
+                if (past_end.core_failure_zeroes && done >= past_end.core_failure_end) {
+                    return 0;
+                }
+                if (past_end.zero_count_on_empty_read && got == 0) {
+                    return 0;
+                }
+                done += got;
+                break;
+            }
+            done += got;
+        }
+        return done;
+    };
+
+    switch (past_end.action) {
+    case FileSys::IStorage::ReadPastEnd::Action::NoWrite:
+        Common::Nx2Activity::NoteGuestRead(past_end.count);
+        break;
+    case FileSys::IStorage::ReadPastEnd::Action::ZeroRange:
+        zero_range(past_end.zero_begin, past_end.zero_end);
+        Common::Nx2Activity::NoteGuestRead(past_end.count);
+        break;
+    case FileSys::IStorage::ReadPastEnd::Action::ReadThenStop: {
+        const u64 got = read_prefix(past_end.read_size);
+        Common::Nx2Activity::NoteGuestRead(past_end.count_read_prefix ? got : past_end.count);
+        break;
+    }
+    case FileSys::IStorage::ReadPastEnd::Action::ReadAndZero:
+        zero_range(past_end.read_size,
+                   past_end.zero_end != 0 ? past_end.zero_end : total);
+        Common::Nx2Activity::NoteGuestRead(read_prefix(past_end.read_size));
+        break;
+    case FileSys::IStorage::ReadPastEnd::Action::Prefix:
+    default:
+        if (total == 0) {
+            u8 dummy{};
+            u8* const pointer = out_bytes.size() > 0 ? &dummy : nullptr;
+            Common::Nx2Activity::NoteGuestRead(backend->Read(pointer, 0, start));
+        } else {
+            Common::Nx2Activity::NoteGuestRead(read_prefix(total));
+        }
+        break;
+    }
 
     R_SUCCEED();
 }

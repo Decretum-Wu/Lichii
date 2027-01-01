@@ -61,6 +61,7 @@ public:
     }
 
     virtual size_t Read(u8* buffer, size_t size, size_t offset) const override;
+    virtual ReadPastEnd DescribeReadPastEnd(size_t offset, size_t length) const override;
 
 private:
     void SetZeroStorage() {

@@ -27,6 +27,7 @@
 #include "core/hle/kernel/k_thread.h"
 #include "core/hle/kernel/kernel.h"
 #include "core/hle/kernel/svc_results.h"
+#include "core/hle/service/cmif_types.h"
 #include "core/hle/service/hle_ipc.h"
 #include "core/hle/service/ipc_helpers.h"
 #include "core/hle/service/server_manager.h"
@@ -491,53 +492,92 @@ std::size_t HLERequestContext::WriteBuffer(const void* buffer, std::size_t size,
 }
 
 std::size_t HLERequestContext::WriteBufferB(const void* buffer, std::size_t size,
-                                            std::size_t buffer_index) const {
+                                            std::size_t buffer_index, std::size_t offset) const {
     if (buffer_index >= BufferDescriptorB().size() || size == 0) {
         return 0;
     }
 
     const auto buffer_size{BufferDescriptorB()[buffer_index].Size()};
-    if (size > buffer_size) {
+    if (offset >= buffer_size) {
+        return 0;
+    }
+    const std::size_t available = buffer_size - offset;
+    if (size > available) {
         LOG_CRITICAL(Core, "size ({:016X}) is greater than buffer_size ({:016X})", size,
-                     buffer_size);
-        size = buffer_size; // TODO(bunnei): This needs to be HW tested
+                     available);
+        size = available; // TODO(bunnei): This needs to be HW tested
     }
 
-    memory.WriteBlock(BufferDescriptorB()[buffer_index].Address(), buffer, size);
+    memory.WriteBlock(BufferDescriptorB()[buffer_index].Address() + offset, buffer, size);
     return size;
 }
 
 std::size_t HLERequestContext::WriteBufferC(const void* buffer, std::size_t size,
-                                            std::size_t buffer_index) const {
+                                            std::size_t buffer_index, std::size_t offset) const {
     if (buffer_index >= BufferDescriptorC().size() || size == 0) {
         return 0;
     }
 
     const auto buffer_size{BufferDescriptorC()[buffer_index].Size()};
-    if (size > buffer_size) {
+    if (offset >= buffer_size) {
+        return 0;
+    }
+    const std::size_t available = buffer_size - offset;
+    if (size > available) {
         LOG_CRITICAL(Core, "size ({:016X}) is greater than buffer_size ({:016X})", size,
-                     buffer_size);
-        size = buffer_size; // TODO(bunnei): This needs to be HW tested
+                     available);
+        size = available; // TODO(bunnei): This needs to be HW tested
     }
 
-    memory.WriteBlock(BufferDescriptorC()[buffer_index].Address(), buffer, size);
+    memory.WriteBlock(BufferDescriptorC()[buffer_index].Address() + offset, buffer, size);
     return size;
 }
 
 void HLERequestContext::ReadWriteBufferContents(std::span<u8> out, bool buffer_b,
-                                                std::size_t buffer_index) const {
+                                                std::size_t buffer_index,
+                                                std::size_t offset) const {
     if (buffer_b) {
-        if (buffer_index < BufferDescriptorB().size()) {
-            const auto& descriptor = BufferDescriptorB()[buffer_index];
-            memory.ReadBlock(descriptor.Address(), out.data(),
-                             (std::min)(out.size(), static_cast<std::size_t>(descriptor.Size())));
+        if (buffer_index >= BufferDescriptorB().size()) {
+            return;
+        }
+        const auto& descriptor = BufferDescriptorB()[buffer_index];
+        if (offset >= descriptor.Size()) {
+            return;
+        }
+        const std::size_t size =
+            (std::min)(out.size(), static_cast<std::size_t>(descriptor.Size()) - offset);
+        if (size != 0) {
+            memory.ReadBlock(descriptor.Address() + offset, out.data(), size);
         }
         return;
     }
-    if (buffer_index < BufferDescriptorC().size()) {
-        const auto& descriptor = BufferDescriptorC()[buffer_index];
-        memory.ReadBlock(descriptor.Address(), out.data(),
-                         (std::min)(out.size(), static_cast<std::size_t>(descriptor.Size())));
+    if (buffer_index >= BufferDescriptorC().size()) {
+        return;
+    }
+    const auto& descriptor = BufferDescriptorC()[buffer_index];
+    if (offset >= descriptor.Size()) {
+        return;
+    }
+    const std::size_t size =
+        (std::min)(out.size(), static_cast<std::size_t>(descriptor.Size()) - offset);
+    if (size != 0) {
+        memory.ReadBlock(descriptor.Address() + offset, out.data(), size);
+    }
+}
+
+GuestOutBuffer::GuestOutBuffer(HLERequestContext& ctx, std::size_t index_)
+    : context{&ctx}, index{index_},
+      buffer_size{ctx.CanWriteBuffer(index_) ? ctx.GetWriteBufferSize(index_) : 0} {}
+
+void GuestOutBuffer::Read(std::size_t offset, std::span<u8> out) const {
+    if (context != nullptr) {
+        context->ReadWriteBufferContents(out, true, index, offset);
+    }
+}
+
+void GuestOutBuffer::Write(std::size_t offset, std::span<const u8> data) const {
+    if (context != nullptr) {
+        context->WriteBufferB(data.data(), data.size(), index, offset);
     }
 }
 

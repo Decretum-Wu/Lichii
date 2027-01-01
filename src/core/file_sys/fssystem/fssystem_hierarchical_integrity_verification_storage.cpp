@@ -129,4 +129,13 @@ size_t HierarchicalIntegrityVerificationStorage::GetSize() const {
     return m_data_size;
 }
 
+IStorage::ReadPastEnd HierarchicalIntegrityVerificationStorage::DescribeReadPastEnd(
+    size_t offset, size_t length) const {
+    ASSERT(m_data_size >= 0);
+    if (length == 0) {
+        return {};
+    }
+    return m_buffer_storages[m_max_layers - 2]->DescribeReadPastEnd(offset, length);
+}
+
 } // namespace FileSys
