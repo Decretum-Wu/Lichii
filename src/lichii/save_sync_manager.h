@@ -110,6 +110,7 @@ private:
     s64 last_time = 0;
     QString progress;
     bool syncing = false;
+    QtCommon::SaveSync::Direction sync_direction{};
     std::stop_source sync_stop;
     std::optional<QtCommon::SaveSync::Direction> next;
     std::list<Job> jobs;

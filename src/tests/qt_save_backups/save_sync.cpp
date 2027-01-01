@@ -716,6 +716,16 @@ private slots:
         QVERIFY(!a.Run());
         QCOMPARE(a.items.size(), std::size_t{1});
         QVERIFY(a.Is(State::UpToDate));
+        // And back. The ZIP names the other title of the game.
+        WriteFile(newer / "slot" / "progress.sav", "two");
+        QVERIFY(!b.Run());
+        QVERIFY(!a.Run());
+        QVERIFY(a.Is(State::UpToDate));
+        QCOMPARE(a.Live(), std::string{"two"});
+        a.Play("three");
+        QVERIFY(!a.Run());
+        QVERIFY(!b.Run());
+        QCOMPARE(ReadFile(newer / "slot" / "progress.sav"), std::string{"three"});
     }
 
     void onlyTheLastVersionsStay() {

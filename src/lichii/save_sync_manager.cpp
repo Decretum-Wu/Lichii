@@ -218,6 +218,10 @@ bool SaveSyncManager::ChangeSettings(const Settings& changed) {
         items.clear();
         last_error = {};
         last_time = 0;
+    } else if (syncing && changed.off != settings.off) {
+        // A game that was just turned off must not go up or come down any more.
+        next = next == Direction::Both ? Direction::Both : sync_direction;
+        sync_stop.request_stop();
     }
     settings = changed;
     emit Changed();
@@ -233,6 +237,7 @@ void SaveSyncManager::Sync(Direction direction) {
         return;
     }
     syncing = true;
+    sync_direction = direction;
     progress.clear();
     struct Result {
         Error error;

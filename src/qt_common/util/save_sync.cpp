@@ -843,11 +843,10 @@ private:
 
     /// Makes a version at the place a checked backup here.
     Error Fetch(const Item& item, const Head& head, Backups::Version& out) {
-        const auto title_id = ParseItemId(item.id)->title_id;
         const auto versions = Backups::List(context.folders, item.save.key);
         if (std::ranges::find(versions, head.contents, &Backups::Version::contents) !=
             versions.end()) {
-            if (auto outcome = Backups::Receive(context.folders, item.save, title_id, {},
+            if (auto outcome = Backups::Receive(context.folders, item.save, {},
                                                 head.contents, {});
                 !outcome.error) {
                 out = *std::move(outcome.version);
@@ -870,7 +869,7 @@ private:
                 hash != sent->sha256) {
                 continue;
             }
-            auto outcome = Backups::Receive(context.folders, item.save, title_id, file,
+            auto outcome = Backups::Receive(context.folders, item.save, file,
                                             head.contents, catalog->name);
             if (!outcome.error) {
                 out = *std::move(outcome.version);

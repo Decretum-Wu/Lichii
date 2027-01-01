@@ -173,7 +173,8 @@ void ReadNote(const fs::path& path, Version& version) {
 }
 
 /// A key without an owner also takes the save of a profile on another PC.
-bool ReadList(QuaZip& zip, const SaveKey& key, Stored& out) {
+/// Without a key the save can be any. Whoever asks then checks the contents.
+bool ReadList(QuaZip& zip, const SaveKey* key, Stored& out) {
     QuaZipFile file(&zip);
     if (!zip.goToFirstFile() || zip.getCurrentFileName() != ListName ||
         !file.open(QIODevice::ReadOnly) || file.usize() > MaxListSize) {
@@ -186,8 +187,9 @@ bool ReadList(QuaZip& zip, const SaveKey& key, Stored& out) {
     }
     const auto json = nlohmann::json::parse(data.begin(), data.end(), nullptr, false);
     try {
-        if (json.at("format") != 1 || json.at("title") != fmt::format("{:016X}", key.title_id) ||
-            (!key.owner.empty() && json.at("owner") != key.owner)) {
+        if (json.at("format") != 1 ||
+            (key && (json.at("title") != fmt::format("{:016X}", key->title_id) ||
+                     json.at("owner") != key->owner))) {
             return false;
         }
         auto& version = out.version;
@@ -227,7 +229,7 @@ Stored ReadStored(const Folders& folders, const SaveKey& key, const std::string&
     Stored stored;
     const auto path = ArchiveOf(folders, key, id);
     QuaZip zip(PathText(path));
-    if (!zip.open(QuaZip::mdUnzip) || !ReadList(zip, key, stored)) {
+    if (!zip.open(QuaZip::mdUnzip) || !ReadList(zip, &key, stored)) {
         stored = {};
         stored.version.damaged = true;
     }
@@ -1064,7 +1066,7 @@ Outcome Replace(const Folders& folders, const Save& save, u64 size,
     });
 }
 
-Outcome Receive(const Folders& folders, const Save& save, u64 title_id, const fs::path& archive,
+Outcome Receive(const Folders& folders, const Save& save, const fs::path& archive,
                 const std::string& contents, const std::string& name) {
     return WithSave(folders, save, [&]() -> Outcome {
         Files::FileLock lock;
@@ -1083,7 +1085,7 @@ Outcome Receive(const Folders& folders, const Save& save, u64 title_id, const fs
         Stored stored;
         {
             QuaZip zip(PathText(archive));
-            if (!zip.open(QuaZip::mdUnzip) || !ReadList(zip, {title_id, {}}, stored) ||
+            if (!zip.open(QuaZip::mdUnzip) || !ReadList(zip, nullptr, stored) ||
                 stored.version.contents != contents) {
                 return {Error{ErrorCode::Damaged, archive}, {}};
             }

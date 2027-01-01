@@ -98,11 +98,10 @@ Outcome Restore(const Folders& folders, const Save& save, const std::string& id,
 Outcome Replace(const Folders& folders, const Save& save, u64 size,
                 const std::function<Error(const std::filesystem::path& to)>& fill,
                 std::size_t keep);
-/// Adds the version that another PC made of its save of this title, once all of it is read and has
+/// Adds the version that another PC made of its save of this game, once all of it is read and has
 /// these contents. Returns the one that is here already, if there is one.
-Outcome Receive(const Folders& folders, const Save& save, u64 title_id,
-                const std::filesystem::path& archive, const std::string& contents,
-                const std::string& name);
+Outcome Receive(const Folders& folders, const Save& save, const std::filesystem::path& archive,
+                const std::string& contents, const std::string& name);
 /// Copies a version to a file outside the backup folder and reads the copy back.
 Error CopyOut(const Folders& folders, const SaveKey& key, const std::string& id,
               const std::filesystem::path& to);
