@@ -55,10 +55,22 @@ Result IStorage::Read(
     // Read the data from the Storage backend
     const ReadTraceScope trace{ReadTraceSource::Storage, length};
     const Core::Crypto::NczCacheErrorScope cache_error;
-    Common::Nx2Activity::NoteGuestRead(backend->Read(out_bytes.data(), length, offset));
+    const u64 read = backend->Read(out_bytes.data(), length, offset);
+    Common::Nx2Activity::NoteGuestRead(read);
     if (const u64 size = cache_error.FailedCacheSize()) {
         system.GetFileSystemController().NoteNczCacheFailure(size);
         R_THROW(FileSys::ResultDataCorrupted);
+    }
+
+    // A storage only counts what it read. Too little from inside it is damaged or missing data; a
+    // read that runs past its end is answered as before.
+    if (read < static_cast<u64>(length)) {
+        const u64 size = backend->GetSize();
+        if (static_cast<u64>(offset) <= size && static_cast<u64>(length) <= size - offset) {
+            LOG_ERROR(Service_FS, "Read {:#x} of {:#x} bytes at {:#x}: the game's data is damaged",
+                      read, length, offset);
+            R_THROW(FileSys::ResultDataCorrupted);
+        }
     }
 
     R_SUCCEED();
