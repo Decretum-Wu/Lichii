@@ -118,6 +118,8 @@ signals:
     void FullscreenOnStartChanged(bool enabled);
     void OpenGameFolderRequested(const QString& folder);
     void GraphicsPresetChanged();
+    /// Another profile is current, or one is gone.
+    void CurrentUserChanged();
     /// The player wants to start a game, and the settings are closed.
     void PlayRequested(quint64 title_id);
     /// The background brightness slider moved; Spotlight::BackgroundTone holds the preview.

@@ -1514,9 +1514,14 @@ private slots:
             QtConfig config{"qt-config", Config::ConfigType::GlobalConfig};
             Config::SetSaveDirectory(drive);
             backups.SetValue(drive + "/backups");
-            config.SaveFolders();
+            QVERIFY(config.SaveFolders());
             // What a crash right after this leaves.
             QVERIFY(std::filesystem::copy_file(file, stored));
+            // A folder in the place of the file can't be replaced.
+            std::filesystem::remove(file);
+            std::filesystem::create_directories(file / "folder");
+            QVERIFY(!config.SaveFolders());
+            std::filesystem::remove_all(file);
         }
         const auto load_stored = [&] {
             std::filesystem::copy_file(stored, file,

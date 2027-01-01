@@ -12,6 +12,7 @@
 #include <QStringList>
 #include <QWidget>
 
+#include "lichii/save_manager.h"
 #include "qt_common/util/save_backups.h"
 
 namespace Spotlight {
@@ -25,21 +26,6 @@ class QGridLayout;
 class QLabel;
 class QVBoxLayout;
 
-/// A save and its last backup, as the pages show them.
-struct SaveState {
-    QtCommon::SaveBackups::Save save;
-    /// False for an empty save, and for one that is gone but still has backups.
-    bool exists = false;
-    QtCommon::SaveBackups::Error error;
-    u64 size = 0;
-    u32 files = 0;
-    /// Milliseconds since 1970.
-    s64 saved = 0;
-    std::optional<QtCommon::SaveBackups::Version> latest;
-    /// Whether the last backup has the save as it is now.
-    bool backed_up = false;
-};
-
 namespace SaveText {
 
 /// "Today, 13:42", "Yesterday, 22:10" or "29 Dec, 20:15"
@@ -52,11 +38,6 @@ QString Size(u64 bytes);
 
 /// The profile that plays now, as SaveKey names it.
 std::string CurrentSaveOwner();
-
-/// The saves of a profile and those that all profiles share, with or without a game.
-std::vector<SaveState> ReadSaves(const QtCommon::SaveBackups::Folders& folders,
-                                 const std::filesystem::path& save_root, const std::string& owner,
-                                 std::optional<u64> title_id = {});
 
 /// Settings → Saves → Games
 class SavesList final : public QWidget {
@@ -153,7 +134,7 @@ private:
     void Rename(const Version& version);
     void SetPinned(const Version& version, bool pinned);
     void DeleteVersion(const Version& version);
-    void ShowMenu(const Version& version, QWidget* button);
+    void ShowMenu(Version version, QWidget* button);
 
     /// Runs the change in the background and shows what is wrong.
     void Change(const QString& text, std::function<Outcome()> work,

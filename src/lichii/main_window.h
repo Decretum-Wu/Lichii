@@ -609,6 +609,8 @@ private:
     QModelIndex FindInLibrary(u64 title_id) const;
     /// Asks what to do while the player's save folder is missing. Returns whether to play.
     bool CheckSaveFolder();
+    /// Reads the save of the selected game again, once nothing changes for a moment.
+    void RefreshSaveLine();
     /// Says next to Play when the selected game's save was last backed up.
     void UpdateSaveLine();
     bool OpenModStore(QWidget* parent, u64 initial_title_id, const std::string& file_name,
@@ -715,7 +717,9 @@ private:
     /// Shown when the loading screen is gone.
     QString save_warning;
     QTimer save_line_timer;
-    u64 save_line_title = 0;
+    /// The game and the profile that the line is about.
+    std::pair<u64, std::string> save_line_shows;
+    int save_line_request = 0;
 #ifdef HAS_RESHADE
     ConfigurePostProcessing* post_processing_dialog = nullptr;
 #endif

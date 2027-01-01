@@ -81,6 +81,8 @@ std::vector<Version> List(const Folders& folders, const SaveKey& key);
 std::optional<Version> Latest(const Folders& folders, const SaveKey& key);
 /// Tells which versions are the same as the save on disk: the `contents` of that save.
 Error ReadContents(const Folders& folders, const Save& save, std::string& contents);
+/// Whether the last readable version has the save as it is on disk now. `tree` is what is there.
+bool IsBackedUp(const Folders& folders, const Save& save, const Tree& tree);
 
 /// A version that the player makes. It stays until the player deletes it.
 Outcome BackUp(const Folders& folders, const Save& save, const std::string& name);
@@ -99,9 +101,10 @@ Error Remove(const Folders& folders, const Save& save, const std::string& id);
 Usage Measure(const Folders& folders);
 /// Keeps the newest whole version of each save and the pinned ones.
 Error FreeUp(const Folders& folders);
-/// Copies all versions, checks the copies, calls `moved`, and then removes the old ones.
+/// Copies all versions, checks the copies, calls `moved` to remember the new folder, and then
+/// removes the old ones. If `moved` returns an error, the old ones stay and the copies go.
 Error Move(const Folders& folders, const std::filesystem::path& to,
-           const std::function<void()>& moved);
+           const std::function<Error()>& moved);
 /// Removes what a crash left in the backup folder.
 void CleanUp(const Folders& folders);
 

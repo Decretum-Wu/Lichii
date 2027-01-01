@@ -921,6 +921,20 @@ bool HashFile(const fs::path& path, std::string& hash) {
     return !file.HasError();
 }
 
+/// The contents of a save, as a version of it would have them.
+Error HashSave(const Save& save, const Tree& tree, std::string& contents) {
+    Contents read{.tree = tree, .hashes = {}};
+    for (const auto& file : tree.files) {
+        const auto path =
+            NativePath(save.path, PathUsage::Tree) / Files::FromUtf8(file.path).make_preferred();
+        if (!HashFile(path, read.hashes.emplace_back())) {
+            return {ErrorCode::ReadFailed, path};
+        }
+    }
+    contents = read.Fingerprint();
+    return {};
+}
+
 } // Anonymous namespace
 
 std::vector<SaveKey> Keys(const Folders& folders) {
@@ -958,16 +972,26 @@ Error ReadContents(const Folders& folders, const Save& save, std::string& conten
             return {};
         }
     }
-    Contents read{.tree = tree, .hashes = {}};
-    for (const auto& file : tree.files) {
-        const auto path =
-            NativePath(save.path, PathUsage::Tree) / Files::FromUtf8(file.path).make_preferred();
-        if (!HashFile(path, read.hashes.emplace_back())) {
-            return {ErrorCode::ReadFailed, path};
-        }
+    return HashSave(save, tree, contents);
+}
+
+bool IsBackedUp(const Folders& folders, const Save& save, const Tree& tree) {
+    const auto latest = LatestStored(folders, save.key);
+    if (!latest) {
+        return false;
     }
-    contents = read.Fingerprint();
-    return {};
+    if (IsUnchanged(*latest, tree)) {
+        return true;
+    }
+    // Only a save with the same files can still be the same with other dates.
+    const auto& stored = latest->contents.tree;
+    const auto same_file = [](const Files::FileEntry& a, const Files::FileEntry& b) {
+        return a.path == b.path && a.size == b.size;
+    };
+    std::string contents;
+    return tree.folders == stored.folders &&
+           std::ranges::equal(tree.files, stored.files, same_file) &&
+           !HashSave(save, tree, contents) && contents == latest->version.contents;
 }
 
 Outcome BackUp(const Folders& folders, const Save& save, const std::string& name) {
@@ -1160,7 +1184,7 @@ Error FreeUp(const Folders& folders) {
     return result;
 }
 
-Error Move(const Folders& folders, const fs::path& to, const std::function<void()>& moved) {
+Error Move(const Folders& folders, const fs::path& to, const std::function<Error()>& moved) {
     Files::FileLock lock;
     if (const auto error = LockFolder(folders, true, lock)) {
         return error;
@@ -1216,11 +1240,13 @@ Error Move(const Folders& folders, const fs::path& to, const std::function<void(
             result = WriteError(VersionsOf(target, key), SpareRoom);
         }
     });
+    if (!result) {
+        result = moved();
+    }
     if (result) {
         return result;
     }
     undo.Cancel();
-    moved();
     for (const auto& [key, id] : sources) {
         RemoveFiles(folders, key, id);
         // Only removes empty folders.

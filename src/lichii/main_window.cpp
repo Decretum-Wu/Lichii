@@ -1429,7 +1429,7 @@ void MainWindow::InitializeWidgets() {
                     save_warning = reason;
                 }
             });
-    save_manager->store_settings = [this] { config->SaveFolders(); };
+    save_manager->store_settings = [this] { return config->SaveFolders(); };
     save_manager->find_in_library = [this](u64 title_id) -> std::optional<SaveManager::Game> {
         const auto game = FindInLibrary(title_id);
         if (!game.isValid()) {
@@ -1452,7 +1452,7 @@ void MainWindow::InitializeWidgets() {
     save_line_timer.setSingleShot(true);
     save_line_timer.setInterval(150);
     connect(&save_line_timer, &QTimer::timeout, this, &MainWindow::UpdateSaveLine);
-    connect(save_manager, &SaveManager::Changed, &save_line_timer, qOverload<>(&QTimer::start));
+    connect(save_manager, &SaveManager::Changed, this, &MainWindow::RefreshSaveLine);
     connect(save_manager, &SaveManager::Idle, this, [this] {
         if (close_pending) {
             close();
@@ -1536,7 +1536,7 @@ void MainWindow::InitializeWidgets() {
         launcher->SetSettingsDot(news->HasUnseen());
     }
     connect(launcher, &Spotlight::Launcher::RescanRequested, this, &MainWindow::OnGameListRefresh);
-    connect(game_list, &GameList::LibraryChanged, &save_line_timer, qOverload<>(&QTimer::start));
+    connect(game_list, &GameList::LibraryChanged, this, &MainWindow::RefreshSaveLine);
     connect(launcher, &Spotlight::Launcher::SavesRequested, this, [this] {
         const auto game = game_list->SelectedGame();
         OpenGameSaves(game.data(GameListItemPath::ProgramIdRole).toULongLong(),
@@ -3413,6 +3413,7 @@ bool MainWindow::SelectAndSetCurrentUser(
     }
 
     Settings::values.current_user = dialog.GetIndex();
+    RefreshSaveLine();
     return true;
 }
 
@@ -3700,6 +3701,7 @@ void MainWindow::BootGame(const QString& filename, Service::AM::FrontendAppletPa
                                : std::nullopt;
         if (index) {
             Settings::values.current_user = static_cast<s32>(*index);
+            RefreshSaveLine();
         } else {
             params.preselected_user_parameters.clear();
         }
@@ -5123,23 +5125,32 @@ bool MainWindow::CheckSaveFolder() {
     return true;
 }
 
+void MainWindow::RefreshSaveLine() {
+    // What is still being read may be older than this change.
+    ++save_line_request;
+    save_line_timer.start();
+}
+
 void MainWindow::UpdateSaveLine() {
     const auto selected = game_list->SelectedGame();
     const u64 title_id = selected.data(GameListItemPath::ProgramIdRole).toULongLong();
-    if (title_id != std::exchange(save_line_title, title_id)) {
+    const auto owner = CurrentSaveOwner();
+    if (std::pair next{title_id, owner}; next != save_line_shows) {
+        save_line_shows = std::move(next);
         launcher->SetSaveLine({}, {}, {});
     }
+    const int request = ++save_line_request;
     if (title_id == 0) {
         return;
     }
     const auto states = std::make_shared<std::vector<SaveState>>();
     save_manager->Run(
-        [states, title_id, owner = CurrentSaveOwner(), folders = SaveManager::Folders(),
+        [states, title_id, owner, folders = SaveManager::Folders(),
          root = Common::FS::GetEdenPath(Common::FS::EdenPath::SaveDir)] {
             *states = ReadSaves(folders, root, owner, title_id);
         },
-        [this, states, title_id] {
-            if (title_id != save_line_title) {
+        [this, states, request] {
+            if (request != save_line_request) {
                 return;
             }
             namespace Color = Spotlight::Color;
@@ -6459,6 +6470,8 @@ void MainWindow::OpenGlobalConfiguration(bool profiles, bool get_started, bool b
     }
     connect(&configure_dialog, &ConfigureDialog::PlayRequested, this,
             &MainWindow::PlayFromSettings);
+    connect(&configure_dialog, &ConfigureDialog::CurrentUserChanged, this,
+            &MainWindow::RefreshSaveLine);
     const auto selected = game_list->SelectedGame();
     if (emulation_running) {
         configure_dialog.SetGameScope(tr("Running game"), [this] {
@@ -6557,6 +6570,7 @@ void MainWindow::OpenGlobalConfiguration(bool profiles, bool get_started, bool b
 
         SetDefaultUIGeometry();
         RestoreUIState();
+        RefreshSaveLine();
     }
     bug_reporter->SetAutomatic(AutomaticReportsAnswer());
     InitializeHotkeys();

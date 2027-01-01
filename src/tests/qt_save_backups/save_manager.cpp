@@ -13,6 +13,7 @@
 #include "common/fs/path_util.h"
 #include "common/scope_exit.h"
 #include "lichii/save_manager.h"
+#include "qt_common/config/uisettings.h"
 
 namespace fs = std::filesystem;
 namespace Files = FrontendCommon::SaveFiles;
@@ -116,6 +117,76 @@ private slots:
         QVERIFY(idle.wait(30'000));
         QCOMPARE(made, std::size_t{1});
         manager.AbortPlay();
+    }
+
+    void backupFolderThatCantBeStored() {
+        QTemporaryDir directory;
+        const fs::path root{directory.path().toStdU16String()};
+        Common::FS::SetEdenPath(Common::FS::EdenPath::EdenDir, root);
+        fs::create_directories(root / "config");
+        Common::FS::SetEdenPath(Common::FS::EdenPath::ConfigDir, root / "config");
+        auto& setting = UISettings::values.save_backup_folder;
+        const auto original = setting.GetValue();
+        SCOPE_EXIT {
+            setting = original;
+        };
+        const auto before = Common::FS::PathToUTF8String(root / "before");
+        const auto after = Common::FS::PathToUTF8String(root / "after");
+        setting = before;
+        SaveManager manager{nullptr};
+        bool works = false;
+        std::vector<std::string> stored;
+        manager.store_settings = [&] {
+            stored.push_back(setting.GetValue());
+            return works;
+        };
+        const auto error = manager.SetBackupFolder(root / "after");
+        QVERIFY(error.code == Backups::ErrorCode::WriteFailed);
+        QVERIFY(!SaveManager::Explain(error).isEmpty());
+        QCOMPARE(setting.GetValue(), before);
+        QVERIFY(stored == (std::vector{after, before}));
+
+        works = true;
+        QVERIFY(!manager.SetBackupFolder(root / "after"));
+        QCOMPARE(setting.GetValue(), after);
+        QCOMPARE(stored.back(), after);
+    }
+
+    void readsSavesAndTheirBackups() {
+        QTemporaryDir directory;
+        const fs::path root{directory.path().toStdU16String()};
+        const std::string owner{"00112233445566778899AABBCCDDEEFF"};
+        const Backups::Folders folders{root / "state", root / "backups"};
+        fs::create_directories(folders.backups);
+        const Files::SaveKey key{0x0400F2C0115B6000, owner};
+        const Files::Save save{key, Files::FindSave(root / "nand", key)};
+        const auto read = [&] { return ReadSaves(folders, root / "nand", owner); };
+        QVERIFY(read().empty());
+        fs::create_directories(save.path);
+        std::ofstream(save.path / "a.sav") << "progress";
+        QCOMPARE(read().size(), std::size_t{1});
+        QVERIFY(!read()[0].has_versions);
+        QVERIFY(!Backups::BackUp(folders, save, "named").error);
+        QVERIFY(read()[0].backed_up);
+
+        fs::rename(save.path / "a.sav", save.path / "b.sav");
+        QVERIFY(!read()[0].backed_up);
+
+        // A save that is gone stays in the list, even if its backups are damaged.
+        fs::remove_all(save.path);
+        QCOMPARE(read().size(), std::size_t{1});
+        QVERIFY(read()[0].latest.has_value());
+        for (const auto& entry : fs::recursive_directory_iterator(folders.backups)) {
+            if (entry.path().extension() == ".zip") {
+                fs::resize_file(entry.path(), 10);
+            }
+        }
+        const auto states = read();
+        QCOMPARE(states.size(), std::size_t{1});
+        QVERIFY(!states[0].exists);
+        QVERIFY(!states[0].latest);
+        QVERIFY(states[0].has_versions);
+        QVERIFY(!states[0].backed_up);
     }
 };
 

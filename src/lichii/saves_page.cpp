@@ -443,28 +443,6 @@ QString SizeAndFiles(u64 size, u32 files) {
         .arg(SaveText::Size(size));
 }
 
-bool IsBackedUp(const SaveState& state) {
-    return state.exists && !state.error && state.latest && !state.latest->damaged &&
-           state.latest->saved == state.saved && state.latest->size == state.size &&
-           state.latest->files == state.files;
-}
-
-SaveState ReadState(const Backups::Folders& folders, Backups::Save save, bool on_disk) {
-    SaveState state{.save = std::move(save)};
-    state.latest = Backups::Latest(folders, state.save.key);
-    if (!on_disk) {
-        return state;
-    }
-    Backups::Tree tree;
-    state.error = Files::Scan(state.save.path, tree);
-    state.exists = state.error || !tree.IsEmpty();
-    state.size = tree.size;
-    state.files = static_cast<u32>(tree.files.size());
-    state.saved = tree.modified / 1'000'000;
-    state.backed_up = IsBackedUp(state);
-    return state;
-}
-
 /// A save in the list. The whole row opens it.
 class SaveRow final : public QAbstractButton {
 public:
@@ -493,7 +471,8 @@ public:
         } else if (!state.latest) {
             icon = QStringLiteral("warning-circle");
             tint = Color::Warning();
-            backup = SavesList::tr("No backup yet");
+            backup = state.has_versions ? SavesList::tr("The backups are damaged")
+                                        : SavesList::tr("No backup yet");
         } else {
             const bool current = state.backed_up || !state.exists;
             icon = current ? QStringLiteral("check-circle") : QStringLiteral("clock");
@@ -829,29 +808,6 @@ std::string CurrentSaveOwner() {
     const auto uuid = QtCommon::system->GetProfileManager().GetUser(
         static_cast<std::size_t>(Settings::values.current_user.GetValue()));
     return Files::OwnerOf(uuid ? uuid->AsU128() : u128{});
-}
-
-std::vector<SaveState> ReadSaves(const Backups::Folders& folders, const fs::path& save_root,
-                                 const std::string& owner, std::optional<u64> title_id) {
-    const auto wanted = [&](const Backups::SaveKey& key) {
-        return Files::IsGame(key.title_id) && (key.owner == owner || key.IsShared()) &&
-               (!title_id || Files::BaseTitle(key.title_id) == Files::BaseTitle(*title_id));
-    };
-    std::vector<SaveState> states;
-    for (auto& save : Files::FindSaves(save_root)) {
-        if (wanted(save.key)) {
-            states.push_back(ReadState(folders, std::move(save), true));
-        }
-    }
-    for (const auto& key : Backups::Keys(folders)) {
-        const bool known = std::ranges::any_of(
-            states, [&key](const SaveState& state) { return state.save.key == key; });
-        if (!known && wanted(key)) {
-            states.push_back(ReadState(folders, {key, Files::FindSave(save_root, key)}, false));
-        }
-    }
-    std::erase_if(states, [](const SaveState& state) { return !state.exists && !state.latest; });
-    return states;
 }
 
 SavesList::SavesList(QWidget* parent) : QWidget(parent) {
@@ -1282,7 +1238,7 @@ void SaveDetails::Load() {
                 const auto good = std::ranges::find(self->versions, false, &Version::damaged);
                 self->state.latest =
                     good == self->versions.end() ? std::nullopt : std::optional{*good};
-                self->state.backed_up = IsBackedUp(self->state);
+                self->state.backed_up = false;
             }
             self->loaded = true;
             self->Rebuild();
@@ -1389,7 +1345,7 @@ QWidget* SaveDetails::MakeCurrent() {
         about << tr("Saved %1").arg(SaveText::Within(state.saved))
               << SizeAndFiles(state.size, state.files);
     } else {
-        about << (versions.empty()
+        about << (!state.latest
                       ? tr("The game makes one when you play and save.")
                       : tr("Restore an earlier version, or start the game from the beginning."));
     }
@@ -1449,7 +1405,8 @@ QWidget* SaveDetails::MakeCurrent() {
     });
     if (!state.latest) {
         fact(QStringLiteral("warning-circle"), Color::Warning(), Color::Warning(),
-             tr("Not backed up yet"), tr("Make a backup to be able to go back"));
+             versions.empty() ? tr("Not backed up yet") : tr("The backups are damaged"),
+             tr("Make a backup to be able to go back"));
     } else if (same || !state.exists) {
         fact(QStringLiteral("check-circle"), Color::Success(), Color::Success(),
              tr("Backed up on this PC"), SaveText::When(state.latest->created));
@@ -1593,31 +1550,41 @@ QWidget* SaveDetails::MakeDelete() {
     return group;
 }
 
-void SaveDetails::ShowMenu(const Version& version, QWidget* button) {
-    Spotlight::Menu menu(button);
-    const auto add = [&menu](QStringView icon, const QString& text) {
-        return menu.addAction(Spotlight::Icon(icon, Color::MenuInk(), 16), text);
-    };
-    QAction* rename = nullptr;
-    QAction* pin = nullptr;
-    if (!version.damaged) {
-        rename = add(u"pencil-simple", version.name.empty() ? tr("Give it a name") : tr("Rename"));
-        pin = add(u"push-pin",
-                  version.pinned ? tr("Don't keep it for good") : tr("Keep until I delete it"));
-        menu.addSeparator();
-    }
-    auto* const remove = add(u"trash", tr("Delete this backup"));
-    const auto* const picked = menu.exec(button->mapToGlobal(
-        QPoint(button->width() - menu.sizeHint().width(), button->height() + 5)));
-    if (!picked) {
-        return;
-    }
-    if (picked == rename) {
+void SaveDetails::ShowMenu(const Version version, QWidget* button) {
+    enum class Pick { None, Rename, Pin, Remove };
+    // The rows can be made again while the menu is open, so it must not belong to one of them, and
+    // it is gone before anything else opens.
+    const auto pick = [&] {
+        Spotlight::Menu menu(window());
+        const auto add = [&menu](QStringView icon, const QString& text, Pick value) {
+            menu.addAction(Spotlight::Icon(icon, Color::MenuInk(), 16), text)
+                ->setData(static_cast<int>(value));
+        };
+        if (!version.damaged) {
+            add(u"pencil-simple", version.name.empty() ? tr("Give it a name") : tr("Rename"),
+                Pick::Rename);
+            add(u"push-pin",
+                version.pinned ? tr("Don't keep it for good") : tr("Keep until I delete it"),
+                Pick::Pin);
+            menu.addSeparator();
+        }
+        add(u"trash", tr("Delete this backup"), Pick::Remove);
+        const auto* const picked = menu.exec(button->mapToGlobal(
+            QPoint(button->width() - menu.sizeHint().width(), button->height() + 5)));
+        return picked ? static_cast<Pick>(picked->data().toInt()) : Pick::None;
+    }();
+    switch (pick) {
+    case Pick::None:
+        break;
+    case Pick::Rename:
         Rename(version);
-    } else if (picked == pin) {
+        break;
+    case Pick::Pin:
         SetPinned(version, !version.pinned);
-    } else if (picked == remove) {
+        break;
+    case Pick::Remove:
         DeleteVersion(version);
+        break;
     }
 }
 
@@ -2200,10 +2167,12 @@ void SaveFolders::MoveBackups() {
         [folders, to, error] {
             *error = Backups::Move(folders, to, [&to] {
                 // Remembered before the old backups go, so a crash leaves nothing lost.
+                Backups::Error stored;
                 QMetaObject::invokeMethod(
                     SaveManager::Instance(),
-                    [&to] { SaveManager::Instance()->SetBackupFolder(to); },
+                    [&to, &stored] { stored = SaveManager::Instance()->SetBackupFolder(to); },
                     Qt::BlockingQueuedConnection);
+                return stored;
             });
         },
         [self = QPointer<SaveFolders>{this}, error] {

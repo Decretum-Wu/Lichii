@@ -703,6 +703,10 @@ void ConfigureDialog::BuildSettings() {
     connect(settings_page->ResetButton(), &QAbstractButton::clicked, reset,
             &QAbstractButton::click);
     settings_page->SetProfileWidget(profile_tab->CreateSwitcher([this] { ShowProfiles(); }));
+    connect(profile_tab.get(), &ConfigureProfileManager::CurrentUserChanged, this,
+            &ConfigureDialog::CurrentUserChanged);
+    connect(profile_tab->Model(), &QAbstractItemModel::rowsRemoved, this,
+            &ConfigureDialog::CurrentUserChanged);
     settings_page->SetBuilder(quick, [this, quick, graphics] {
         auto* review = new Spotlight::PillButton(tr("Save & review"), {},
                                                  Spotlight::PillButton::Kind::Accent);
