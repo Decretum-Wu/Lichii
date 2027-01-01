@@ -157,7 +157,8 @@ struct ImageBase {
     std::vector<std::pair<u64, u64>> cpu_replaced_ranges;
     u64 scale_tick = 0;
     bool has_scaled = false;
-    /// Its scaled copy got no memory: the image stays at its own size and never asks again.
+    /// Its scaled copy got no memory, or the host can't scale it: the image stays at its own size
+    /// and never asks again.
     bool scale_refused = false;
     /// That happened to an image it reaches through aliases. It stays until the end of the frame
     /// in which that one, or one between them, is deleted.
@@ -195,6 +196,7 @@ struct ImageBase {
     /// frame_tick + 1 of the first frame a render pass other than a clear wrote it since the guest
     /// last did, or 0.
     u64 first_written_frame = 0;
+    bool in_rt_history = false;
     bool xenoblade_gob_view = false;
     /// The GPU wrote this image (MarkModification). Unlike GpuModified, a flush back to guest
     /// memory keeps it: those bytes stay in this image's GOB order.

@@ -158,6 +158,11 @@ struct Values {
                                       Settings::Specialization::Default,
                                       true,
                                       true};
+    Setting<bool> save_backups{linkage, true, "save_backups", Category::Ui};
+    // Per save, without the pinned ones.
+    Setting<u32> save_backups_kept{linkage, 10, "save_backups_kept", Category::Ui};
+    // Empty for the folder in the user directory.
+    Setting<std::string> save_backup_folder{linkage, {}, "save_backup_folder", Category::Paths};
     Setting<bool> show_fullscreen_hint{linkage,
                                        true,
                                        "show_fullscreen_hint",
@@ -201,6 +206,8 @@ struct Values {
     Setting<bool> enable_screenshot_save_as{linkage, false, "enable_screenshot_save_as",
                                             Category::Screenshots};
     Setting<u32> screenshot_height{linkage, 0, "screenshot_height", Category::Screenshots};
+    Setting<bool> screenshot_flash{linkage, false, "screenshot_flash", Category::Screenshots};
+    Setting<bool> screenshot_sound{linkage, false, "screenshot_sound", Category::Screenshots};
 
     std::string roms_path;
     std::string game_dir_deprecated;

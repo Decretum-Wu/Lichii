@@ -112,8 +112,9 @@ public:
     [[nodiscard]] static u64 RefusedCommits() noexcept;
 
     /// Guest memory in this process that the system doesn't count as private: what is committed on
-    /// Windows and in use on Linux. 0 elsewhere. Safe in a crash handler.
-    [[nodiscard]] static u64 SharedGuestBytes() noexcept;
+    /// Windows and in use on Linux. No value on macOS, when guest memory uses a private fallback
+    /// buffer, or when Linux cannot stat its backing file. Safe in a crash handler.
+    [[nodiscard]] static std::optional<u64> SharedGuestBytes() noexcept;
 
     /// Bytes of this guest memory committed so far (Windows, reserved section only).
     [[nodiscard]] u64 CommittedBytes() const noexcept;
@@ -170,6 +171,8 @@ private:
         size_t fastmem_attempts{};
         size_t fallback_attempts{};
         bool fail_fault_handler{}; ///< Windows: as if the fault handler's registration failed
+        bool fail_posix_backing_resize{};
+        size_t posix_backing_resize_attempts{};
     };
     static thread_local AllocationTestControl* allocation_test_control;
     /// Windows: the fault handler calls `pause` once it has accepted a fault, before it commits

@@ -161,6 +161,8 @@ void Load(VkDevice device, DeviceDispatch& dld) noexcept {
     X(vkCmdSetDepthTestEnableEXT);
     X(vkCmdSetDepthWriteEnableEXT);
     X(vkCmdSetPrimitiveRestartEnableEXT);
+    // Adapted from Eglantine src/video_core/vulkan_common/vulkan_wrapper.cpp at d8eb780f8a (kraibse).
+    X(vkCmdSetPrimitiveRestartIndexEXT);
     X(vkCmdSetRasterizerDiscardEnableEXT);
     X(vkCmdSetAlphaToCoverageEnableEXT);
     X(vkCmdSetAlphaToOneEnableEXT);
@@ -592,7 +594,6 @@ DebugReportCallback Instance::CreateDebugReportCallback(
     return DebugReportCallback(object, handle, *dld);
 }
 
-#ifdef LICHII_ENABLE_VTX_HLE
 bool Image::IsDeviceLocal() const noexcept {
     if (!handle || !allocation) {
         return false;
@@ -601,7 +602,6 @@ bool Image::IsDeviceLocal() const noexcept {
     vmaGetAllocationMemoryProperties(allocator, allocation, &flags);
     return (flags & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT) != 0;
 }
-#endif
 
 void Image::SetObjectNameEXT(const char* name) const {
     SetObjectName(dld, owner, handle, VK_OBJECT_TYPE_IMAGE, name);

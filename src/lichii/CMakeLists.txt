@@ -31,9 +31,11 @@ if(LICHII_TESTS)
         add_subdirectory(../tests/qt_mod_store ${CMAKE_BINARY_DIR}/qt_mod_store_tests)
         add_subdirectory(../tests/qt_lobby_span ${CMAKE_BINARY_DIR}/qt_lobby_span_tests)
         add_subdirectory(../tests/qt_nup ${CMAKE_BINARY_DIR}/qt_nup_tests)
+        add_subdirectory(../tests/qt_save_backups ${CMAKE_BINARY_DIR}/qt_save_backups_tests)
         add_subdirectory(../tests/qt_sgdb ${CMAKE_BINARY_DIR}/qt_sgdb_tests)
         add_subdirectory(../tests/qt_settings ${CMAKE_BINARY_DIR}/qt_settings_tests)
         add_subdirectory(../tests/qt_settings_transfer ${CMAKE_BINARY_DIR}/qt_settings_transfer_tests)
+        add_subdirectory(../tests/qt_software_keyboard ${CMAKE_BINARY_DIR}/qt_software_keyboard_tests)
         add_subdirectory(../tests/qt_spotlight_surfaces ${CMAKE_BINARY_DIR}/qt_spotlight_surfaces_tests)
         add_subdirectory(../tests/qt_whats_new ${CMAKE_BINARY_DIR}/qt_whats_new_tests)
         add_subdirectory(../tests/qt_window_frame ${CMAKE_BINARY_DIR}/qt_window_frame_tests)
@@ -221,6 +223,7 @@ add_executable(lichii
     hotkeys.cpp
     close_confirmation.h
     file_open_queue.h
+    graphics_start_message.h
     hotkeys.h
     install_dialog.cpp
     install_dialog.h
@@ -254,6 +257,7 @@ add_executable(lichii
     multiplayer/moderation_dialog.cpp
     multiplayer/moderation_dialog.h
     multiplayer/moderation_dialog.ui
+    multiplayer/room_join.h
     multiplayer/state.cpp
     multiplayer/state.h
     multiplayer/validation.h
@@ -296,6 +300,11 @@ add_executable(lichii
     nup_dialogs.h nup_dialogs.cpp
     shader_warm_dialog.h shader_warm_dialog.cpp
     recommended_settings_dialog.h recommended_settings_dialog.cpp
+    save_manager.h save_manager.cpp
+    save_sync_manager.h save_sync_manager.cpp
+    save_sync_page.h save_sync_page.cpp
+    saves_page.h saves_page.cpp
+    saves_widgets.h saves_widgets.cpp
     save_recovery_dialog.h save_recovery_dialog.cpp
     settings_transfer_dialog.h settings_transfer_dialog.cpp
     whats_new_dialog.h whats_new_dialog.cpp
@@ -340,6 +349,7 @@ add_executable(lichii
     spotlight/stopping_overlay.cpp spotlight/stopping_overlay.h
     spotlight/style.cpp spotlight/style.h
 
+    unpack_progress.h unpack_progress.cpp
     data_dialog.h data_dialog.cpp
     ryujinx_dialog.h ryujinx_dialog.cpp
     main_window.h main_window.cpp main.ui
@@ -349,6 +359,8 @@ add_executable(lichii
     configuration/addon/mod_select_dialog.h configuration/addon/mod_select_dialog.cpp
 
     render/performance_overlay.h render/performance_overlay.cpp
+    render/screenshot.h render/screenshot.cpp
+    render/screenshot_feedback.cpp
     updater/update_dialog.h updater/update_dialog.cpp updater/update_dialog.ui
     game/common.h
     game/carousel.h game/carousel.cpp
@@ -627,6 +639,15 @@ if (FLYHIGH_DIR)
         COMMAND ${CMAKE_COMMAND} -E copy_if_different
             "${FLYHIGH_DIR}/LICENSE" "${FLYHIGH_DIR}/NOTICE" "${FLYHIGH_LICENSE_DIR}"
         VERBATIM)
+endif()
+
+if (ENABLE_LSFG4)
+    target_sources(lichii PRIVATE
+        configuration/lsfg4_panel.cpp
+        configuration/lsfg4_panel.h
+        configuration/lsfg4_steam.cpp
+        configuration/lsfg4_steam.h
+    )
 endif()
 
 if (ENABLE_WEB_SERVICE)

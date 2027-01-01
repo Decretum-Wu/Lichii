@@ -127,8 +127,10 @@ if(ENABLE_WERROR)
 endif()
 
 
-# Lossless Scaling frame generation. Only Android.
+# LSFG 4.0 is an optional desktop backend in addition to the existing frame generators.
 option(ENABLE_LSFG "Enable frame generation (LSFG and Lichii Optical Flow)" ON)
+cmake_dependent_option(ENABLE_LSFG4 "Enable LSFG 4.0 with LSFG4-VK" OFF
+                       "ENABLE_LSFG;NOT ANDROID;NOT APPLE;NOT LICHII_STATIC_ROOM" OFF)
 
 option(ENABLE_RESHADE "Enable ReShade FX post-processing effects" ON)
 
@@ -503,8 +505,6 @@ if (Boost_ADDED)
             add_compile_options($<$<COMPILE_LANGUAGE:C,CXX>:-pthreads>)
         endif()
 
-        target_compile_options(boost_heap INTERFACE $<$<COMPILE_LANGUAGE:C,CXX>:-Wno-shadow>)
-        target_compile_options(boost_icl INTERFACE $<$<COMPILE_LANGUAGE:C,CXX>:-Wno-shadow>)
         target_compile_options(boost_asio INTERFACE
             $<$<COMPILE_LANGUAGE:C,CXX>:-Wno-conversion>
             $<$<COMPILE_LANGUAGE:C,CXX>:-Wno-implicit-fallthrough>)

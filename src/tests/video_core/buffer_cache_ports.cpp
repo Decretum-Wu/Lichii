@@ -468,8 +468,11 @@ struct UsageRuntime : Runtime {
     void BindVertexBuffers(const VideoCommon::HostBindings<UsageBuffer>& bindings) {
         vertex_binds += static_cast<u32>(bindings.buffers.size());
     }
-    template <typename... Args>
-    void BindIndexBuffer(Args&&...) {}
+    using Regs = Tegra::Engines::Maxwell3D::Regs;
+    void BindIndexBuffer(Regs::PrimitiveTopology, Regs::IndexFormat, u32, u32, UsageBuffer&,
+                         u32, u32, u32 restart = ~0U) {
+        bound_restart = restart;
+    }
     using Runtime::CopyBuffer;
     void CopyBuffer(UsageBuffer& dst, Buffer* src, std::span<const VideoCommon::BufferCopy> copies,
                     bool) {
@@ -480,6 +483,7 @@ struct UsageRuntime : Runtime {
 
     u64 stamp{1};
     u32 vertex_binds{};
+    u32 bound_restart{~0U};
 };
 
 UsageBuffer::UsageBuffer(UsageRuntime& runtime_, VideoCommon::NullBufferParams params)
@@ -594,7 +598,8 @@ struct BufferCacheTestAccess {
     }
     /// A draw or dispatch binds [address, address + size) of buffer `id`: its CPU-modified bytes
     /// are uploaded.
-    static void Upload(Cache& cache, BufferId id, DAddr address, u32 size) {
+    template <class C>
+    static void Upload(C& cache, BufferId id, DAddr address, u32 size) {
         (void)cache.SynchronizeBuffer(cache.slot_buffers[id], address, size);
     }
     /// GPU addresses resolve through `memory` (ObtainBuffer).
@@ -709,7 +714,8 @@ struct BufferCacheTestAccess {
     static void Delete(Cache& cache, BufferId id) {
         cache.DeleteBuffer(id);
     }
-    static void UpdateIndex(Cache& cache) {
+    template <typename C>
+    static void UpdateIndex(C& cache) {
         cache.UpdateIndexBuffer();
     }
     static BufferId InlineIndexBuffer(Cache& cache) {
@@ -1914,28 +1920,51 @@ TEST_CASE("Uniform keep ends where the CPU may have synchronised and at memory m
           "[buffer_ports]") {
     KeepFixture f{nullptr};
     const VideoCommon::Nx2FastDraw::Delta unchanged{};
+
+    // Tracked-clean cached pages notify the buffer cache on guest CPU writes, so a fence or an
+    // unrelated mapping to unmapped GPU space keeps them; remapping an existing mapping ends them.
     f.Draw(nullptr);
     f.Draw(&unchanged);
     REQUIRE(f.Counts().kept == 1);
-
-    // A fence: the guest may have rewritten the buffer since without the caches seeing it.
     VideoCommon::Nx2FastDraw::Break(VideoCommon::Nx2FastDraw::Reason::Fence);
-    f.UboBytes()[0x10] = 5;
-    f.Draw(&unchanged);
-    REQUIRE(f.Counts().kept == 1);
     f.Draw(&unchanged);
     REQUIRE(f.Counts().kept == 2);
-    // State changes between draws are no such point.
     VideoCommon::Nx2FastDraw::Break(VideoCommon::Nx2FastDraw::Reason::Register);
     f.Draw(&unchanged);
     REQUIRE(f.Counts().kept == 3);
-
     f.memory->Map(0x200000, 0x20000, 0x10000, Tegra::PTEKind::PITCH, true);
-    f.UboBytes()[0x20] = 6;
-    f.Draw(&unchanged);
-    REQUIRE(f.Counts().kept == 3);
     f.Draw(&unchanged);
     REQUIRE(f.Counts().kept == 4);
+    f.memory->Map(0x100000, 0x20000, 0x10000, Tegra::PTEKind::PITCH, true);
+    f.UboBytes()[0x20] = 6;
+    f.Draw(&unchanged);
+    REQUIRE(f.Counts().kept == 4);
+    f.Draw(&unchanged);
+    REQUIRE(f.Counts().kept == 5);
+
+    // An untracked page is not write-protected: after a fence the guest may have rewritten it
+    // without the caches seeing it, even if a later upload tracks the page before the next draw.
+    f.cache->WriteMemory(KeepFixture::Ubo, KeepFixture::UboSize);
+    f.Draw(&unchanged);
+    REQUIRE(f.Counts().kept == 5);
+    f.Draw(&unchanged);
+    REQUIRE(f.Counts().kept == 6);
+    VideoCommon::Nx2FastDraw::Break(VideoCommon::Nx2FastDraw::Reason::Fence);
+    f.UboBytes()[0x10] = 5;
+    Access::Upload(*f.cache, f.id, KeepFixture::Ubo, KeepFixture::UboSize);
+    f.Draw(&unchanged);
+    REQUIRE(f.Counts().kept == 6);
+    f.Draw(&unchanged);
+    REQUIRE(f.Counts().kept == 7);
+}
+
+TEST_CASE("RemapSerial advances when a big page overrides a non-zero small page",
+          "[buffer_ports]") {
+    Fixture f;
+    f.memory->Map(0x201000, 0x21000, 0x1000, Tegra::PTEKind::PITCH, false);
+    const u64 before = f.memory->RemapSerial();
+    f.memory->Map(0x200000, 0x20000, 0x10000, Tegra::PTEKind::PITCH, true);
+    REQUIRE(f.memory->RemapSerial() > before);
 }
 
 TEST_CASE("Uniform keep ends at DMA copies, DMA clears and inline uploads over the range",
@@ -4182,6 +4211,54 @@ TEST_CASE("A DMA clear leaves the device memory between its runs alone", "[buffe
         f.cache->ObtainCPUBuffer(0x30000, page_size, no_sync, no_operation);
     REQUIRE(std::ranges::all_of(std::span{kept->bytes}.subspan(kept_offset, page_size),
                                 [](u8 byte) { return byte == 0x42; }));
+}
+
+TEST_CASE("Index bindings follow the guest restart marker even when the buffer stays bound",
+          "[buffer_ports][restart]") {
+    using Regs = Tegra::Engines::Maxwell3D::Regs;
+    using Format = Regs::IndexFormat;
+    using Topology = Regs::PrimitiveTopology;
+    BasicFixture<UsageRuntime, UsageCache> f;
+    Tegra::Control::ChannelState state{0};
+    state.memory_manager = &*f.memory;
+    state.payload.emplace(f.system, *f.memory, state);
+    VideoCommon::BufferCacheChannelInfo channel{state};
+    Access::UseChannel(*f.cache, channel);
+    const auto id = Access::Add(*f.cache, 0x10000, 0x10000);
+    channel.index_buffer = {.device_addr = 0x10800, .size = 0x100, .buffer_id = id};
+    auto& draw = channel.maxwell3d.draw_manager.draw_state;
+    auto& restart = channel.maxwell3d.regs.primitive_restart;
+    for (auto format : {Format::UnsignedByte, Format::UnsignedShort, Format::UnsignedInt}) {
+        draw.index_buffer.format = format;
+        const u32 mask = ~0U >> (32 - 8 * draw.index_buffer.FormatSizeInBytes());
+        for (auto topology : {Topology::TriangleStrip, Topology::TriangleFan, Topology::LineStrip}) {
+            draw.topology = topology;
+            for (u32 marker : {8U, mask, 0U, 0x12340008U, ~0U}) {
+                CAPTURE(format, topology, marker);
+                restart = {.enabled = 1, .index = marker};
+                Access::DrawIndices(*f.cache);
+                CHECK(f.runtime.bound_restart == ((marker & mask) == mask ? ~0U : marker & mask));
+                restart.enabled = 0;
+                Access::DrawIndices(*f.cache);
+                CHECK(f.runtime.bound_restart == ~0U);
+            }
+        }
+    }
+    draw.topology = Topology::TriangleStrip;
+    draw.index_buffer.format = Format::UnsignedInt;
+    constexpr std::array<u32, 7> inline_indices{0, 1, 2, 8, 3, 4, ~0U};
+    draw.index_buffer.count = inline_indices.size();
+    auto& bytes = draw.inline_index_draw_indexes;
+    bytes.resize(sizeof(inline_indices));
+    std::memcpy(bytes.data(), inline_indices.data(), bytes.size());
+    channel.maxwell3d.dirty.flags[VideoCommon::Dirty::IndexBuffer] = true;
+    Access::UpdateIndex(*f.cache);
+    restart = {.enabled = 1, .index = 8};
+    Access::DrawIndices(*f.cache);
+    CHECK(f.runtime.bound_restart == 8);
+    const auto& uploaded = Access::Get(*f.cache, channel.index_buffer.buffer_id).bytes;
+    REQUIRE(uploaded.size() >= bytes.size());
+    CHECK(std::ranges::equal(bytes, std::span{uploaded}.first(bytes.size())));
 }
 
 TEST_CASE("Every posted draw marks the buffers it keeps from an earlier one as used",

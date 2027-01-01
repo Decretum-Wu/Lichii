@@ -65,7 +65,7 @@ MemoryManager::MemoryManager(Core::System& system_, MaxwellDeviceMemoryManager& 
     big_page_table_dev.ResizeAndClear(big_page_table_size);
     big_entries.resize(big_page_table_size / 32, 0);
     big_page_continuous.resize(big_page_table_size / continuous_bits, 0);
-    entries.resize(page_table_size / 32, 0);
+    entries.ResizeAndClear(page_table_size / 32);
 }
 
 MemoryManager::MemoryManager(Core::System& system_, u64 address_space_bits_, GPUVAddr split_address_, u64 big_page_bits_, u64 page_bits_)
@@ -101,11 +101,24 @@ void MemoryManager::SetEntry(size_t position, MemoryManager::EntryType entry, bo
             (~(3ULL << sub_index * 2) & entry_mask) | (static_cast<u64>(entry) << sub_index * 2);
     } else {
         position = position >> page_bits;
-        const u64 entry_mask = entries[position / 32];
+        const size_t word = position / 32;
+        const u64 entry_mask = entries[word];
         const size_t sub_index = position % 32;
-        entries[position / 32] =
+        const u64 next =
             (~(3ULL << sub_index * 2) & entry_mask) | (static_cast<u64>(entry) << sub_index * 2);
+        if (next != entry_mask) {
+            entries.GetAndFault(word) = next;
+        }
     }
+}
+
+bool MemoryManager::HasMappedSmallPages(GPUVAddr gpu_addr) const {
+    // The 16 or 32 small pages of a big page share one word.
+    const size_t first = (gpu_addr & ~big_page_mask) >> page_bits;
+    const size_t count = big_page_size >> page_bits;
+    constexpr u64 all_mapped = static_cast<u64>(EntryType::Mapped) * 0x5555'5555'5555'5555ULL;
+    const u64 mapped = (all_mapped >> (64 - 2 * count)) << (2 * (first % 32));
+    return (entries[first / 32] & mapped) != 0;
 }
 
 PTEKind MemoryManager::GetPageKind(GPUVAddr gpu_addr) const {
@@ -167,8 +180,13 @@ GPUVAddr MemoryManager::PageTableOp(GPUVAddr gpu_addr, DAddr dev_addr, size_t si
         page_table.ReserveRange(gpu_addr, size);
     }
     NotifyMappingChanges(gpu_addr, dev_addr, size, entry_type, false);
+    bool overwritten = entry_type != EntryType::Mapped;
     for (u64 offset{}; offset < size; offset += page_size) {
         const GPUVAddr current_gpu_addr = gpu_addr + offset;
+        if (!overwritten && (GetEntry(current_gpu_addr, false) == EntryType::Mapped ||
+                             GetEntry(current_gpu_addr, true) == EntryType::Mapped)) {
+            overwritten = true;
+        }
         SetEntry(current_gpu_addr, entry_type, false);
         if (entry_type == EntryType::Mapped) {
             const DAddr current_dev_addr = dev_addr + offset;
@@ -182,6 +200,9 @@ GPUVAddr MemoryManager::PageTableOp(GPUVAddr gpu_addr, DAddr dev_addr, size_t si
         kind_map.Map(gpu_addr, gpu_addr + size, kind);
     }
     UpdateContinuousRuns(gpu_addr, size);
+    if (overwritten) {
+        remap_serial.fetch_add(1, std::memory_order_release);
+    }
     map_serial.fetch_add(1, std::memory_order_release);
     return gpu_addr;
 }
@@ -196,8 +217,13 @@ GPUVAddr MemoryManager::BigPageTableOp(GPUVAddr gpu_addr, DAddr dev_addr, size_t
         return gpu_addr;
     }
     NotifyMappingChanges(gpu_addr, dev_addr, size, entry_type, true);
+    bool overwritten = entry_type != EntryType::Mapped;
     for (u64 offset{}; offset < size; offset += big_page_size) {
         const GPUVAddr current_gpu_addr = gpu_addr + offset;
+        if (!overwritten && (GetEntry(current_gpu_addr, true) == EntryType::Mapped ||
+                             HasMappedSmallPages(current_gpu_addr))) {
+            overwritten = true;
+        }
         SetEntry(current_gpu_addr, entry_type, true);
         if (entry_type == EntryType::Mapped) {
             const DAddr current_dev_addr = dev_addr + offset;
@@ -228,6 +254,9 @@ GPUVAddr MemoryManager::BigPageTableOp(GPUVAddr gpu_addr, DAddr dev_addr, size_t
         kind_map.Map(gpu_addr, gpu_addr + size, kind);
     }
     UpdateContinuousRuns(gpu_addr, size);
+    if (overwritten) {
+        remap_serial.fetch_add(1, std::memory_order_release);
+    }
     map_serial.fetch_add(1, std::memory_order_release);
     return gpu_addr;
 }
@@ -248,6 +277,23 @@ GPUVAddr MemoryManager::Map(GPUVAddr gpu_addr, DAddr dev_addr, std::size_t size,
 }
 
 GPUVAddr MemoryManager::MapSparse(GPUVAddr gpu_addr, std::size_t size, bool is_big_pages) {
+    if (is_big_pages && IsRangeWithinGPUAddressSpace(gpu_addr, size)) {
+        // Small pages mapped here before would show through the reservation. They go first, so
+        // that no reader finds them under it.
+        const GPUVAddr end = gpu_addr + size;
+        const auto next_big_page = [&](GPUVAddr page) {
+            return (std::min)((page & ~big_page_mask) + big_page_size, end);
+        };
+        for (GPUVAddr page = gpu_addr; page < end; page = next_big_page(page)) {
+            const GPUVAddr begin = page;
+            while (page < end && HasMappedSmallPages(page)) {
+                page = next_big_page(page);
+            }
+            if (page != begin) {
+                PageTableOp(begin, 0, page - begin, PTEKind::INVALID, EntryType::Free);
+            }
+        }
+    }
     const GPUVAddr result =
         is_big_pages
             ? BigPageTableOp(gpu_addr, 0, size, PTEKind::INVALID, EntryType::Reserved)
@@ -631,7 +677,8 @@ inline void MemoryManager::MemoryOperation(GPUVAddr gpu_src_addr, std::size_t si
                 func_mapped(page_index, page_offset, copy_amount);
             }
 
-        } else if (entry == EntryType::Reserved) {
+        } else if (entry == EntryType::Reserved &&
+                   !(is_big_page && HasMappedSmallPages(current_address))) {
             if constexpr (BOOL_BREAK_RESERVED) {
                 if (func_reserved(page_index, page_offset, copy_amount)) {
                     return;
@@ -641,6 +688,8 @@ inline void MemoryManager::MemoryOperation(GPUVAddr gpu_src_addr, std::size_t si
             }
 
         } else [[unlikely]] {
+            // For a big page, also a reservation with small pages mapped in it: func_unmapped
+            // looks at those.
             if constexpr (BOOL_BREAK_UNMAPPED) {
                 if (func_unmapped(page_index, page_offset, copy_amount)) {
                     return;
@@ -1154,7 +1203,7 @@ void MemoryManager::UpdateContinuousRuns(GPUVAddr gpu_addr, size_t size) {
         if (big_entry == EntryType::Mapped) {
             add(page, big_page_size,
                 DAddr(big_page_table_dev[PageEntryIndex(page, true)]) << cpu_page_bits);
-        } else if (big_entry == EntryType::Free) {
+        } else if (big_entry == EntryType::Free || HasMappedSmallPages(page)) {
             for (GPUVAddr small = page; small < page + big_page_size; small += page_size) {
                 if (GetEntry(small, false) == EntryType::Mapped) {
                     add(small, page_size,
@@ -1363,7 +1412,13 @@ bool MemoryManager::IsFullyMappedRange(GPUVAddr gpu_addr, std::size_t size) cons
                     [[maybe_unused]] std::size_t copy_amount) { return false; };
     auto check_short_pages = [&](std::size_t page_index, std::size_t offset, std::size_t copy_amount) {
         GPUVAddr base = (page_index << big_page_bits) + offset;
-        MemoryOperation(base, copy_amount, false, pass, pass, fail);
+        if (GetEntry(base, true) == EntryType::Reserved) {
+            // What is not mapped in a big page reservation is as empty as the reservation, also
+            // the small pages an unmapped buffer leaves reserved.
+            MemoryOperation(base, copy_amount, false, pass, fail, fail);
+        } else {
+            MemoryOperation(base, copy_amount, false, pass, pass, fail);
+        }
         return !result;
     };
     MemoryOperation(gpu_addr, size, true, pass, fail, check_short_pages);

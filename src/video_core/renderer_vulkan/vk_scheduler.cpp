@@ -15,6 +15,10 @@
 #include <thread>
 #include <utility>
 
+#if defined(_MSC_VER) && (defined(_M_X64) || defined(_M_IX86))
+#include <intrin.h>
+#endif
+
 #include <boost/container/small_vector.hpp>
 #include <fmt/format.h>
 
@@ -27,6 +31,7 @@
 #include "common/thread.h"
 #include "video_core/gpu_logging/gpu_logging.h"
 #include "video_core/nx2_profile.h"
+#include "video_core/nx2_render_progress.h"
 #include "video_core/renderer_vulkan/upload_batch.h"
 #include "video_core/renderer_vulkan/vk_command_pool.h"
 #include "video_core/renderer_vulkan/vk_graphics_pipeline.h"
@@ -132,7 +137,8 @@ Scheduler::Scheduler(const Device& device_, StateTracker& state_tracker_)
       buffer_arena{render_recorders && VideoCommon::GpuSplit::RenderSwitch("EDEN_NX2_BUFFER_ARENA")},
       master_semaphore{std::make_unique<MasterSemaphore>(device)},
       command_pool{std::make_unique<CommandPool>(*master_semaphore, device)},
-      upload_batch{std::make_unique<UploadBatch>()} {
+      upload_batch{std::make_unique<UploadBatch>()},
+      buffer_copy{ComputeBufferCopy::Create(device_)} {
 
     // The submission timestamps also feed the performance overlay's GPU %, so they exist
     // without EDEN_DKB_FRAME_TRACE; nothing is written to them until a sample is asked for.
@@ -473,6 +479,7 @@ void Scheduler::DispatchWork() {
         {
             std::scoped_lock ql{queue_mutex};
             work_queue.push(std::move(chunk));
+            queued_chunks.fetch_add(1, std::memory_order_release);
             chunk = std::move(next_chunk);
             wake = worker_waiting;
         }
@@ -506,9 +513,10 @@ void Scheduler::FlushUploads(std::source_location location) {
     uploads_pending = false;
     RecordWithTwoArrays<VkBufferCopy, UploadBatch::Group>(
         upload_batch->copies, upload_batch->groups,
-        [](std::span<const VkBufferCopy> copies, std::span<const UploadBatch::Group> groups) {
-            return [copies, groups](vk::CommandBuffer cmdbuf) {
-                UploadBatch::Record(cmdbuf, copies, groups);
+        [copier = buffer_copy.get()](std::span<const VkBufferCopy> copies,
+                                     std::span<const UploadBatch::Group> groups) {
+            return [copies, groups, copier](vk::CommandBuffer cmdbuf) {
+                UploadBatch::Record(cmdbuf, copies, groups, copier);
             };
         },
         location);
@@ -754,7 +762,7 @@ void Scheduler::WorkerThread(std::stop_token stop_token) {
     Common::SetCurrentThreadPriority(Common::ThreadPriority::Critical);
     Common::SetCurrentThreadToPerformanceCores();
     if (Settings::values.pin_gpu_threads.GetValue()) {
-        Common::PinCurrentThread(Common::PinnedRole::GuestCore);
+        Common::PinCurrentThread(Common::PinnedRole::GpuWorker);
     }
 
     const auto TryPopQueue{[this](auto& work) -> bool {
@@ -764,6 +772,7 @@ void Scheduler::WorkerThread(std::stop_token stop_token) {
 
         work = std::move(work_queue.front());
         work_queue.pop();
+        queued_chunks.fetch_sub(1, std::memory_order_relaxed);
         if (empty_waiters != 0 && work_queue.empty()) {
             empty_cv.notify_all();
         }
@@ -772,6 +781,27 @@ void Scheduler::WorkerThread(std::stop_token stop_token) {
 
     while (!stop_token.stop_requested()) {
         std::unique_ptr<CommandChunk> work;
+
+        // Briefly spin for the next chunk while GPURender is actively feeding draws, avoiding
+        // futex sleep/wake syscalls on every 8-draw batch while still sleeping cleanly when idle.
+        if (queued_chunks.load(std::memory_order_acquire) == 0 && !stop_token.stop_requested()) {
+            constexpr u32 MaxSpinIters = 1024;
+            for (u32 i = 0; i < MaxSpinIters; ++i) {
+                if (queued_chunks.load(std::memory_order_acquire) != 0 ||
+                    stop_token.stop_requested()) {
+                    break;
+                }
+#if defined(_MSC_VER) && (defined(_M_X64) || defined(_M_IX86))
+                _mm_pause();
+#elif defined(__x86_64__) || defined(__i386__)
+                __builtin_ia32_pause();
+#elif defined(__aarch64__)
+                asm volatile("yield");
+#else
+                std::this_thread::yield();
+#endif
+            }
+        }
 
         {
             std::unique_lock lk{queue_mutex};
@@ -800,6 +830,7 @@ void Scheduler::WorkerThread(std::stop_token stop_token) {
             // before executing.
             const bool has_submit = work->HasSubmit();
             work->ExecuteAll(current_cmdbuf);
+            VideoCommon::g_nx2_render_progress.chunks.fetch_add(1, std::memory_order_relaxed);
 
             // If the chunk was a submission, reallocate the command buffer.
             if (has_submit) {
