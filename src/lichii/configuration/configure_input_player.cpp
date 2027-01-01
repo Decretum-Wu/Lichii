@@ -2582,8 +2582,11 @@ void ConfigureInputPlayer::CreateProfile() {
         return;
     }
 
-    // A profile gets the mapping this page shows.
-    emulated_controller->KeepTemporaryInputParams();
+    // A profile gets the mapping this page shows. A name in use fails below and changes nothing.
+    const auto names = profiles->GetInputProfileNames();
+    if (std::ranges::find(names, profile_name.toStdString()) == names.end()) {
+        emulated_controller->KeepTemporaryInputParams();
+    }
     ApplyConfiguration();
 
     if (!profiles->CreateProfile(profile_name.toStdString(), player_index)) {
