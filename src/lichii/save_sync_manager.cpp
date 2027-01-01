@@ -592,16 +592,19 @@ void SaveSyncManager::AskWhichSave(QWidget* parent, const Item& item, bool befor
         done(false);
         return;
     }
-    auto* const wait = new QProgressDialog(tr("Keeping a backup and changing the save…"),
-                                           tr("Stop"), 0, 0, parent);
+    // Goes away with the settings if the player closes them meanwhile.
+    const QPointer wait{new QProgressDialog(tr("Keeping a backup and changing the save…"),
+                                            tr("Stop"), 0, 0, parent)};
     wait->setWindowModality(Qt::ApplicationModal);
     wait->setMinimumDuration(ShowProgressAfterMs);
     auto stop = Choose(
         item, picked,
         [this, wait, parent = QPointer<QWidget>{parent}, done = std::move(done)](
             const Error& error) {
-            wait->reset();
-            wait->deleteLater();
+            if (wait) {
+                wait->reset();
+                wait->deleteLater();
+            }
             // The choice holds even if it can only go up later.
             if (error && parent) {
                 Ask(parent, {.icon = QStringLiteral("warning-circle"),
