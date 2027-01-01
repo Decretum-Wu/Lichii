@@ -439,7 +439,7 @@ public:
                 header_faults = 0;
         }
         if (!read && cache_unavailable && failed_cache_size && len && off < nca_size)
-            *failed_cache_size = nca_size;
+            *failed_cache_size = (std::max)(*failed_cache_size, nca_size);
         return read;
     }
 
@@ -582,7 +582,7 @@ private:
     bool FailCache() const {
         cache_unavailable = true;
         if (failed_cache_size)
-            *failed_cache_size = nca_size;
+            *failed_cache_size = (std::max)(*failed_cache_size, nca_size);
         return Fail(fmt::format("cannot create/write private temporary cache ({})",
                                 cache->DescribeFolder())
                         .c_str());

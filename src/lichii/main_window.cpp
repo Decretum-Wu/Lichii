@@ -8944,7 +8944,11 @@ void MainWindow::UpdateStatusBar() {
 
     QtCommon::emu_thread->ncz_cache_notice.Queue(
         QtCommon::system->GetFileSystemController().FailedNczCacheSize(),
-        [this](u64 size) { ShowNczCacheError(size); });
+        [this](u64 size) {
+            if (!close_pending) {
+                ShowNczCacheError(size);
+            }
+        });
 
     // Most games stop without a message when an allocation fails: say why, once per game.
     constexpr u64 Told = ~u64{0};
