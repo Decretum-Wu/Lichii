@@ -1346,13 +1346,14 @@ void ConfigureInputPlayer::ApplyConfiguration() {
     if (player_index == 0) {
         apply(HANDHELD_INDEX);
     }
-    if (pending_profile) {
+    // Player 1 and Handheld share one profile name. Don't put it on the one that didn't load it.
+    if (pending_profile && (!selected || pending_profile->index == ActivePlayerIndex())) {
         players.GetValue(true)[player_index].profile_name = pending_profile->name;
         if (selected && !inherited) {
             active.profile_name = pending_profile->name;
         }
-        pending_profile.reset();
     }
+    pending_profile.reset();
     applied_connected = emulated_controller->IsConnected(true);
     applied_style = emulated_controller->GetNpadStyleIndex(true);
 }

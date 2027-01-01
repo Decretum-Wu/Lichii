@@ -944,6 +944,43 @@ private slots:
         QVERIFY(first.profile_name.empty());
     }
 
+    void HandheldProfileIsNotOfferedForPlayerOne() {
+        ProfileTestContext context;
+        QVERIFY(context.Initialize());
+        auto& players = Settings::values.players.GetValue();
+        Core::System system;
+        InputProfiles profiles;
+        constexpr auto a = Settings::NativeButton::A;
+        players[0].buttons[a] = InputCommon::GenerateKeyboardParam(Qt::Key_J);
+        QVERIFY(profiles.CreateProfile("Portable", 0));
+        players[0].buttons[a] = InputCommon::GenerateKeyboardParam(Qt::Key_E);
+        players[0].connected = false;
+        players[8].connected = true;
+        players[8].controller_type = Settings::ControllerType::Handheld;
+        system.HIDCore().ReloadInputDevices();
+        ConfigureInputPlayer page(nullptr, 0, nullptr, &context.input, &profiles, system.HIDCore(),
+                                  false);
+        auto* combo = page.findChild<QComboBox*>(QStringLiteral("comboProfiles"));
+        auto* type = page.findChild<QComboBox*>(QStringLiteral("comboControllerType"));
+        QVERIFY(combo && type);
+        Spotlight::SettingsPage::SetComboIndex(combo, combo->findText(QStringLiteral("Portable")));
+        const int pro = type->findText(QStringLiteral("Pro Controller"));
+        QVERIFY(pro >= 0);
+        type->setCurrentIndex(pro);
+        page.ApplyConfiguration();
+        const auto code = [&](std::size_t index) {
+            return Common::ParamPackage{players[index].buttons[a]}.Get("code", 0);
+        };
+        QCOMPARE(code(8), int{Qt::Key_J});
+        QCOMPARE(code(0), int{Qt::Key_E});
+        QVERIFY(players[0].profile_name.empty());
+        ConfigureInputPlayer reopened(nullptr, 0, nullptr, &context.input, &profiles,
+                                      system.HIDCore(), false);
+        combo = reopened.findChild<QComboBox*>(QStringLiteral("comboProfiles"));
+        QVERIFY(combo);
+        QCOMPARE(combo->currentIndex(), -1);
+    }
+
     void SavingProfileKeepsTemporaryController() {
         using namespace Common::FS;
         QTemporaryDir temp;
