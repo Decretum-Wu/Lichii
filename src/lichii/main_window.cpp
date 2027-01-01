@@ -8900,6 +8900,7 @@ void MainWindow::UpdateStatusBar() {
     }
 
     Common::Nx2Activity::CheckForSleep();
+    loading_screen->SetWaitsForDebugger(Common::Nx2Activity::WaitsForDebugger());
     UpdateOnlineSpeedLock();
     tas_action->setText(Settings::values.tas_enable.GetValue() ? GetTasStateDescription()
                                                                : QString{});

@@ -280,6 +280,14 @@ void LoadingScreen::Clear() {
     backdrop = {};
     title.clear();
     version.clear();
+    waits_for_debugger = false;
+}
+
+void LoadingScreen::SetWaitsForDebugger(bool waits) {
+    if (waits_for_debugger != waits) {
+        waits_for_debugger = waits;
+        update();
+    }
 }
 
 void LoadingScreen::OnLoadComplete() {
@@ -548,6 +556,21 @@ void LoadingScreen::paintEvent(QPaintEvent*) {
         draw_line(QRectF{0, 212, 56, 17}, tr("%1%").arg(percent), Font(13, 700), Color::Text());
         draw_line(QRectF{56, 212, qreal(track - 56), 17}, estimate, Font(13), Secondary(),
                   Qt::AlignRight);
+    }
+
+    if (waits_for_debugger) {
+        const QString reason =
+            Settings::values.use_gdbstub.GetValue()
+                ? tr("The game waits for a debugger because GDB stub is on. To play, cancel and "
+                     "turn it off in Settings, under Diagnostics.")
+                : tr("The game waits for a debugger because Lichii was started with --debug.");
+        painter.drawPixmap(QPointF{0, 312}, IconPixmap(u"warning-circle", 16, Color::Warning(),
+                                                       devicePixelRatioF() * scale));
+        painter.setFont(Font(13, 600));
+        painter.setPen(Color::WarningText());
+        painter.drawText(QRect{24, 311, std::min(440, available) - 24, 80}, Qt::TextWordWrap,
+                         reason);
+        return;
     }
 
     const QString note = !warm ? tr("First launch after a driver update takes longer")
