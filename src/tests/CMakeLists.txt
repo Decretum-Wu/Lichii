@@ -84,6 +84,7 @@ add_executable(tests
     core/native_home_bootstrap.cpp
     core/guest_memory_commit.cpp
     core/save_writes.cpp
+    core/save_write_first_touch.cpp
     common/host_memory_first_touch.cpp
     core/kernel_core_threads.cpp
     core/kernel_finish_termination.cpp
