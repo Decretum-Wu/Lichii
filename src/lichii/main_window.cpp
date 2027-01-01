@@ -3367,7 +3367,11 @@ bool MainWindow::LoadROM(const QString& filename, Service::AM::FrontendAppletPar
     const bool cancelled = unpacking->Cancelled();
     unpacking.reset();
 
-    if (result != Core::SystemResultStatus::Success) {
+    if (cancelled && result == Core::SystemResultStatus::Success) {
+        // Only some of the files were missing, such as an inserted game card's.
+        QtCommon::system->ShutdownMainProcess();
+    }
+    if (cancelled || result != Core::SystemResultStatus::Success) {
         // The failed boot may have made a surface on the render widget that never presented.
         // Destroy its window before the error dialog, whose translucent margins would show
         // whatever the desktop composes through it.
