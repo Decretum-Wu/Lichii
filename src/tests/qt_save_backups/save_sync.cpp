@@ -486,8 +486,10 @@ private slots:
         }
     }
 
-#ifndef _WIN32
     void folderThatCantBeWritten() {
+#ifdef _WIN32
+        QSKIP("Folders have no read-only mode on Windows");
+#else
         if (geteuid() == 0) {
             QSKIP("root can write everywhere");
         }
@@ -497,9 +499,13 @@ private slots:
         QCOMPARE(a.Connect().problem, Problem::NotAllowed);
         fs::permissions(folder.place, fs::perms::owner_all);
         QVERIFY(!a.Connect());
+#endif
     }
 
     void uploadThatStopsHalfway() {
+#ifdef _WIN32
+        QSKIP("Needs a limit for the size of a file");
+#else
         const Folder folder;
         auto remote = Sync::OpenFolder(folder.place);
         const auto from = folder.root / "big";
@@ -516,8 +522,8 @@ private slots:
         QVERIFY2(folder.Zips().empty(), "a part of a file stays at the place");
         QVERIFY(!remote->Put(from, "saves/big.zip", {}));
         QCOMPARE(fs::file_size(folder.Zips().at(0)), fs::file_size(from));
-    }
 #endif
+    }
 
     void noRoomForTheBackupHereChangesNothing() {
         const Folder folder;

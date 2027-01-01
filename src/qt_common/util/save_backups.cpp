@@ -172,7 +172,6 @@ void ReadNote(const fs::path& path, Version& version) {
     }
 }
 
-/// A key without an owner also takes the save of a profile on another PC.
 /// Without a key the save can be any. Whoever asks then checks the contents.
 bool ReadList(QuaZip& zip, const SaveKey* key, Stored& out) {
     QuaZipFile file(&zip);
