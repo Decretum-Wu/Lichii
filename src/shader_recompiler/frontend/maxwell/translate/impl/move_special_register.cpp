@@ -159,6 +159,8 @@ enum class SpecialRegister : u64 {
     case SpecialRegister::SR_AFFINITY:
         LOG_WARNING(Shader, "(STUBBED) SR_AFFINITY");
         return ir.Imm32(0); // This is the default value hardware returns.
+    case SpecialRegister::SR_ORDERING_TICKET:
+        return ir.Imm32(0);
     default:
         LOG_CRITICAL(Shader, "(STUBBED) Special register {}", special_register);
         return ir.Imm32(0); // This is the default value hardware returns.
@@ -173,6 +175,10 @@ void TranslatorVisitor::S2R(u64 insn) {
         BitField<20, 8, SpecialRegister> src_reg;
     } const s2r{insn};
 
+    if (s2r.src_reg == SpecialRegister::SR_ORDERING_TICKET && env.ShaderStage() == Stage::Fragment &&
+        uses_ordering_ticket != nullptr) {
+        *uses_ordering_ticket = true;
+    }
     X(s2r.dest_reg, Read(ir, s2r.src_reg));
 }
 

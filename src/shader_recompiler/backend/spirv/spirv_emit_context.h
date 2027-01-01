@@ -258,6 +258,8 @@ public:
 
     const Profile& profile;
     const RuntimeInfo& runtime_info;
+    /// A fragment shader that reads SR_ORDERING_TICKET runs its body in a pixel interlock.
+    const bool fragment_shader_interlock;
     const bool requires_coherent_global_memory;
     const bool requires_coherent_image_memory;
     /// Set when HMMA lowers to cooperative matrices, which need the Vulkan memory model.

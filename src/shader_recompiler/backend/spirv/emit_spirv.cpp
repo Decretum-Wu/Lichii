@@ -422,6 +422,9 @@ void DefineEntryPoint(const IR::Program& program, EmitContext& ctx, Id main) {
             ctx.AddCapability(spv::Capability::QuadControlKHR);
             ctx.AddExecutionMode(main, spv::ExecutionMode::RequireFullQuadsKHR);
         }
+        if (ctx.fragment_shader_interlock) {
+            ctx.AddExecutionMode(main, spv::ExecutionMode::PixelInterlockOrderedEXT);
+        }
         break;
     default:
         throw NotImplementedException("Stage {}", program.stage);
@@ -512,6 +515,10 @@ void SetupTransformFeedbackCapabilities(EmitContext& ctx, Id main_func) {
 }
 
 void SetupCapabilities(const Profile& profile, const Info& info, EmitContext& ctx) {
+    if (ctx.fragment_shader_interlock) {
+        ctx.AddExtension("SPV_EXT_fragment_shader_interlock");
+        ctx.AddCapability(spv::Capability::FragmentShaderPixelInterlockEXT);
+    }
     if (info.uses_sampled_1d) {
         ctx.AddCapability(spv::Capability::Sampled1D);
     }
@@ -706,6 +713,68 @@ void PatchMeshInstructions(std::vector<u32>& code, const EmitContext& ctx) {
         throw LogicError("Mesh instruction markers not found");
     }
 }
+
+// Inserts the two fragment shader interlock instructions Sirit cannot emit. The critical section
+// covers the whole entry point: OpBeginInvocationInterlockEXT after the entry block's variables
+// and OpEndInvocationInterlockEXT before every exit of it.
+void PatchFragmentShaderInterlock(std::vector<u32>& code, Id main) {
+    constexpr u32 Begin{static_cast<u32>(spv::Op::OpBeginInvocationInterlockEXT)};
+    constexpr u32 End{static_cast<u32>(spv::Op::OpEndInvocationInterlockEXT)};
+    if (code.size() < 5) {
+        throw LogicError("Fragment shader interlock: empty SPIR-V module");
+    }
+    std::vector<u32> patched(code.begin(), code.begin() + 5);
+    patched.reserve(code.size() + 4);
+    bool in_main{};
+    bool saw_label{};
+    bool pending_begin{};
+    bool inserted_begin{};
+    size_t offset = 5;
+    while (offset < code.size()) {
+        const u32 word_count{code[offset] >> 16};
+        if (word_count == 0) {
+            throw LogicError("Fragment shader interlock: invalid SPIR-V instruction");
+        }
+        const auto opcode{static_cast<spv::Op>(code[offset] & 0xFFFFu)};
+        if (opcode == spv::Op::OpFunction && word_count == 5 && code[offset + 2] == main.value) {
+            in_main = true;
+        }
+        if (in_main) {
+            if (opcode == spv::Op::OpLabel && !saw_label) {
+                saw_label = true;
+                pending_begin = true;
+            } else if (pending_begin && opcode != spv::Op::OpVariable) {
+                patched.push_back((1U << 16) | Begin);
+                pending_begin = false;
+                inserted_begin = true;
+            }
+            if (opcode == spv::Op::OpReturn || opcode == spv::Op::OpKill ||
+                opcode == spv::Op::OpTerminateInvocation ||
+                opcode == spv::Op::OpUnreachable) {
+                if (pending_begin) {
+                    patched.push_back((1U << 16) | Begin);
+                    pending_begin = false;
+                    inserted_begin = true;
+                }
+                patched.push_back((1U << 16) | End);
+            }
+            if (opcode == spv::Op::OpFunctionEnd) {
+                if (pending_begin) {
+                    patched.push_back((1U << 16) | Begin);
+                    pending_begin = false;
+                    inserted_begin = true;
+                }
+                in_main = false;
+            }
+        }
+        patched.insert(patched.end(), code.begin() + offset, code.begin() + offset + word_count);
+        offset += word_count;
+    }
+    if (!inserted_begin || !saw_label) {
+        throw LogicError("Fragment shader interlock: entry point has no begin");
+    }
+    code = std::move(patched);
+}
 } // Anonymous namespace
 
 std::vector<u32> EmitSPIRV(const Profile& profile, const RuntimeInfo& runtime_info, IR::Program& program, Bindings& bindings) {
@@ -751,6 +820,9 @@ std::vector<u32> EmitSPIRV(const Profile& profile, const RuntimeInfo& runtime_in
     PatchMeshInstructions(code, ctx);
     if (ctx.cooperative_hmma) {
         PatchCooperativeHmma(code, *ctx.cooperative_hmma);
+    }
+    if (ctx.fragment_shader_interlock) {
+        PatchFragmentShaderInterlock(code, main);
     }
     program.info.uses_cooperative_matrix = ctx.cooperative_hmma.has_value();
     return code;

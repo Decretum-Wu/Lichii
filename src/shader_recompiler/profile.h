@@ -50,6 +50,8 @@ struct Profile {
     bool support_workgroup_layout_16bit_access{};
     bool support_shader_quad_control{};
     bool support_maximal_reconvergence{};
+    /// The device has VK_EXT_fragment_shader_interlock with fragmentShaderPixelInterlock.
+    bool support_fragment_shader_interlock{};
     bool support_quad_shuffles{};
     bool support_vote{};
     bool support_shuffle_relative{};
