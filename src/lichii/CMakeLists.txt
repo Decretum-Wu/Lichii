@@ -302,6 +302,7 @@ add_executable(lichii
     recommended_settings_dialog.h recommended_settings_dialog.cpp
     save_manager.h save_manager.cpp
     saves_page.h saves_page.cpp
+    saves_widgets.h saves_widgets.cpp
     save_recovery_dialog.h save_recovery_dialog.cpp
     settings_transfer_dialog.h settings_transfer_dialog.cpp
     whats_new_dialog.h whats_new_dialog.cpp

@@ -4,6 +4,7 @@
 #pragma once
 
 #include <functional>
+#include <memory>
 #include <optional>
 #include <set>
 #include <string>
@@ -25,6 +26,11 @@ class QAbstractButton;
 class QGridLayout;
 class QLabel;
 class QVBoxLayout;
+
+namespace QtCommon::ConsoleSaves {
+struct Backup;
+struct Found;
+} // namespace QtCommon::ConsoleSaves
 
 namespace SaveText {
 
@@ -72,6 +78,18 @@ private:
     void BackUpAll();
     QWidget* MakeEmpty();
 
+    using Incoming = std::shared_ptr<QtCommon::ConsoleSaves::Backup>;
+    /// Takes in a backup from a modified console. Each step asks what the backup doesn't say, and
+    /// starts the next one.
+    void BringIn();
+    void ReadIncoming(const QtCommon::ConsoleSaves::Found& found);
+    void ChooseGame(const Incoming& backup);
+    void ChooseProfile(const Incoming& backup, u64 title_id, bool shared);
+    void Confirm(const Incoming& backup, const SaveState& now);
+    void Replace(const Incoming& backup, const SaveState& now);
+    /// Runs one step in the background, with `text` on the button.
+    void Work(const QString& text, std::function<void()> work, std::function<void()> done);
+
     std::vector<Profile> profiles;
     std::vector<SaveState> saves;
     /// The owner that `saves` are of.
@@ -95,6 +113,7 @@ private:
     QAbstractButton* profile_choice;
     QAbstractButton* order_choice;
     Spotlight::PillButton* back_up_all;
+    Spotlight::PillButton* bring_in;
     QVBoxLayout* body;
 };
 
@@ -125,6 +144,7 @@ private:
     void Rebuild();
     QWidget* MakeCurrent();
     QWidget* MakeVersion(const Version& version, bool first);
+    QWidget* MakeCopy();
     QWidget* MakeDelete();
     bool CanChange() const;
 
@@ -133,6 +153,8 @@ private:
     void Restore(const Version& version);
     void RestoreNow(const Version& version, bool undo);
     void DeleteSave();
+    void CopyToSwitch();
+    void ChooseCopyFolder();
     void Rename(const Version& version);
     void SetPinned(const Version& version, bool pinned);
     void DeleteVersion(const Version& version);
