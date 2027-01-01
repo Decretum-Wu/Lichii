@@ -93,6 +93,28 @@ std::vector<SaveState> ReadSaves(const Backups::Folders& folders, const fs::path
     return states;
 }
 
+Backups::SaveKey FindSaveOf(const fs::path& save_root, u64 title_id, const std::string& owner,
+                            std::optional<u64> in_library) {
+    Backups::SaveKey best{in_library.value_or(title_id), owner};
+    int best_rank = 0;
+    for (const auto& save : Files::FindSaves(save_root)) {
+        if (save.key.owner != owner ||
+            Files::BaseTitle(save.key.title_id) != Files::BaseTitle(title_id)) {
+            continue;
+        }
+        // The game can have made an empty one under its other id.
+        Files::Tree tree;
+        const bool used = Files::Scan(save.path, tree) || !tree.IsEmpty();
+        const int rank = (used ? 4 : 1) + (save.key.title_id == in_library) * 2 +
+                         (save.key.title_id == title_id);
+        if (rank > best_rank) {
+            best = save.key;
+            best_rank = rank;
+        }
+    }
+    return best;
+}
+
 SaveManager::SaveManager(QObject* parent) : QObject(parent) {
     instance = this;
     pool.setMaxThreadCount(4);
@@ -164,6 +186,10 @@ QString SaveManager::Explain(const Backups::Error& error) {
         return tr("This backup is gone.");
     case LastCopy:
         return tr("This is the only copy of this save.");
+    case TooLarge:
+        return tr("%1 is larger than any save.").arg(PathText(error.path));
+    case NotOneSave:
+        return tr("%1 doesn't hold one save of a game.").arg(PathText(error.path));
     case Unfinished:
         return tr("An earlier restore stopped halfway, and Lichii can't put the save back yet: %1")
             .arg(PathText(error.path));

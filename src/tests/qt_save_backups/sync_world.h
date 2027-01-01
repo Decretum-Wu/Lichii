@@ -147,20 +147,24 @@ struct Pc {
 
     /// Whether a backup that can be restored has this.
     bool HasBackup(const std::string& progress, bool pinned = false, u64 title = Title) const {
-        const Files::Save probe{SaveOf(title).key, root / "probe"};
-        fs::remove_all(probe.path);
-        WriteFile(probe.path / "slot" / "progress.sav", progress);
-        std::string contents;
-        if (Backups::ReadContents({root / "no state", root / "no backups"}, probe, contents)) {
-            return false;
-        }
-        for (const auto& version : Backups::List(context.folders, probe.key)) {
+        const auto key = SaveOf(title).key;
+        const auto contents = ContentsOf(progress);
+        for (const auto& version : Backups::List(context.folders, key)) {
             if (version.contents == contents && !version.damaged && (version.pinned || !pinned)) {
-                return !Backups::CopyOut(context.folders, probe.key, version.id,
-                                         root / "probe.zip");
+                return !Backups::CopyOut(context.folders, key, version.id, root / "probe.zip");
             }
         }
         return false;
+    }
+
+    /// How the engine names a save in which the game saved this.
+    std::string ContentsOf(const std::string& progress) const {
+        const Files::Save probe{SaveOf().key, root / "probe"};
+        fs::remove_all(probe.path);
+        WriteFile(probe.path / "slot" / "progress.sav", progress);
+        std::string contents;
+        void(Backups::ReadContents({root / "no state", root / "no backups"}, probe, contents));
+        return contents;
     }
 
     Sync::Error Run(Direction direction = Direction::Both) {
@@ -211,11 +215,22 @@ inline void PlayAtRandom(Pc& a, Pc& b, u32 seed, int steps, u32 failures) {
     }
     // For each state, the states that it continues.
     std::map<std::string, std::set<std::string>> history{{"", {}}};
+    std::map<std::string, std::string> names;
     int number = 0;
-    const auto check = [&](const std::string& what) {
-        for (const auto& [progress, before] : history) {
-            if (!progress.empty() && a.Live() != progress && b.Live() != progress &&
-                !a.HasBackup(progress) && !b.HasBackup(progress)) {
+    const auto check = [&](const std::string& what, bool read = false) {
+        std::set<std::string> kept;
+        for (const auto* const pc : {&a, &b}) {
+            kept.insert(pc->ContentsOf(pc->Live()));
+            for (const auto& version : Backups::List(pc->context.folders, pc->SaveOf().key)) {
+                if (!version.damaged) {
+                    kept.insert(version.contents);
+                }
+            }
+        }
+        for (const auto& [contents, progress] : names) {
+            if (!kept.contains(contents) ||
+                (read && a.Live() != progress && b.Live() != progress && !a.HasBackup(progress) &&
+                 !b.HasBackup(progress))) {
                 QFAIL(qPrintable(QStringLiteral("seed %1: %2 is lost after %3")
                                      .arg(seed)
                                      .arg(QString::fromStdString(progress),
@@ -232,9 +247,23 @@ inline void PlayAtRandom(Pc& a, Pc& b, u32 seed, int steps, u32 failures) {
         }
         const auto here = pc.Live();
         const bool keep = !here.empty() && random() % 2 == 0;
-        void(keep ? pc.ChooseHere() : pc.ChooseThere(random() % pc.Find()->there.size()));
-        // The player decided that the one that is here now continues both.
+        const auto sides = pc.Find()->there;
+        void(keep ? pc.ChooseHere() : pc.ChooseThere(random() % sides.size()));
         const auto now = pc.Live();
+        const auto failures_now = std::exchange(pc.flaky->failures, 0);
+        QVERIFY(!pc.Check());
+        pc.flaky->failures = failures_now;
+        if (!pc.Is(State::TwoVersions)) {
+            // The player decided that the one that is here now continues all of them.
+            auto continued = history[here];
+            continued.insert(here);
+            for (const auto& side : sides) {
+                const auto& other = names.at(side.contents);
+                continued.insert(other);
+                continued.insert(history[other].begin(), history[other].end());
+            }
+            history[now].merge(continued);
+        }
         if (now != here && !here.empty()) {
             QVERIFY2(pc.HasBackup(here, true), "the save that was not chosen is not pinned");
         }
@@ -251,6 +280,7 @@ inline void PlayAtRandom(Pc& a, Pc& b, u32 seed, int steps, u32 failures) {
             auto& continues = history[next];
             continues = history[before];
             continues.insert(before);
+            names[pc.ContentsOf(next)] = next;
             // The backup that Lichii makes when the game stops.
             QVERIFY(!Backups::BackUpChanged(pc.context.folders, pc.SaveOf(), 1000).error);
             what = "playing";
@@ -294,7 +324,7 @@ inline void PlayAtRandom(Pc& a, Pc& b, u32 seed, int steps, u32 failures) {
             } else {
                 choose(*pc);
             }
-            check("the end");
+            check("the end", round == 3);
             if (QTest::currentTestFailed()) {
                 return;
             }

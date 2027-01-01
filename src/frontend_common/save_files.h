@@ -38,6 +38,10 @@ enum class ErrorCode {
     Damaged,
     NoSuchVersion,
     LastCopy,
+    /// Larger than any save.
+    TooLarge,
+    /// A backup from a console that doesn't hold exactly one save of a game.
+    NotOneSave,
     /// A replacement stopped halfway and could not be put right yet.
     Unfinished,
     Cancelled,

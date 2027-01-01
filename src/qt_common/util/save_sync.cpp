@@ -16,6 +16,7 @@
 #include "common/fs/host_path.h"
 #include "common/fs/path_util.h"
 #include "common/logging.h"
+#include "qt_common/util/save_archive.h"
 #include "qt_common/util/save_sync.h"
 
 namespace QtCommon::SaveSync {
@@ -270,7 +271,7 @@ bool WriteKnown(const fs::path& state, const Known& known) {
 }
 
 bool HashFile(const fs::path& path, std::string& hash, u64& size) {
-    QFile file(QString::fromStdU16String(NativePath(path).u16string()));
+    QFile file(Backups::PathText(path));
     QCryptographicHash sha(QCryptographicHash::Sha256);
     if (!file.open(QIODevice::ReadOnly) || !sha.addData(&file)) {
         return false;

@@ -93,6 +93,11 @@ Outcome BackUpChanged(const Folders& folders, const Save& save, std::size_t keep
 /// With `replaces`, only if the save still has these contents. They are empty for no save.
 Outcome Restore(const Folders& folders, const Save& save, const std::string& id, std::size_t keep,
                 const std::optional<std::string>& replaces = {});
+/// The same with files from elsewhere. `fill` writes them to an empty folder, and the save only
+/// changes if that works. `size` is how much it writes.
+Outcome Replace(const Folders& folders, const Save& save, u64 size,
+                const std::function<Error(const std::filesystem::path& to)>& fill,
+                std::size_t keep);
 /// Adds the version that another PC made of its save of this title, once all of it is read and has
 /// these contents. Returns the one that is here already, if there is one.
 Outcome Receive(const Folders& folders, const Save& save, u64 title_id,

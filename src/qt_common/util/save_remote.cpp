@@ -8,6 +8,7 @@
 #include "common/fs/fs_util.h"
 #include "common/fs/host_path.h"
 #include "frontend_common/save_files.h"
+#include "qt_common/util/save_archive.h"
 #include "qt_common/util/save_remote.h"
 
 namespace QtCommon::SaveSync {
@@ -15,6 +16,7 @@ namespace QtCommon::SaveSync {
 namespace fs = std::filesystem;
 namespace Files = FrontendCommon::SaveFiles;
 using Common::FS::NativePath;
+using SaveBackups::PathText;
 
 RemoteError Remote::GetAll(const std::string& folder, const fs::path& to, u64 limit,
                            std::stop_token stop) {
@@ -36,10 +38,6 @@ RemoteError Remote::GetAll(const std::string& folder, const fs::path& to, u64 li
 }
 
 namespace {
-
-QString PathText(const fs::path& path) {
-    return QString::fromStdU16String(NativePath(path).u16string());
-}
 
 class FolderRemote final : public Remote {
 public:

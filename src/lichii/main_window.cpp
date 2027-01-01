@@ -1430,11 +1430,7 @@ void MainWindow::InitializeWidgets() {
                 }
             });
     save_manager->store_settings = [this] { return config->SaveFolders(); };
-    save_manager->find_in_library = [this](u64 title_id) -> std::optional<SaveManager::Game> {
-        const auto game = FindInLibrary(title_id);
-        if (!game.isValid()) {
-            return std::nullopt;
-        }
+    const auto describe = [](const QModelIndex& game) {
         auto name = game.data(GameListItemPath::TitleRole).toString();
         if (name.isEmpty()) {
             name = QFileInfo(game.data(GameListItemPath::FullPathRole).toString())
@@ -1448,6 +1444,23 @@ void MainWindow::InitializeWidgets() {
                         : QPixmap{},
             .in_library = true,
         };
+    };
+    save_manager->find_in_library =
+        [this, describe](u64 title_id) -> std::optional<SaveManager::Game> {
+        const auto game = FindInLibrary(title_id);
+        return game.isValid() ? std::optional{describe(game)} : std::nullopt;
+    };
+    save_manager->list_library = [this, describe] {
+        std::map<u64, SaveManager::Game> games;
+        const auto* const library = game_list->GetModel();
+        for (const auto& game :
+             library->match(library->index(0, 0), GameListItem::TypeRole,
+                            static_cast<int>(GameListItemType::Game), -1,
+                            Qt::MatchExactly | Qt::MatchRecursive)) {
+            games.try_emplace(game.data(GameListItemPath::ProgramIdRole).toULongLong(),
+                              describe(game));
+        }
+        return games;
     };
     save_line_timer.setSingleShot(true);
     save_line_timer.setInterval(150);
@@ -6967,7 +6980,7 @@ bool MainWindow::OpenModStore(QWidget* parent, u64 initial_title_id, const std::
     const auto* const library = game_list->GetModel();
     for (const auto& game :
          library->match(library->index(0, 0), GameListItem::TypeRole,
-                        QVariant::fromValue(GameListItemType::Game), -1,
+                        static_cast<int>(GameListItemType::Game), -1,
                         Qt::MatchExactly | Qt::MatchRecursive)) {
         const auto id = game.data(GameListItemPath::ProgramIdRole).toULongLong();
         if (id != 0) {
