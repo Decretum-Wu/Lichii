@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cstdlib>
 #include <sstream>
 #include <utility>
 
@@ -413,8 +414,9 @@ std::vector<u8> HLERequestContext::ReadBufferCopy(std::size_t buffer_index) cons
 /// guest memory that Windows has not committed yet instead of raising a fault.
 std::span<const u8> HLERequestContext::Committed(std::span<const u8> buffer) const {
     if (!kernel.System().DeviceMemory().buffer.CommitHostRange(buffer.data(), buffer.size())) {
+        // An empty buffer instead could make a handler clear a file or a folder.
         LOG_CRITICAL(Service, "Windows is out of memory for a request's {} bytes", buffer.size());
-        return {};
+        std::abort();
     }
     return buffer;
 }

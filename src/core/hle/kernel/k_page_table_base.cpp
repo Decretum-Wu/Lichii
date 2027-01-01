@@ -1679,6 +1679,13 @@ Result KPageTableBase::AllocateAndMapPagesImpl(PageLinkedList* page_list, KProce
         pg.Close(m_system.Kernel());
     };
 
+    // The loader writes a game's code here next, and can't fail any more then.
+    for (const auto& it : pg) {
+        R_UNLESS(m_system.DeviceMemory().buffer.MarkUsed(
+                     GetInteger(it.GetAddress()) - Core::DramMemoryMap::Base, it.GetSize()),
+                 ResultOutOfMemory);
+    }
+
     // Clear all pages.
     for (const auto& it : pg) {
         ClearBackingRegion(m_system, it.GetAddress(), it.GetSize(), m_heap_fill_value);

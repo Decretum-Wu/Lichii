@@ -16,6 +16,7 @@
 #include "core/file_sys/fssrv/fssrv_sf_path.h"
 #include "core/file_sys/vfs/vfs_vector.h"
 #include "core/hle/service/filesystem/fsp/fs_i_filesystem.h"
+#include "core/hle/service/filesystem/fsp/fs_i_multi_commit_manager.h"
 #include "core/hle/service/filesystem/save_writes.h"
 #include "tests/core/system_test_context.h"
 
@@ -79,6 +80,8 @@ TEST_CASE("Waiting for a save ends when the game is stopped", "[core][save_write
     std::stop_source stop;
     stop.request_stop();
     CHECK_FALSE(SaveWrites::CloseWhenDone(60s, stop.get_token()));
+    save.Done();
+    CHECK_FALSE(SaveWrites::CloseWhenDone(60s, stop.get_token()));
     SaveWrites other;
     CHECK(other.Begin());
 }
@@ -91,17 +94,26 @@ TEST_CASE("A save whose commit fails is not whole", "[core][save_writes]") {
         SaveWrites::Reopen();
     };
     const auto folder = std::make_shared<SaveFolder>();
-    Service::FileSystem::IFileSystem save{system, folder, {}, true};
+    const auto save = std::make_shared<Service::FileSystem::IFileSystem>(
+        system, folder, Service::FileSystem::SizeGetter{}, true);
+    Service::FileSystem::IMultiCommitManager together{system};
+    REQUIRE(together.Add(save).IsSuccess());
     FileSys::Sf::Path path{};
     std::strcpy(path.str, "/save.bin");
-    static_cast<void>(save.DeleteFile(path)); // Begins a change, whether the file is there or not
+    static_cast<void>(save->DeleteFile(path)); // Begins a change, whether the file is there or not
 
     *folder->failed = true;
-    CHECK(save.Commit().IsError());
+    CHECK(save->Commit().IsError());
+    static_cast<void>(together.Commit());
     CHECK_FALSE(SaveWrites::CloseWhenDone(20ms, {}));
 
     SaveWrites::Reopen();
     *folder->failed = false;
-    CHECK(save.Commit().IsSuccess());
+    SECTION("Committed on its own") {
+        CHECK(save->Commit().IsSuccess());
+    }
+    SECTION("Committed with others") {
+        CHECK(together.Commit().IsSuccess());
+    }
     CHECK(SaveWrites::CloseWhenDone(20ms, {}));
 }

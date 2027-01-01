@@ -1090,10 +1090,10 @@ struct System::Impl {
     std::optional<Core::PerfStats> perf_stats;
     std::optional<Tegra::Host1x::Host1x> host1x_core;
     std::optional<Core::DeviceMemory> device_memory;
+    std::atomic<bool> memory_refused{};
 #ifdef _WIN32
     std::jthread refused_touch_watch;
 #endif
-    std::atomic<bool> memory_refused{};
     bool guest_memory_released{};
     bool kernel_stayed_up{};
     bool shutdown_failed{}; ///< It threw partway. Only a restart of Lichii helps.

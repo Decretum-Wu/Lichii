@@ -20,9 +20,11 @@
 #include "common/scope_exit.h"
 #include "core/core.h"
 #include "core/core_timing.h"
+#include "core/file_sys/program_metadata.h"
 #include "core/hle/kernel/k_memory_manager.h"
 #include "core/hle/kernel/k_page_buffer.h"
 #include "core/hle/kernel/k_page_group.h"
+#include "core/hle/kernel/k_process.h"
 #include "core/hle/kernel/k_shared_memory.h"
 #include "core/hle/kernel/k_system_resource.h"
 #include "core/hle/kernel/k_thread.h"
@@ -531,6 +533,38 @@ TEST_CASE("The kernel hands out a large block without committing it",
         group.Close(kernel);
     }
     CHECK(manager.GetFreeSize(Manager::Pool::Application) == free_before);
+
+    system.CoreTiming().ClearPendingEvents();
+    kernel.Shutdown();
+    kernel.SetCurrentEmuThread(nullptr);
+    kernel.UnregisterKernelObject(&bootstrap);
+}
+
+TEST_CASE("A game's code is committed before the loader writes it",
+          "[core][kernel][host_memory_commit]") {
+    ScopedSystemTestContext environment;
+    Core::System system;
+    system.Initialize();
+    auto& kernel = system.Kernel();
+    Kernel::KThread bootstrap{kernel};
+    REQUIRE(Kernel::KThread::InitializeDummyThread(system, &bootstrap, nullptr).IsSuccess());
+    kernel.SetCurrentEmuThread(&bootstrap);
+    kernel.Initialize();
+
+    auto& buffer = system.DeviceMemory().buffer;
+    constexpr size_t CodeSize = size_t{64} << 20;
+    Kernel::KProcess* const process = Kernel::KProcess::Create(kernel);
+    REQUIRE(process != nullptr);
+    [[maybe_unused]] const u64 before = buffer.CommittedBytes();
+    REQUIRE(process->LoadFromMetadata(kernel, FileSys::ProgramMetadata::GetDefault(), CodeSize, 0, 0)
+                .IsSuccess());
+    Kernel::KProcess::Register(kernel, process);
+#ifdef _WIN32
+    if (before != 0) {
+        CHECK(buffer.CommittedBytes() >= before + CodeSize);
+    }
+#endif
+    process->Close(kernel);
 
     system.CoreTiming().ClearPendingEvents();
     kernel.Shutdown();

@@ -43,7 +43,10 @@ void SaveWrites::Done() {
 bool SaveWrites::CloseWhenDone(std::chrono::milliseconds timeout, std::stop_token stop) {
     std::unique_lock lock{g_mutex};
     const bool done = g_all_done.wait_for(lock, stop, timeout, [] { return g_changing == 0; });
-    g_closed = done || !stop.stop_requested();
+    if (stop.stop_requested()) {
+        return false;
+    }
+    g_closed = true;
     return done;
 }
 
