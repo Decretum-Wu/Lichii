@@ -44,16 +44,20 @@ struct Player {
     bool operator==(const Player&) const = default;
 };
 
-enum class PlaceKind { Folder, WebDav };
+enum class PlaceKind { Folder, WebDav, Rclone };
 
 struct Settings {
     bool on = false;
     PlaceKind kind = PlaceKind::Folder;
     /// The folder that another app syncs.
     std::string folder;
-    /// Of a folder on a WebDAV server.
+    /// Of a folder on a WebDAV server, or "name:folder" for rclone.
     std::string address;
     std::string user;
+    /// Where rclone is.
+    std::string program;
+    /// The configuration of rclone has a password.
+    bool rclone_locked = false;
     /// The player let Lichii keep the password without the help of the system.
     bool password_in_file = false;
     /// How the other PCs call this one.
@@ -63,6 +67,9 @@ struct Settings {
     /// Items that stay on this PC.
     std::set<std::string> off;
 };
+
+/// Whether the player has to type a password for this place, or Lichii keeps one.
+bool HasPassword(const Settings& settings);
 
 /// `state` is SaveBackups::Folders::state. Everything about syncing stays with this PC and is not
 /// part of the settings that can be exported.

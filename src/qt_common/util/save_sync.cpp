@@ -390,6 +390,9 @@ bool EndsTheRun(const Error& error) {
     case Problem::Untrusted:
     case Problem::WrongAddress:
     case Problem::SignIn:
+    case Problem::NoRclone:
+    case Problem::Rclone:
+    case Problem::NoFolder:
     case Problem::NoRoom:
     case Problem::NotAllowed:
     case Problem::Cancelled:
@@ -939,6 +942,15 @@ Error Guarded(F&& change) {
 
 } // Anonymous namespace
 
+bool HasPassword(const Settings& settings) {
+    return (settings.kind == PlaceKind::WebDav && !settings.user.empty()) ||
+           (settings.kind == PlaceKind::Rclone && settings.rclone_locked);
+}
+
+NLOHMANN_JSON_SERIALIZE_ENUM(PlaceKind, {{PlaceKind::Folder, "folder"},
+                                         {PlaceKind::WebDav, "webdav"},
+                                         {PlaceKind::Rclone, "rclone"}})
+
 Settings ReadSettings(const fs::path& state) {
     const auto json = ReadJson(SettingsFile(state));
     if (!json) {
@@ -947,11 +959,12 @@ Settings ReadSettings(const fs::path& state) {
     try {
         Settings settings;
         settings.on = json->at("on");
-        settings.kind =
-            json->value("kind", std::string{}) == "webdav" ? PlaceKind::WebDav : PlaceKind::Folder;
+        settings.kind = json->value("kind", PlaceKind::Folder);
         settings.folder = json->at("folder");
         settings.address = json->value("address", std::string{});
         settings.user = json->value("user", std::string{});
+        settings.program = json->value("program", std::string{});
+        settings.rclone_locked = json->value("rclone_locked", false);
         settings.password_in_file = json->value("password_in_file", false);
         settings.pc_name = json->at("pc_name");
         for (const auto& [owner, player] : json->at("players").items()) {
@@ -973,9 +986,9 @@ bool WriteSettings(const fs::path& state, const Settings& settings) {
         players[owner] = {{"id", player.id}, {"name", player.name}};
     }
     return WriteJson(SettingsFile(state), {{"on", settings.on},
-                                           {"kind", settings.kind == PlaceKind::WebDav
-                                                           ? "webdav"
-                                                           : "folder"},
+                                           {"kind", settings.kind},
+                                           {"program", settings.program},
+                                           {"rclone_locked", settings.rclone_locked},
                                            {"folder", settings.folder},
                                            {"address", settings.address},
                                            {"user", settings.user},

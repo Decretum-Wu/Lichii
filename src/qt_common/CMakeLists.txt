@@ -31,6 +31,7 @@ add_library(qt_common STATIC
     util/save_remote.h util/save_remote.cpp
     util/save_sync.h util/save_sync.cpp
     util/save_webdav.h util/save_webdav.cpp
+    util/save_rclone.h util/save_rclone.cpp
     util/password_store.h util/password_store.cpp
     util/mod.h util/mod.cpp
     util/vk.h util/vk.cpp

@@ -55,6 +55,23 @@ else()
 endif()
 add_test(NAME save_webdav COMMAND save_webdav_tests)
 
+add_executable(save_rclone_tests
+    save_rclone.cpp
+    sync_world.h
+    ../../frontend_common/save_files.cpp
+    ../../qt_common/util/save_backups.cpp
+    ../../qt_common/util/save_rclone.cpp
+    ../../qt_common/util/save_remote.cpp
+    ../../qt_common/util/save_sync.cpp
+)
+target_include_directories(save_rclone_tests PRIVATE ../..)
+target_link_libraries(save_rclone_tests PRIVATE
+    common QuaZip::QuaZip ZLIB::ZLIB OpenSSL::Crypto
+    Qt6::Core Qt6::Test
+    ${PLATFORM_LIBRARIES}
+)
+add_test(NAME save_rclone COMMAND save_rclone_tests)
+
 add_executable(console_saves_tests
     console_saves.cpp
     ../../frontend_common/save_files.cpp

@@ -27,6 +27,12 @@ enum class Problem {
     WrongAddress,
     /// The server refused the name or password, or there is no password.
     SignIn,
+    /// rclone can't be started.
+    NoRclone,
+    /// `detail` is what rclone said.
+    Rclone,
+    /// The folder that the player chose at the place isn't there.
+    NoFolder,
     NoRoom,
     /// The place can only be read.
     NotAllowed,
@@ -45,6 +51,9 @@ enum class Problem {
     /// Something on this PC, such as no room for a backup.
     Local,
 };
+
+/// The detail of Problem::SignIn if there is no password to try.
+inline constexpr char NoPassword[] = "no password";
 
 struct RemoteError {
     Problem problem = Problem::None;

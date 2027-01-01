@@ -34,6 +34,14 @@ private:
     void ChooseFolder();
     /// Asks for the server, the name and the password, or for the last two if syncing is on.
     void EnterServer(QtCommon::SaveSync::Settings next);
+    /// Finds rclone and the places it has, and asks for one of them.
+    void ChooseRclone();
+    void ListRclonePlaces(QtCommon::SaveSync::Settings next);
+    void PickRclonePlace(QtCommon::SaveSync::Settings next, const std::vector<std::string>& names);
+    /// Returns false if the player gives up.
+    bool AskRclonePassword(const QtCommon::SaveSync::Settings& place, const QString& text);
+    /// Tries the password that is in use now, and goes on syncing with it.
+    void SignIn(const QtCommon::SaveSync::Settings& next);
     /// Keeps the password, the way the player wants it if the system can't, and then goes on.
     void KeepPassword(QtCommon::SaveSync::Settings next,
                       std::function<void(QtCommon::SaveSync::Settings)> go_on);

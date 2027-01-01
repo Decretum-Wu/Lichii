@@ -29,6 +29,7 @@
 #include "lichii/saves_page.h"
 #include "lichii/saves_widgets.h"
 #include "lichii/spotlight/big_picture.h"
+#include "qt_common/util/save_rclone.h"
 #include "qt_common/util/save_webdav.h"
 
 namespace fs = std::filesystem;
@@ -70,6 +71,9 @@ QString PcName(const QtCommon::SaveSync::Side& side) {
 
 /// A password is only ever used for the server and the name that it was typed for.
 QString AccountOf(const QtCommon::SaveSync::Settings& place) {
+    if (place.kind == PlaceKind::Rclone) {
+        return QStringLiteral("rclone");
+    }
     const QUrl url(Text(place.address));
     return QStringLiteral("%1 %2").arg(
         url.adjusted(QUrl::RemovePath | QUrl::StripTrailingSlash).toString(), Text(place.user));
@@ -172,8 +176,15 @@ SaveSyncManager* SaveSyncManager::Instance() {
 }
 
 QString SaveSyncManager::PlaceName(const Settings& place) {
-    return place.kind == PlaceKind::WebDav ? QUrl(Text(place.address)).host()
-                                            : QDir(Text(place.folder)).dirName();
+    switch (place.kind) {
+    case PlaceKind::WebDav:
+        return QUrl(Text(place.address)).host();
+    case PlaceKind::Rclone:
+        return Text(place.address.substr(0, place.address.find(':')));
+    case PlaceKind::Folder:
+        break;
+    }
+    return QDir(Text(place.folder)).dirName();
 }
 
 QString SaveSyncManager::Explain(const Error& error) {
@@ -193,8 +204,16 @@ QString SaveSyncManager::Explain(const Error& error) {
                   "of your server.");
     case Problem::SignIn:
         return error.detail == QtCommon::SaveSync::NoPassword
-                   ? tr("Lichii needs your password for this server.")
+                   ? tr("Lichii needs your password for this place.")
+               : error.detail == "rclone"
+                   ? tr("This password doesn't open the configuration of rclone.")
                    : tr("The server doesn't accept the name or password.");
+    case Problem::NoRclone:
+        return tr("Lichii can't start rclone. Is it still installed?");
+    case Problem::Rclone:
+        return tr("rclone says: %1").arg(Text(error.detail));
+    case Problem::NoFolder:
+        return tr("There is no folder “%1”.").arg(Text(error.detail));
     case Problem::NoRoom:
         return tr("There is no room left for your saves there.");
     case Problem::NotAllowed:
@@ -220,30 +239,44 @@ QString SaveSyncManager::Explain(const Error& error) {
     return {};
 }
 
+std::function<std::optional<QString>()> SaveSyncManager::PasswordOf(const Settings& place) const {
+    if (!QtCommon::SaveSync::HasPassword(place)) {
+        return [] { return std::nullopt; };
+    }
+    return [known = secret, account = AccountOf(place),
+            in_file = place.password_in_file]() -> std::optional<QString> {
+        {
+            std::scoped_lock lock{known->mutex};
+            if (known->account == account && known->password) {
+                return known->password;
+            }
+        }
+        auto password = in_file ? ReadPasswordFile(account) : PasswordStore::Load(account);
+        if (password) {
+            std::scoped_lock lock{known->mutex};
+            known->account = account;
+            known->password = password;
+        }
+        return password;
+    };
+}
+
 QtCommon::SaveSync::Context SaveSyncManager::MakeContext(const Settings& place,
                                                          std::stop_token stop) const {
+    const auto password = PasswordOf(place);
     std::shared_ptr<QtCommon::SaveSync::Remote> remote;
-    if (place.kind == PlaceKind::WebDav) {
-        remote = QtCommon::SaveSync::OpenWebDav(
-            QUrl(Text(place.address)), Text(place.user),
-            [known = secret, account = AccountOf(place),
-             in_file = place.password_in_file]() -> std::optional<QString> {
-                {
-                    std::scoped_lock lock{known->mutex};
-                    if (known->account == account && known->password) {
-                        return known->password;
-                    }
-                }
-                auto password = in_file ? ReadPasswordFile(account) : PasswordStore::Load(account);
-                if (password) {
-                    std::scoped_lock lock{known->mutex};
-                    known->account = account;
-                    known->password = password;
-                }
-                return password;
-            });
-    } else {
+    switch (place.kind) {
+    case PlaceKind::WebDav:
+        remote = QtCommon::SaveSync::OpenWebDav(QUrl(Text(place.address)), Text(place.user),
+                                                password);
+        break;
+    case PlaceKind::Rclone:
+        remote = QtCommon::SaveSync::OpenRclone(Files::FromUtf8(place.program), place.address,
+                                                password);
+        break;
+    case PlaceKind::Folder:
         remote = QtCommon::SaveSync::OpenFolder(Files::FromUtf8(place.folder));
+        break;
     }
     return {
         .folders = SaveManager::Folders(),
@@ -442,7 +475,7 @@ void SaveSyncManager::KeepPassword(const Settings& place,
 }
 
 void SaveSyncManager::ForgetPassword(const Settings& place) {
-    if (place.kind != PlaceKind::WebDav) {
+    if (!QtCommon::SaveSync::HasPassword(place)) {
         return;
     }
     {
@@ -451,6 +484,19 @@ void SaveSyncManager::ForgetPassword(const Settings& place) {
     }
     QFile::remove(PasswordFile());
     Do([account = AccountOf(place)](std::stop_token) { PasswordStore::Remove(account); }, [] {});
+}
+
+void SaveSyncManager::ListRclonePlaces(
+    const Settings& place, std::function<void(Error, std::vector<std::string>)> done) {
+    const auto found = std::make_shared<std::pair<Error, std::vector<std::string>>>();
+    Do(
+        [found, program = Files::FromUtf8(place.program),
+         password = PasswordOf(place)](std::stop_token stop) {
+            auto error = QtCommon::SaveSync::ListRclonePlaces(program, password, found->second,
+                                                              std::move(stop));
+            found->first = {.problem = error.problem, .detail = std::move(error.detail)};
+        },
+        [found, done = std::move(done)] { done(found->first, std::move(found->second)); });
 }
 
 void SaveSyncManager::Look(const Settings& place,
@@ -527,8 +573,10 @@ bool SaveSyncManager::AskPassword(QWidget* parent, const Error& error) {
     const int picked =
         Ask(parent, {.icon = QStringLiteral("key"),
                      .tint = Color::Accent(),
-                     .title = tr("Password of %1 on %2").arg(Text(settings.user),
-                                                              PlaceName(settings)),
+                     .title = settings.kind == PlaceKind::Rclone
+                                  ? tr("Password of your rclone configuration")
+                                  : tr("Password of %1 on %2").arg(Text(settings.user),
+                                                                   PlaceName(settings)),
                      .text = error.detail == QtCommon::SaveSync::NoPassword
                                  ? tr("Lichii needs it to look for a newer save.")
                                  : Explain(error),
@@ -538,6 +586,12 @@ bool SaveSyncManager::AskPassword(QWidget* parent, const Error& error) {
                      .width = 480});
     if (picked != 0) {
         return false;
+    }
+    if (settings.kind == PlaceKind::Rclone && !settings.rclone_locked) {
+        // The configuration got its password after the player chose the place.
+        auto locked = settings;
+        locked.rclone_locked = true;
+        ChangeSettings(locked);
     }
     UsePassword(settings, password);
     return true;

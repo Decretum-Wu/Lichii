@@ -73,6 +73,8 @@ public:
     void ForgetPassword(const Settings& place);
 
     /// These run on another thread and call `done` on this one.
+    void ListRclonePlaces(const Settings& place,
+                          std::function<void(Error, std::vector<std::string>)> done);
     void Look(const Settings& place,
               std::function<void(Error, QtCommon::SaveSync::Preview)> done);
     void Connect(const Settings& next, std::function<void(Error)> done);
@@ -113,6 +115,7 @@ private:
     struct Link;
     struct Secret;
 
+    std::function<std::optional<QString>()> PasswordOf(const Settings& place) const;
     bool AskPassword(QWidget* parent, const Error& error);
     QtCommon::SaveSync::Context MakeContext(const Settings& place, std::stop_token stop) const;
     std::stop_source Do(std::function<void(std::stop_token)> work, std::function<void()> done);

@@ -29,6 +29,7 @@
 #include "lichii/spotlight/settings_page.h"
 #include "qt_common/abstract/file_picker.h"
 #include "qt_common/qt_common.h"
+#include "qt_common/util/save_rclone.h"
 #include "qt_common/util/save_webdav.h"
 
 namespace Sync = QtCommon::SaveSync;
@@ -92,15 +93,16 @@ QLineEdit* AddField(QVBoxLayout* rows, const QString& name, QString* text) {
 /// Where the files go.
 QString PathOf(const Sync::Settings& place) {
     const auto folder = QString::fromLatin1(Sync::RemoteFolderName);
-    return place.kind == PlaceKind::WebDav
-               ? SaveSyncPage::tr("“%1” on %2").arg(folder, SaveSyncManager::PlaceName(place))
-               : QDir::toNativeSeparators(
-                     QDir(QString::fromStdString(place.folder)).filePath(folder));
+    return place.kind == PlaceKind::Folder
+               ? QDir::toNativeSeparators(
+                     QDir(QString::fromStdString(place.folder)).filePath(folder))
+               : SaveSyncPage::tr("“%1” on %2").arg(folder, SaveSyncManager::PlaceName(place));
 }
 
 QString IconOf(const Sync::Settings& place) {
-    return place.kind == PlaceKind::WebDav ? QStringLiteral("hard-drives")
-                                            : QStringLiteral("folder-open");
+    return place.kind == PlaceKind::WebDav   ? QStringLiteral("hard-drives")
+           : place.kind == PlaceKind::Rclone ? QStringLiteral("link")
+                                             : QStringLiteral("folder-open");
 }
 
 struct Look {
@@ -159,7 +161,8 @@ SaveSyncPage::SaveSyncPage(QWidget* parent) : QWidget(parent) {
 
 QString SaveSyncPage::SearchText() {
     return QStringList{tr("Sync saves"), tr("Cloud saves"), tr("Save sync folder"),
-                       QStringLiteral("OneDrive Dropbox iCloud Syncthing WebDAV Nextcloud NAS")}
+                       QStringLiteral("OneDrive Dropbox iCloud Syncthing WebDAV Nextcloud NAS "
+                                      "rclone Google Drive")}
         .join(QLatin1Char('\n'));
 }
 
@@ -215,6 +218,16 @@ void SaveSyncPage::BuildOff() {
                                  tr("Nextcloud, a NAS or another server with WebDAV. Lichii talks "
                                     "to it directly and sees when a save has arrived."),
                                  server, scale));
+    auto* const rclone = MakeButton(text(PlaceKind::Rclone, tr("Use rclone")), {},
+                                    PillButton::Kind::Control, 36, scale);
+    rclone->setProperty("focusKey", QStringLiteral("rclone"));
+    rclone->setEnabled(busy.isEmpty());
+    connect(rclone, &QAbstractButton::clicked, this, &SaveSyncPage::ChooseRclone);
+    column->addWidget(MakeAction(QStringLiteral("link"), Color::Accent(),
+                                 tr("Google Drive, OneDrive, Dropbox and others, with rclone"),
+                                 tr("rclone is a free program that you set up yourself. Lichii "
+                                    "uses a place that you already added to it."),
+                                 rclone, scale));
 
     auto* const facts = Plain(new QWidget);
     auto* const row = new QHBoxLayout(facts);
@@ -242,12 +255,16 @@ QWidget* SaveSyncPage::MakePlace() {
     const auto px = [this](int size) { return qRound(size * scale); };
     auto* const manager = SaveSyncManager::Instance();
     const auto& settings = manager->Current();
-    const bool webdav = settings.kind == PlaceKind::WebDav;
-    const auto path = webdav ? (settings.user.empty()
-                                    ? QString::fromStdString(settings.address)
-                                    : tr("User %1").arg(
-                                          QString::fromStdString(settings.user)))
-                             : QDir::toNativeSeparators(QString::fromStdString(settings.folder));
+    const auto address = QString::fromStdString(settings.address);
+    const auto inside = address.section(QLatin1Char(':'), 1);
+    const auto path = settings.kind == PlaceKind::Folder
+                          ? QDir::toNativeSeparators(QString::fromStdString(settings.folder))
+                      : settings.kind == PlaceKind::Rclone
+                          ? (inside.isEmpty() ? tr("Through rclone")
+                                              : tr("%1, through rclone").arg(inside))
+                      : settings.user.empty()
+                          ? address
+                          : tr("User %1").arg(QString::fromStdString(settings.user));
     auto* const group = MakeGroup();
     auto* const rows = RowsOf(group);
     auto* const top = Plain(new QWidget);
@@ -264,7 +281,7 @@ QWidget* SaveSyncPage::MakePlace() {
                                   .arg(path, QString::fromStdString(settings.pc_name)),
                               Spotlight::Font(px(13), 400), Color::TextSoft(), true));
     line->addLayout(words, 1);
-    if (!webdav) {
+    if (settings.kind == PlaceKind::Folder) {
         auto* const open = MakeButton(tr("Open"), {}, PillButton::Kind::Control, 34, scale);
         open->setProperty("focusKey", QStringLiteral("open"));
         open->setAccessibleName(tr("Open the folder"));
@@ -320,7 +337,15 @@ QWidget* SaveSyncPage::MakePlace() {
         sign_in->setProperty("focusKey", QStringLiteral("sync"));
         sign_in->setEnabled(busy.isEmpty());
         connect(sign_in, &QAbstractButton::clicked, this,
-                [this, settings] { EnterServer(settings); });
+                [this, settings] {
+                    if (settings.kind == PlaceKind::WebDav) {
+                        EnterServer(settings);
+                    } else if (AskRclonePassword(settings, {})) {
+                        auto next = settings;
+                        next.rclone_locked = true;
+                        SignIn(next);
+                    }
+                });
         state->addWidget(sign_in);
     }
     if (error.problem != Problem::Emptied &&
@@ -346,7 +371,7 @@ void SaveSyncPage::BuildOn() {
         column->addWidget(MakeMessage(
             QStringLiteral("shield-check"), Color::Warning(),
             tr("Your saves on this PC are all still here"),
-            settings.kind == PlaceKind::WebDav
+            settings.kind != PlaceKind::Folder
                 ? tr("Lichii stopped syncing, because the folder %1 is gone or empty. If you "
                      "deleted it, send your saves again.")
                       .arg(PathOf(settings))
@@ -625,7 +650,149 @@ void SaveSyncPage::EnterServer(Sync::Settings next) {
         Prepare(std::move(next));
         return;
     }
-    busy_with = PlaceKind::WebDav;
+    SignIn(next);
+}
+
+void SaveSyncPage::ChooseRclone() {
+    auto next = SaveSyncManager::Instance()->Current();
+    next.kind = PlaceKind::Rclone;
+    next.rclone_locked = false;
+    next.password_in_file = false;
+    auto program = Files::FromUtf8(next.program);
+    std::error_code ec;
+    if (program.empty() || !std::filesystem::is_regular_file(program, ec)) {
+        program = Sync::FindRclone();
+    }
+    if (program.empty()) {
+        const int picked =
+            Ask(this, {.icon = QStringLiteral("link"),
+                       .tint = Color::Accent(),
+                       .title = tr("Lichii can't find rclone"),
+                       .text = tr("Install it from rclone.org and add your cloud with “rclone "
+                                  "config”. If you have it already, show Lichii where it is."),
+                       .choices = {tr("Find it myself"), tr("Open rclone.org"), tr("Cancel")},
+                       .width = 480});
+        if (picked == 1) {
+            QDesktopServices::openUrl(QUrl(QStringLiteral("https://rclone.org/install/")));
+        }
+        if (picked != 0) {
+            return;
+        }
+#ifdef _WIN32
+        const auto filter = QStringLiteral("rclone (rclone.exe)");
+#else
+        const auto filter = QStringLiteral("rclone (rclone*)");
+#endif
+        const auto file = QtCommon::FilePicker::ChooseOpenFile(this, tr("Where is rclone?"),
+                                                               QDir::homePath(), filter);
+        if (file.isEmpty()) {
+            return;
+        }
+        program = Files::FromUtf8(file.toStdString());
+    }
+    next.program = Common::FS::PathToUTF8String(program);
+    ListRclonePlaces(std::move(next));
+}
+
+bool SaveSyncPage::AskRclonePassword(const Sync::Settings& place, const QString& text) {
+    QString password;
+    auto* const content = Plain(new QWidget);
+    auto* const rows = new QVBoxLayout(content);
+    rows->setContentsMargins(0, 0, 0, 0);
+    rows->setSpacing(8);
+    auto* const field = AddField(rows, tr("Password"), &password);
+    field->setEchoMode(QLineEdit::Password);
+    QTimer::singleShot(0, field, [field] { field->setFocus(Qt::OtherFocusReason); });
+    if (Ask(this, {.icon = QStringLiteral("key"),
+                   .tint = Color::Accent(),
+                   .title = tr("Password of your rclone configuration"),
+                   .text = text,
+                   .safe = tr("Lichii only gives it to rclone."),
+                   .choices = {tr("Continue"), tr("Cancel")},
+                   .content = content,
+                   .width = 480}) != 0) {
+        return false;
+    }
+    SaveSyncManager::Instance()->UsePassword(place, password);
+    return true;
+}
+
+void SaveSyncPage::ListRclonePlaces(Sync::Settings next) {
+    busy_with = PlaceKind::Rclone;
+    busy = tr("Looking…");
+    Rebuild();
+    SaveSyncManager::Instance()->ListRclonePlaces(
+        next, [self = QPointer<SaveSyncPage>{this}, next](const Sync::Error& error,
+                                                          const std::vector<std::string>& names) {
+            if (!self) {
+                return;
+            }
+            self->busy.clear();
+            self->Rebuild();
+            if (error.problem == Problem::SignIn) {
+                auto locked = next;
+                locked.rclone_locked = true;
+                if (self->AskRclonePassword(locked, next.rclone_locked
+                                                        ? SaveSyncManager::Explain(error)
+                                                        : QString{})) {
+                    self->ListRclonePlaces(std::move(locked));
+                }
+            } else if (error) {
+                self->ShowProblem(tr("Lichii can't use rclone"), error);
+            } else if (names.empty()) {
+                Ask(self, {.icon = QStringLiteral("link"),
+                           .tint = Color::Accent(),
+                           .title = tr("rclone has no places yet"),
+                           .text = tr("Add your cloud with “rclone config” in a terminal. Then come "
+                                      "back here."),
+                           .choices = {tr("OK")}});
+            } else {
+                self->PickRclonePlace(next, names);
+            }
+        });
+}
+
+void SaveSyncPage::PickRclonePlace(Sync::Settings next, const std::vector<std::string>& names) {
+    const auto before = QString::fromStdString(next.address);
+    QStringList choices;
+    for (const auto& name : names) {
+        choices << QString::fromStdString(name);
+    }
+    int place = std::max(static_cast<int>(choices.indexOf(before.section(QLatin1Char(':'), 0, 0))),
+                         0);
+    QString folder;
+    auto* const content = Plain(new QWidget);
+    auto* const rows = new QVBoxLayout(content);
+    rows->setContentsMargins(0, 0, 0, 0);
+    rows->setSpacing(8);
+    rows->addWidget(
+        MakeText(tr("Place in rclone"), Spotlight::Font(13, 600), Color::TextSoft()));
+    auto* const pill = new ChoicePill(QStringLiteral("link"), tr("Place in rclone"), 40, 1.0);
+    pill->SetChoices(choices, place);
+    pill->chosen = [&place](int index) { place = index; };
+    pill->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+    rows->addWidget(pill);
+    AddField(rows, tr("Folder there, if you want one"), &folder);
+    if (Ask(this, {.icon = QStringLiteral("link"),
+                   .tint = Color::Accent(),
+                   .title = tr("Where should your saves go?"),
+                   .text = tr("Lichii makes a folder “%1” there.")
+                               .arg(QString::fromLatin1(Sync::RemoteFolderName)),
+                   .safe = tr("Lichii doesn't change your rclone configuration."),
+                   .choices = {tr("Continue"), tr("Cancel")},
+                   .content = content,
+                   .note = tr("A folder that you name has to exist. Places such as Amazon S3 need "
+                              "one: the bucket."),
+                   .width = 500}) != 0) {
+        return;
+    }
+    next.address = QStringLiteral("%1:%2").arg(choices[place], folder.trimmed()).toStdString();
+    Prepare(std::move(next));
+}
+
+void SaveSyncPage::SignIn(const Sync::Settings& next) {
+    auto* const manager = SaveSyncManager::Instance();
+    busy_with = next.kind;
     busy = tr("Signing in…");
     Rebuild();
     manager->Look(next, [self = QPointer<SaveSyncPage>{this}, next](const Sync::Error& error,
@@ -652,6 +819,7 @@ void SaveSyncPage::EnterServer(Sync::Settings next) {
             }
             now.user = kept.user;
             now.password_in_file = kept.password_in_file;
+            now.rclone_locked = kept.rclone_locked;
             manager->ChangeSettings(now);
             manager->Sync(Sync::Direction::Both);
         });
@@ -660,7 +828,7 @@ void SaveSyncPage::EnterServer(Sync::Settings next) {
 
 void SaveSyncPage::KeepPassword(Sync::Settings next,
                                 std::function<void(Sync::Settings)> go_on) {
-    if (next.kind != PlaceKind::WebDav || next.user.empty()) {
+    if (!Sync::HasPassword(next)) {
         go_on(std::move(next));
         return;
     }
@@ -891,10 +1059,11 @@ void SaveSyncPage::TurnOff() {
     if (Ask(this, {.icon = IconOf(now),
                    .tint = Color::Accent(),
                    .title = tr("Stop syncing on this PC?"),
-                   .text = now.kind == PlaceKind::WebDav
-                               ? tr("The files on the server stay there, and your other PCs go on. "
-                                    "Lichii forgets the password.")
-                               : tr("The files in the folder stay there, and your other PCs go on."),
+                   .text = Sync::HasPassword(now)
+                               ? tr("The files at the other end stay there, and your other PCs go "
+                                    "on. Lichii forgets the password.")
+                               : tr("The files at the other end stay there, and your other PCs go "
+                                    "on."),
                    .safe = tr("All your saves and backups stay on this PC."),
                    .choices = {tr("Turn off"), tr("Cancel")}}) != 0) {
         return;
