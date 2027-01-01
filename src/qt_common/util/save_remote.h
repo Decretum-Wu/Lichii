@@ -68,6 +68,8 @@ struct RemoteError {
 struct RemoteFile {
     std::string name;
     u64 size = 0;
+    /// Milliseconds since 1970, or 0 if the place doesn't say.
+    s64 modified = 0;
 };
 
 /// Blocks, so call it on a thread of its own. Paths have the form "folder/file".

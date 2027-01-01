@@ -141,6 +141,22 @@
     <name>SavesList</name>
     <message numerus="yes">
         <location filename="../../src/lichii/saves_page.cpp"/>
+        <source>%n game(s) on the server.</source>
+        <translation>
+            <numerusform>%n game on the server.</numerusform>
+            <numerusform>%n games on the server.</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <location filename="../../src/lichii/saves_page.cpp"/>
+        <source>%n backup(s) of %1, the newest first.</source>
+        <translation>
+            <numerusform>%n backup of %1.</numerusform>
+            <numerusform>%n backups of %1, the newest first.</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <location filename="../../src/lichii/saves_page.cpp"/>
         <source>%n game(s), %1</source>
         <translation>
             <numerusform>%n game, %1</numerusform>

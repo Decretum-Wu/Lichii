@@ -352,11 +352,6 @@ bool SaveSyncManager::ChangeSettings(const Settings& changed) {
         sync_stop.request_stop();
     }
     settings = changed;
-    for (auto& item : items) {
-        if (settings.off.contains(item.id)) {
-            item.state = State::Off;
-        }
-    }
     emit Changed();
     return true;
 }

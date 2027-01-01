@@ -1,10 +1,12 @@
 // SPDX-FileCopyrightText: Copyright 2026 Lichii Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include <algorithm>
 #include <set>
 
 #include <QAuthenticator>
 #include <QBuffer>
+#include <QDateTime>
 #include <QEventLoop>
 #include <QFile>
 #include <QHostAddress>
@@ -35,7 +37,7 @@ constexpr qint64 MaxListSize = 32 * 1024 * 1024;
 
 constexpr char ListRequest[] = R"(<?xml version="1.0" encoding="utf-8"?>)"
                                R"(<d:propfind xmlns:d="DAV:"><d:prop><d:resourcetype/>)"
-                               R"(<d:getcontentlength/></d:prop></d:propfind>)";
+                               R"(<d:getcontentlength/><d:getlastmodified/></d:prop></d:propfind>)";
 
 struct Reply {
     /// 0 without an answer.
@@ -45,16 +47,23 @@ struct Reply {
     RemoteError error;
 };
 
-/// The files in an answer to PROPFIND. Nothing if it isn't one.
-std::optional<std::vector<RemoteFile>> ReadList(const QByteArray& body) {
-    const QString dav = QStringLiteral("DAV:");
+struct Listing {
     std::vector<RemoteFile> files;
+    std::vector<std::string> folders;
+};
+
+/// What an answer to PROPFIND lists. Nothing if it isn't one.
+std::optional<Listing> ReadList(const QByteArray& body) {
+    const QString dav = QStringLiteral("DAV:");
+    Listing list;
+    QStringList folders;
     QXmlStreamReader xml(body);
     if (!xml.readNextStartElement() || xml.namespaceUri() != dav ||
         xml.name() != QLatin1String("multistatus")) {
         return std::nullopt;
     }
     RemoteFile file;
+    QString path;
     bool folder = false;
     while (!xml.atEnd()) {
         xml.readNext();
@@ -67,47 +76,65 @@ std::optional<std::vector<RemoteFile>> ReadList(const QByteArray& body) {
                 file = {};
                 folder = false;
             } else if (name == QLatin1String("href")) {
-                const auto path = QUrl(xml.readElementText().trimmed()).path(QUrl::FullyDecoded);
+                path = QUrl(xml.readElementText().trimmed()).path(QUrl::FullyDecoded);
                 file.name = path.mid(path.lastIndexOf(QLatin1Char('/')) + 1).toStdString();
             } else if (name == QLatin1String("collection")) {
                 folder = true;
             } else if (name == QLatin1String("getcontentlength")) {
                 file.size = xml.readElementText().trimmed().toULongLong();
+            } else if (name == QLatin1String("getlastmodified")) {
+                const auto time = QDateTime::fromString(
+                    xml.readElementText().trimmed().replace(QLatin1String("GMT"),
+                                                            QLatin1String("+0000")),
+                    Qt::RFC2822Date);
+                file.modified = time.isValid() ? time.toMSecsSinceEpoch() : 0;
             }
-        } else if (xml.isEndElement() && name == QLatin1String("response") && !folder &&
-                   !file.name.empty()) {
-            files.push_back(std::move(file));
+        } else if (xml.isEndElement() && name == QLatin1String("response")) {
+            if (folder) {
+                while (path.endsWith(QLatin1Char('/'))) {
+                    path.chop(1);
+                }
+                folders << path;
+            } else if (!file.name.empty()) {
+                list.files.push_back(std::move(file));
+            }
         }
     }
-    return xml.hasError() ? std::nullopt : std::optional{std::move(files)};
+    if (xml.hasError()) {
+        return std::nullopt;
+    }
+    // The folder that was asked for is in its own list, and has the shortest path.
+    const auto own = std::ranges::min_element(folders, {}, &QString::size);
+    for (auto it = folders.begin(); it != folders.end(); ++it) {
+        if (it != own) {
+            list.folders.push_back(it->mid(it->lastIndexOf(QLatin1Char('/')) + 1).toStdString());
+        }
+    }
+    return list;
 }
 
-class WebDavRemote final : public Remote {
+class WebDavRemote final : public WebDavFolder {
 public:
-    WebDavRemote(QUrl address_, QString user_, std::function<std::optional<QString>()> password_)
-        : address{std::move(address_)}, user{std::move(user_)}, ask_password{std::move(password_)} {}
+    /// `root_` is a folder at the address, with its slash, or empty.
+    WebDavRemote(QUrl address_, QString root_, QString user_,
+                 std::function<std::optional<QString>()> password_)
+        : address{std::move(address_)}, root{std::move(root_)}, user{std::move(user_)},
+          ask_password{std::move(password_)} {}
 
     RemoteError List(const std::string& folder, std::vector<RemoteFile>& files,
                      std::stop_token stop) override {
-        files.clear();
-        const auto reply = Propfind(Address(folder + "/"), 1, stop);
-        if (reply.error) {
-            return reply.error;
-        }
-        if (reply.status == 404) {
-            // Nothing was synced yet, unless the folder around it is gone too.
-            return CheckThere(stop);
-        }
-        if (reply.status != 207) {
-            return Explain(reply, folder);
-        }
-        auto found = ReadList(reply.body);
-        if (!found) {
-            return {Problem::WrongAddress, "the answer is no list of files"};
-        }
-        files = *std::move(found);
-        made.insert(folder);
-        return {};
+        Listing list;
+        auto error = ListAll(folder + "/", list, stop);
+        files = std::move(list.files);
+        return error;
+    }
+
+    RemoteError ListFolders(const std::string& folder, std::vector<std::string>& names,
+                            std::stop_token stop) override {
+        Listing list;
+        auto error = ListAll(folder.empty() ? folder : folder + "/", list, stop);
+        names = std::move(list.folders);
+        return error;
     }
 
     RemoteError Get(const std::string& path, const fs::path& to, std::stop_token stop) override {
@@ -164,9 +191,29 @@ public:
     }
 
 private:
+    RemoteError ListAll(const std::string& path, Listing& list, const std::stop_token& stop) {
+        const auto reply = Propfind(Address(path), 1, stop);
+        if (reply.error) {
+            return reply.error;
+        }
+        if (reply.status == 404) {
+            // Nothing was synced yet, unless the folder around it is gone too.
+            return CheckThere(stop);
+        }
+        if (reply.status != 207) {
+            return Explain(reply, path);
+        }
+        auto found = ReadList(reply.body);
+        if (!found) {
+            return {Problem::WrongAddress, "the answer is no list of files"};
+        }
+        list = *std::move(found);
+        made.insert(path.substr(0, path.find('/')));
+        return {};
+    }
+
     QUrl Address(const std::string& path) const {
-        const auto inside = QLatin1String(RemoteFolderName) + QLatin1Char('/') +
-                            QString::fromStdString(path);
+        const auto inside = root + QString::fromStdString(path);
         return address.resolved(
             QUrl(QString::fromLatin1("./" + QUrl::toPercentEncoding(inside, "/")), QUrl::StrictMode));
     }
@@ -350,6 +397,7 @@ private:
     }
 
     const QUrl address;
+    const QString root;
     const QString user;
     const std::function<std::optional<QString>()> ask_password;
     std::optional<QString> password;
@@ -394,7 +442,15 @@ bool IsAtHome(const QUrl& address) {
 
 std::unique_ptr<Remote> OpenWebDav(QUrl address, QString user,
                                    std::function<std::optional<QString>()> password) {
-    return std::make_unique<WebDavRemote>(std::move(address), std::move(user), std::move(password));
+    return std::make_unique<WebDavRemote>(std::move(address),
+                                          QLatin1String(RemoteFolderName) + QLatin1Char('/'),
+                                          std::move(user), std::move(password));
+}
+
+std::unique_ptr<WebDavFolder> OpenWebDavFolder(QUrl address, QString user,
+                                               std::function<std::optional<QString>()> password) {
+    return std::make_unique<WebDavRemote>(std::move(address), QString{}, std::move(user),
+                                          std::move(password));
 }
 
 } // namespace QtCommon::SaveSync

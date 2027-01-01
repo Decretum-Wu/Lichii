@@ -20,6 +20,17 @@ public:
 
     /// The words that the search of the settings finds this page by.
     static QString SearchText();
+    struct Server {
+        /// Ready to use once the question was answered.
+        QString address;
+        QString user;
+        QString password;
+    };
+    /// Asks for a server and how to sign in. With `known`, only for the name and the password.
+    /// Returns false if the player gives up.
+    static bool AskServer(QWidget* parent, const QString& title, const QString& text, bool known,
+                          Server& server);
+
     /// Shows the saves of the profile that is in use now.
     void ShowProfile();
 

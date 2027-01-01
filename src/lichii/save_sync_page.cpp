@@ -112,11 +112,20 @@ struct Look {
     QString detail;
 };
 
+/// An earlier look may have been before the player turned the game off or on.
+bool IsOff(const Sync::Item& item) {
+    return SaveSyncManager::Instance()->Current().off.contains(item.id);
+}
+
 Look LookOf(const Sync::Item& item) {
     using Page = SaveSyncPage;
     const auto pc = item.there.empty() || item.there.front().pc.empty()
                         ? Page::tr("Another PC")
                         : QString::fromStdString(item.there.front().pc);
+    if (IsOff(item)) {
+        return {QStringLiteral("prohibit"), Color::TextSecondary(), Page::tr("Off"),
+                Page::tr("Stays on this PC")};
+    }
     if (item.error) {
         return {QStringLiteral("warning-circle"), Color::Warning(), Page::tr("Not synced"),
                 SaveSyncManager::Explain(item.error)};
@@ -138,8 +147,9 @@ Look LookOf(const Sync::Item& item) {
         return {QStringLiteral("warning-circle"), Color::Warning(), Page::tr("Two versions"),
                 Page::tr("Nothing goes up or down until you choose")};
     case State::Off:
-        return {QStringLiteral("prohibit"), Color::TextSecondary(), Page::tr("Off"),
-                Page::tr("Stays on this PC")};
+        // Turned on since then.
+        return {QStringLiteral("arrow-circle-up"), Color::Accent(), Page::tr("On again"),
+                Page::tr("Lichii looks at it with the next sync")};
     }
     return {};
 }
@@ -404,7 +414,7 @@ void SaveSyncPage::BuildOn() {
     for (const auto& item : manager->Items()) {
         if (item.save.key.owner == owner || item.save.key.IsShared()) {
             shown.push_back(&item);
-            on += item.state != State::Off;
+            on += !IsOff(item);
         }
     }
     if (shown.empty()) {
@@ -496,7 +506,7 @@ QWidget* SaveSyncPage::MakeRow(const Sync::Item& item, bool first) {
     auto* const action_line = new QHBoxLayout(action);
     action_line->setContentsMargins(0, 0, 0, 0);
     action_line->addStretch(1);
-    const bool usable = !SaveSyncManager::Instance()->IsSyncing() &&
+    const bool usable = !IsOff(item) && !SaveSyncManager::Instance()->IsSyncing() &&
                         !SaveManager::Instance()->IsPlaying(item.save.key.title_id);
     if (item.state == State::TwoVersions && usable) {
         auto* const compare =
@@ -520,7 +530,7 @@ QWidget* SaveSyncPage::MakeRow(const Sync::Item& item, bool first) {
     }
     line->addWidget(action);
     auto* const toggle = new Spotlight::ToggleSwitch;
-    toggle->setChecked(!SaveSyncManager::Instance()->Current().off.contains(item.id));
+    toggle->setChecked(!IsOff(item));
     toggle->setAccessibleName(tr("Sync %1").arg(game.name));
     toggle->setProperty("focusKey", QString(QStringLiteral("toggle-") + id));
     connect(toggle, &QAbstractButton::toggled, this, [this, item_id = item.id](bool on) {
@@ -581,74 +591,81 @@ void SaveSyncPage::ChooseFolder() {
     Prepare(std::move(next));
 }
 
-void SaveSyncPage::EnterServer(Sync::Settings next) {
-    const bool on = next.on;
-    auto address = QString::fromStdString(next.address);
-    auto user = QString::fromStdString(next.user);
-    QString password;
-    next.kind = PlaceKind::WebDav;
-    next.password_in_file = next.password_in_file && on;
+bool SaveSyncPage::AskServer(QWidget* parent, const QString& title, const QString& text, bool known,
+                             Server& server) {
     for (;;) {
         auto* const content = Plain(new QWidget);
         auto* const rows = new QVBoxLayout(content);
         rows->setContentsMargins(0, 0, 0, 0);
         rows->setSpacing(8);
         QLineEdit* first = nullptr;
-        if (!on) {
-            first = AddField(rows, tr("Address of a folder on the server"), &address);
+        if (!known) {
+            first = AddField(rows, tr("Address of a folder on the server"), &server.address);
             first->setPlaceholderText(
                 QStringLiteral("https://cloud.example.org/remote.php/dav/files/mila/"));
         }
-        auto* const name = AddField(rows, tr("Name"), &user);
-        auto* const secret = AddField(rows, tr("Password"), &password);
+        auto* const name = AddField(rows, tr("Name"), &server.user);
+        auto* const secret = AddField(rows, tr("Password"), &server.password);
         secret->setEchoMode(QLineEdit::Password);
-        first = first ? first : user.isEmpty() ? name : secret;
+        first = first ? first : server.user.isEmpty() ? name : secret;
         QTimer::singleShot(0, first, [first] { first->setFocus(Qt::OtherFocusReason); });
-        const int picked =
-            Ask(this, {.icon = QStringLiteral("hard-drives"),
-                       .tint = Color::Accent(),
-                       .title = on ? tr("Sign in to %1").arg(SaveSyncManager::PlaceName(next))
-                                   : tr("Which server?"),
-                       .text = on ? QString{}
-                                  : tr("In Nextcloud you find the address in Files, under the "
-                                       "settings at the bottom left. On a NAS, turn on WebDAV "
-                                       "first."),
-                       .safe = tr("The password only goes to this server."),
-                       .choices = {tr("Continue"), tr("Cancel")},
-                       .content = content,
-                       .note = tr("Do you sign in there with a code from your phone? Then make an "
-                                  "app password in your account on the server and use that one."),
-                       .width = 520});
-        if (picked != 0) {
-            return;
+        if (Ask(parent, {.icon = QStringLiteral("hard-drives"),
+                         .tint = Color::Accent(),
+                         .title = title,
+                         .text = text,
+                         .safe = tr("The password only goes to this server."),
+                         .choices = {tr("Continue"), tr("Cancel")},
+                         .content = content,
+                         .note = tr("Do you sign in there with a code from your phone? Then make "
+                                    "an app password in your account on the server and use that "
+                                    "one."),
+                         .width = 520}) != 0) {
+            return false;
         }
-        const auto url = Sync::ParseWebDavAddress(address);
+        const auto url = Sync::ParseWebDavAddress(server.address);
         if (!url) {
-            Ask(this, {.icon = QStringLiteral("warning-circle"),
-                       .tint = Color::Warning(),
-                       .title = tr("That isn't an address"),
-                       .text = tr("It looks like https://cloud.example.org/files/"),
-                       .choices = {tr("OK")}});
+            Ask(parent, {.icon = QStringLiteral("warning-circle"),
+                         .tint = Color::Warning(),
+                         .title = tr("That isn't an address"),
+                         .text = tr("It looks like https://cloud.example.org/files/"),
+                         .choices = {tr("OK")}});
             continue;
         }
-        if (!on && url->scheme() == QLatin1String("http") && !Sync::IsAtHome(*url) &&
-            Ask(this, {.icon = QStringLiteral("warning-circle"),
-                       .tint = Color::Warning(),
-                       .title = tr("Others can read this connection"),
-                       .text = tr("The address starts with http, and %1 doesn't look like a server "
-                                  "in your home. Everyone between you and it can read your password "
-                                  "and your saves. Use https if the server has it.")
-                                   .arg(url->host()),
-                       .choices = {tr("Use it anyway"), tr("Go back")},
-                       .destructive = true}) != 0) {
+        if (!known && url->scheme() == QLatin1String("http") && !Sync::IsAtHome(*url) &&
+            Ask(parent, {.icon = QStringLiteral("warning-circle"),
+                         .tint = Color::Warning(),
+                         .title = tr("Others can read this connection"),
+                         .text = tr("The address starts with http, and %1 doesn't look like a "
+                                    "server in your home. Everyone between you and it can read "
+                                    "your password and your saves. Use https if the server has it.")
+                                     .arg(url->host()),
+                         .choices = {tr("Use it anyway"), tr("Go back")},
+                         .destructive = true}) != 0) {
             continue;
         }
-        next.address = url->toString(QUrl::FullyEncoded).toStdString();
-        next.user = user.trimmed().toStdString();
-        break;
+        server.address = url->toString(QUrl::FullyEncoded);
+        server.user = server.user.trimmed();
+        return true;
     }
-    auto* const manager = SaveSyncManager::Instance();
-    manager->UsePassword(next, password);
+}
+
+void SaveSyncPage::EnterServer(Sync::Settings next) {
+    const bool on = next.on;
+    next.kind = PlaceKind::WebDav;
+    next.password_in_file = next.password_in_file && on;
+    Server server{QString::fromStdString(next.address), QString::fromStdString(next.user), {}};
+    if (!AskServer(this,
+                   on ? tr("Sign in to %1").arg(SaveSyncManager::PlaceName(next))
+                      : tr("Which server?"),
+                   on ? QString{}
+                      : tr("In Nextcloud you find the address in Files, under the settings at the "
+                           "bottom left. On a NAS, turn on WebDAV first."),
+                   on, server)) {
+        return;
+    }
+    next.address = server.address.toStdString();
+    next.user = server.user.toStdString();
+    SaveSyncManager::Instance()->UsePassword(next, server.password);
     if (!on) {
         Prepare(std::move(next));
         return;

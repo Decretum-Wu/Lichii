@@ -197,7 +197,8 @@ private:
                (folder ? QByteArray{"<D:resourcetype><D:collection/></D:resourcetype>"}
                        : "<D:resourcetype/><D:getcontentlength>" +
                              QByteArray::number(static_cast<qulonglong>(fs::file_size(file, ec))) +
-                             "</D:getcontentlength>") +
+                             "</D:getcontentlength><D:getlastmodified>Tue, 02 Dec 2025 13:35:24 "
+                             "GMT</D:getlastmodified>") +
                "</D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response>";
     }
 
@@ -323,6 +324,45 @@ private slots:
         QVERIFY(!a.context.remote->List("saves", files, {}));
         QCOMPARE(files.size(), Sync::VersionsThere + 1);
         QVERIFY(std::ranges::all_of(files, [](const auto& file) { return file.size > 100; }));
+    }
+
+    void readsTheFolderOfAnotherApp() {
+        const Server server;
+        const auto place = server.Place().parent_path() / "JKSV";
+        const std::string game = "Mario + Rabbids 100% é";
+        WriteFile(place / fs::path{QString::fromStdString(game).toStdU16String()} / "Mila #1.zip",
+                  "zip");
+        fs::create_directories(place / "Empty");
+        WriteFile(place / "webdav.json", "{}");
+        const auto open = [&server](const QString& path) {
+            return Sync::OpenWebDavFolder(server.Address(path), QStringLiteral("mila"),
+                                          [] { return std::optional{QStringLiteral("correct horse")}; });
+        };
+        std::vector<std::string> names;
+        QVERIFY(!open(QStringLiteral("/files/mila/"))->ListFolders({}, names, {}));
+        QCOMPARE(names, std::vector<std::string>{"JKSV"});
+        QVERIFY(!open(QStringLiteral("/files/mila/"))->ListFolders("JKSV", names, {}));
+        std::ranges::sort(names);
+        QCOMPARE(names, (std::vector<std::string>{"Empty", game}));
+        const auto jksv = open(QStringLiteral("/files/mila/JKSV/"));
+        QVERIFY(!jksv->ListFolders({}, names, {}));
+        QCOMPARE(names.size(), std::size_t{2});
+        std::vector<Sync::RemoteFile> files;
+        QVERIFY(!jksv->List("Empty", files, {}));
+        QVERIFY(files.empty());
+        QVERIFY(!jksv->List(game, files, {}));
+        QCOMPARE(files.size(), std::size_t{1});
+        QCOMPARE(files[0].name, std::string{"Mila #1.zip"});
+        QCOMPARE(files[0].size, u64{3});
+        QCOMPARE(files[0].modified, s64{1'764'682'524'000});
+        const QTemporaryDir directory;
+        const auto to = fs::path{directory.path().toStdU16String()} / "got.zip";
+        QVERIFY(!jksv->Get(game + "/" + files[0].name, to, {}));
+        QCOMPARE(ReadFile(to), std::string{"zip"});
+        QCOMPARE(open(QStringLiteral("/files/mila/nowhere/"))->ListFolders({}, names, {}).problem,
+                 Problem::WrongAddress);
+        // Nothing was made there.
+        QVERIFY(!fs::exists(server.Place()));
     }
 
     void removedFolderTouchesNoSave() {
