@@ -390,6 +390,11 @@ public:
         return dld;
     }
 
+    bool IsExtFragmentShaderInterlockSupported() const {
+        return extensions.fragment_shader_interlock &&
+               features.fragment_shader_interlock.fragmentShaderPixelInterlock;
+    }
+
 #ifdef LICHII_ENABLE_VTX_HLE
     [[nodiscard]] bool VtxRequested() const {
         return vtx_requested;
@@ -423,11 +428,6 @@ public:
 
     bool IsExtGraphicsPipelineLibrarySupported() const {
         return extensions.graphics_pipeline_library;
-    }
-
-    bool IsExtFragmentShaderInterlockSupported() const {
-        return extensions.fragment_shader_interlock &&
-               features.fragment_shader_interlock.fragmentShaderPixelInterlock;
     }
 
     const VkPhysicalDeviceMeshShaderPropertiesEXT& MeshShaderProperties() const {
