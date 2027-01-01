@@ -72,6 +72,8 @@ static_assert(sizeof(Meta) == 86);
 constexpr u32 MetaMagic = 0x56534B4A;
 /// The first releases that had the record left out its last byte.
 constexpr std::size_t MinMetaSize = sizeof(Meta) - 1;
+/// Later releases may add to it.
+constexpr qint64 MaxMetaSize = 4096;
 
 std::optional<Meta> ParseMeta(const QByteArray& data) {
     Meta meta{};
@@ -162,7 +164,7 @@ bool CanStore(std::string_view path) {
     }();
     return std::ranges::none_of(Text(path).split(QLatin1Char('/')), [](const QString& part) {
         return part.endsWith(QLatin1Char('.')) || part.endsWith(QLatin1Char(' ')) ||
-               part.size() > 255 ||
+               part.toUtf8().size() > 255 ||
                devices.contains(part.section(QLatin1Char('.'), 0, 0).trimmed(),
                                 Qt::CaseInsensitive);
     });
@@ -267,13 +269,13 @@ Error ForEachEntry(QuaZip& zip, const fs::path& path, F&& visit) {
     return zip.getZipError() == UNZ_OK && seen == zip.getEntriesCount() ? Error{} : Damaged(path);
 }
 
-/// Reads the record at the current entry. Fails if its checksum is wrong.
+/// Reads the record at the current entry. Fails if it is far too long or its checksum is wrong.
 bool ReadMeta(QuaZip& zip, std::optional<Meta>& out) {
     QuaZipFile file(&zip);
-    if (!file.open(QIODevice::ReadOnly)) {
+    if (!file.open(QIODevice::ReadOnly) || file.size() > MaxMetaSize) {
         return false;
     }
-    out = ParseMeta(file.read(4096));
+    out = ParseMeta(file.read(MaxMetaSize));
     file.close();
     return file.getZipError() == UNZ_OK;
 }
@@ -297,7 +299,10 @@ Error FindMeta(QuaZip& zip, const fs::path& path, ZipMeta& out) {
             (slash != std::string::npos && slash != name.find('/'))) {
             return {};
         }
-        inner.insert(slash == std::string::npos ? std::string{} : name.substr(0, slash + 1));
+        if (!inner.insert(slash == std::string::npos ? std::string{} : name.substr(0, slash + 1))
+                 .second) {
+            return Damaged(path);
+        }
         if (inner.size() == 1 || slash == std::string::npos) {
             out.inner = *inner.begin();
             if (!ReadMeta(zip, out.meta)) {
@@ -314,7 +319,7 @@ Error FindMeta(QuaZip& zip, const fs::path& path, ZipMeta& out) {
 
 std::optional<Meta> ReadMeta(const fs::path& folder) {
     QFile file(PathText(folder / MetaName));
-    return file.open(QIODevice::ReadOnly) ? ParseMeta(file.read(4096)) : std::nullopt;
+    return file.open(QIODevice::ReadOnly) ? ParseMeta(file.read(MaxMetaSize)) : std::nullopt;
 }
 
 bool HasTime(const Meta& meta) {
@@ -872,11 +877,15 @@ Error Export(const Folders& folders, const Save& save, const fs::path& folder,
     if (!IsFolder(save.path)) {
         return {ErrorCode::SaveFolderMissing, save.path};
     }
+    std::error_code ec;
+    if (fs::exists(NativePath(save.path / MetaName), ec) && !ReadMeta(save.path)) {
+        // A record that came along with a backup can go, but this is a file of the game.
+        return {ErrorCode::Unsupported, save.path / MetaName};
+    }
     Backup ours{.from = {.path = save.path}};
     if (const auto error = ReadFrom(save.path, ours, nullptr)) {
         return error;
     }
-    std::error_code ec;
     const auto space = fs::space(NativePath(folder), ec);
     if (!ec && space.available < ours.tree.size + SpareRoom) {
         return {ErrorCode::NoRoom, folder, ours.tree.size + SpareRoom, space.available};
