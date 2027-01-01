@@ -111,6 +111,7 @@ struct Box {
         WriteFile(root / "rclone.conf",
                   "[box]\ntype = alias\nremote = " + PathText(root / "box").toStdString() + "\n");
         before = ReadFile(root / "rclone.conf");
+        chosen = qgetenv("RCLONE_CONFIG");
         qputenv("RCLONE_CONFIG", PathText(root / "rclone.conf").toUtf8());
         if (real) {
             qunsetenv(StandIn);
@@ -122,7 +123,11 @@ struct Box {
     }
     ~Box() {
         qunsetenv(StandIn);
-        qunsetenv("RCLONE_CONFIG");
+        if (chosen.isNull()) {
+            qunsetenv("RCLONE_CONFIG");
+        } else {
+            qputenv("RCLONE_CONFIG", chosen);
+        }
     }
 
     std::unique_ptr<Sync::Remote> Open(const std::string& folder = "box:",
@@ -138,6 +143,8 @@ struct Box {
     fs::path root;
     fs::path program;
     std::string before;
+    /// What RCLONE_CONFIG was.
+    QByteArray chosen;
 };
 
 Problem ListOf(Sync::Remote& remote) {
@@ -191,6 +198,21 @@ private slots:
         QCOMPARE(files.size(), Sync::VersionsThere + 1);
         QVERIFY(std::ranges::all_of(files, [](const auto& file) { return file.size > 100; }));
         QCOMPARE(ReadFile(box.root / "rclone.conf"), box.before);
+    }
+
+    void replacesFilesWhateverTheEnvironmentSays() {
+        if (Sync::FindRclone().empty()) {
+            QSKIP("rclone isn't installed");
+        }
+        const Box box{true};
+        const auto remote = box.Open();
+        qputenv("RCLONE_IGNORE_EXISTING", "true");
+        for (const std::string text : {"one", "two"}) {
+            WriteFile(box.root / "up", text);
+            QVERIFY(!remote->Put(box.root / "up", "pcs/a.json", {}));
+        }
+        qunsetenv("RCLONE_IGNORE_EXISTING");
+        QCOMPARE(ReadFile(box.Place() / "pcs" / "a.json"), std::string{"two"});
     }
 
     void removedFolderTouchesNoSave_data() {

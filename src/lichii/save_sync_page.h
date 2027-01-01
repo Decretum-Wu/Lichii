@@ -20,6 +20,8 @@ public:
 
     /// The words that the search of the settings finds this page by.
     static QString SearchText();
+    /// Shows the saves of the profile that is in use now.
+    void ShowProfile();
 
 protected:
     void showEvent(QShowEvent* event) override;

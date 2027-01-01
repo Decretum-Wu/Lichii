@@ -152,11 +152,8 @@ SaveSyncPage::SaveSyncPage(QWidget* parent) : QWidget(parent) {
     column = new QVBoxLayout(this);
     column->setContentsMargins(0, 0, 0, 0);
     column->setSpacing(16);
-    connect(SaveSyncManager::Instance(), &SaveSyncManager::Changed, this, [this] {
-        if (isVisible()) {
-            Rebuild();
-        }
-    });
+    connect(SaveSyncManager::Instance(), &SaveSyncManager::Changed, this,
+            &SaveSyncPage::ShowProfile);
 }
 
 QString SaveSyncPage::SearchText() {
@@ -164,6 +161,12 @@ QString SaveSyncPage::SearchText() {
                        QStringLiteral("OneDrive Dropbox iCloud Syncthing WebDAV Nextcloud NAS "
                                       "rclone Google Drive")}
         .join(QLatin1Char('\n'));
+}
+
+void SaveSyncPage::ShowProfile() {
+    if (isVisible()) {
+        Rebuild();
+    }
 }
 
 void SaveSyncPage::showEvent(QShowEvent* event) {
@@ -517,7 +520,7 @@ QWidget* SaveSyncPage::MakeRow(const Sync::Item& item, bool first) {
     }
     line->addWidget(action);
     auto* const toggle = new Spotlight::ToggleSwitch;
-    toggle->setChecked(item.state != State::Off);
+    toggle->setChecked(!SaveSyncManager::Instance()->Current().off.contains(item.id));
     toggle->setAccessibleName(tr("Sync %1").arg(game.name));
     toggle->setProperty("focusKey", QString(QStringLiteral("toggle-") + id));
     connect(toggle, &QAbstractButton::toggled, this, [this, item_id = item.id](bool on) {
@@ -817,6 +820,9 @@ void SaveSyncPage::SignIn(const Sync::Settings& next) {
                 manager->ForgetPassword(kept);
                 return;
             }
+            if (now.kind != kept.kind || now.address != kept.address) {
+                return;
+            }
             now.user = kept.user;
             now.password_in_file = kept.password_in_file;
             now.rclone_locked = kept.rclone_locked;
@@ -1110,6 +1116,8 @@ void SaveSyncPage::ShowProblem(const QString& title, const Sync::Error& error) {
                .tint = Color::Warning(),
                .title = title,
                .text = SaveSyncManager::Explain(error),
-               .safe = tr("Your saves weren't touched."),
+               .safe = error.local.code == QtCommon::SaveBackups::ErrorCode::Unfinished
+                           ? tr("Nothing is lost. Lichii tries again at the next start.")
+                           : tr("Your saves weren't touched."),
                .choices = {tr("OK")}});
 }

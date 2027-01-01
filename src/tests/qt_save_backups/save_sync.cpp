@@ -824,6 +824,27 @@ private slots:
             }));
     }
 
+    void aGameThatIsOffGetsNothing() {
+        const Folder folder;
+        auto a = folder.Make("Desktop");
+        auto b = folder.Make("Laptop");
+        a.Play("one");
+        QVERIFY(!a.Connect());
+        QVERIFY(!a.Run());
+        QVERIFY(!b.Connect());
+        QVERIFY(!b.Run());
+        a.Play("two");
+        QVERIFY(!a.Run());
+        QVERIFY(!b.Check());
+        QVERIFY(b.Is(State::Newer));
+        // The list from before, in which the game was still on.
+        auto settings = b.Settings();
+        settings.off.insert(b.Find()->id);
+        QVERIFY(Sync::WriteSettings(b.context.folders.state, settings));
+        QCOMPARE(b.ChooseThere().problem, Problem::Outdated);
+        QCOMPARE(b.Live(), std::string{"one"});
+    }
+
     void sendsThoughTheLastBackupIsDamaged() {
         const Folder folder;
         auto a = folder.Make("Desktop");

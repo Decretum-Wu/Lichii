@@ -1150,6 +1150,9 @@ Error Choose(const Context& context, const Item& chosen_from, const std::string&
         if (item.error) {
             return item.error;
         }
+        if (item.state == State::Off) {
+            return {Problem::Outdated};
+        }
         const auto same = [](const Side& a, const Side& b) { return a.contents == b.contents; };
         if (item.here.contents != chosen_from.here.contents ||
             !std::ranges::is_permutation(item.there, chosen_from.there, same)) {

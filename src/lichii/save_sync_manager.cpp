@@ -245,15 +245,21 @@ std::function<std::optional<QString>()> SaveSyncManager::PasswordOf(const Settin
     }
     return [known = secret, account = AccountOf(place),
             in_file = place.password_in_file]() -> std::optional<QString> {
+        QString before;
         {
             std::scoped_lock lock{known->mutex};
             if (known->account == account && known->password) {
                 return known->password;
             }
+            before = known->account;
         }
         auto password = in_file ? ReadPasswordFile(account) : PasswordStore::Load(account);
-        if (password) {
-            std::scoped_lock lock{known->mutex};
+        std::scoped_lock lock{known->mutex};
+        if (known->account == account && known->password) {
+            // The player typed it meanwhile.
+            return known->password;
+        }
+        if (password && known->account == before) {
             known->account = account;
             known->password = password;
         }
@@ -346,6 +352,11 @@ bool SaveSyncManager::ChangeSettings(const Settings& changed) {
         sync_stop.request_stop();
     }
     settings = changed;
+    for (auto& item : items) {
+        if (settings.off.contains(item.id)) {
+            item.state = State::Off;
+        }
+    }
     emit Changed();
     return true;
 }
@@ -394,12 +405,16 @@ void SaveSyncManager::Sync(Direction direction) {
         [this, result] {
             syncing = false;
             progress.clear();
+            auto failed = result->error;
+            for (const auto& item : result->items) {
+                failed = failed ? failed : item.error;
+            }
             if (settings.on) {
                 last_error = result->error;
                 if (!result->items.empty() || !result->error) {
                     items = std::move(result->items);
                 }
-                if (!last_error) {
+                if (!failed) {
                     last_time = QDateTime::currentMSecsSinceEpoch();
                 }
                 LOG_INFO(Frontend, "Save sync finished: problem={} detail='{}' saves={}",
@@ -413,9 +428,10 @@ void SaveSyncManager::Sync(Direction direction) {
             }
             emit SaveManager::Instance() -> Changed();
             emit Changed();
-            emit Finished(last_error, waiting);
-            if (const auto again = std::exchange(next, std::nullopt)) {
+            if (const auto again = std::exchange(next, std::nullopt); again && settings.on) {
                 Sync(*again);
+            } else {
+                emit Finished(failed, waiting);
             }
             if (!syncing) {
                 emit Idle();
@@ -468,7 +484,10 @@ void SaveSyncManager::KeepPassword(const Settings& place,
             QString password;
             {
                 std::scoped_lock lock{known->mutex};
-                password = known->password.value_or(QString{});
+                if (known->account != account || !known->password) {
+                    return;
+                }
+                password = *known->password;
             }
             if (!in_file) {
                 *result = PasswordStore::Save(account, password);
@@ -532,7 +551,12 @@ void SaveSyncManager::Connect(const Settings& place, std::function<void(Error)> 
                 *error = {Problem::Cancelled};
             }
             if (!*error) {
-                settings = place;
+                const auto off = std::exchange(settings, place).off;
+                if (off != place.off) {
+                    // The player turned a game off or on meanwhile.
+                    settings.off = off;
+                    QtCommon::SaveSync::WriteSettings(Files::StateFolder(), settings);
+                }
                 items.clear();
                 last_error = {};
                 Sync(Direction::Both);

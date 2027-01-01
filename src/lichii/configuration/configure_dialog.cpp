@@ -651,6 +651,7 @@ void ConfigureDialog::BuildSaves() {
     auto* const sync = new SaveSyncPage;
     sync->setProperty("searchText", SaveSyncPage::SearchText());
     settings_page->AddToTab(saves_category, tr("Sync"), sync);
+    connect(this, &ConfigureDialog::CurrentUserChanged, sync, &SaveSyncPage::ShowProfile);
 
     auto* const filesystem = filesystem_tab.get();
     auto* const source =

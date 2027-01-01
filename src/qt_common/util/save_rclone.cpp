@@ -67,6 +67,7 @@ Answer Run(const fs::path& program, const RclonePassword& password, const QStrin
                   command +
                       QStringList{QStringLiteral("--ask-password=false"),
                                   QStringLiteral("--dry-run=false"),
+                                  QStringLiteral("--ignore-existing=false"),
                                   QStringLiteral("--log-level=ERROR"), QStringLiteral("--stats=0"),
                                   QStringLiteral("--retries=1"),
                                   QStringLiteral("--low-level-retries=3"),

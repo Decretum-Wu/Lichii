@@ -319,6 +319,10 @@ void Remove(const QString& account) {
         return;
     }
     for (const auto& item : keyring.Find(account)) {
+        if (!keyring.Unlock(item)) {
+            LOG_ERROR(Frontend, "The keyring stays locked, so the password stays in it");
+            continue;
+        }
         const auto reply =
             keyring.Call(item.path(), QStringLiteral("org.freedesktop.Secret.Item"),
                          QStringLiteral("Delete"), {});
