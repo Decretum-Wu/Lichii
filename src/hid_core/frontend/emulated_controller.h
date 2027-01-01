@@ -298,6 +298,16 @@ public:
     /// Overrides current mapped devices with the stored configuration and reloads all input devices
     void ReloadFromSettings();
 
+    /// Replaces the live bindings without changing the saved configuration.
+    void SetTemporaryInputParams(const ButtonParams& buttons, const StickParams& sticks,
+                                 const ControllerMotionParams& motions);
+
+    /// Loads the saved bindings into the live controller, dropping a temporary assignment.
+    void RestoreSavedInputParams();
+
+    /// Returns true while the live bindings are a temporary assignment not saved to settings.
+    bool HasTemporaryInputParams() const;
+
     /// Updates current colors with the ones stored in the configuration
     void ReloadColorsFromSettings();
 
@@ -525,6 +535,10 @@ private:
     /// creates input devices from params
     void LoadDevices();
 
+    /// Releases buttons, sticks and triggers still owned by bindings that the new params replace.
+    /// Must be called with load_mutex held before the param arrays are changed.
+    void NeutralizeReplacedInput(const ButtonParams& buttons, const StickParams& sticks);
+
     /// The motion device at `index` and the output devices, for a call from any thread. The call
     /// is made outside device_mutex: the callbacks it can reach take other locks.
     std::shared_ptr<Common::Input::InputDevice> LoadMotionDevice(std::size_t index) const;
@@ -682,6 +696,7 @@ private:
     std::atomic<bool> tmp_is_connected{false};
     std::atomic<bool> is_connected{false};
     std::atomic<bool> is_configuring{false};
+    std::atomic<bool> temporary_input{false};
     std::atomic<bool> is_initialized{false};
     std::atomic<bool> system_buttons_enabled{true};
 
