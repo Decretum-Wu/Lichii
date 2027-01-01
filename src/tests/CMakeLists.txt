@@ -255,6 +255,7 @@ add_executable(tests
     video_core/ampere_selevet_spills.cpp
     video_core/blit_dither.cpp
     video_core/maxwell_numeric.cpp
+    video_core/maxwell_coverage.cpp
     video_core/maxwell_shf.cpp
     video_core/maxwell_r2p.cpp
     video_core/maxwell_atom_inc.cpp
@@ -394,6 +395,7 @@ add_executable(tests
     video_core/vk_mesh_buffers.cpp
     video_core/vk_msaa_alias_copy.cpp
     video_core/vk_msaa_storage_usage.cpp
+    video_core/ampere_image_atomic64.cpp
     video_core/vk_typeless_storage_view.cpp
     video_core/vk_depth_stencil_transfer.cpp
     video_core/vk_framebuffer_clear.cpp
@@ -544,6 +546,7 @@ add_executable(tests
     video_core/ampere_guarded_bindless_cbuf.cpp
     video_core/ampere_guarded_ulea.cpp
     video_core/ampere_compute_lowering.cpp
+    video_core/ampere_strong_global.cpp
     video_core/ampere_store_zero_wide.cpp
     video_core/ampere_uniform_immediate_shift.cpp
     video_core/ampere_bindless_surfaces.cpp

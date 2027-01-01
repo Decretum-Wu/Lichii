@@ -305,6 +305,7 @@ public:
 
     Id image_buffer_type{};
     Id image_u32{};
+    Id image_u64{};
 
     std::array<UniformDefinitions, Info::MAX_CBUFS> cbufs{};
     /// Read through StorageBuffer: with storage_buffer_array every entry is the array's variable
@@ -320,6 +321,7 @@ public:
     Id invocation_id{};
     Id patch_vertices_in{};
     Id sample_id{};
+    Id input_sample_mask{};
     Id is_helper_invocation{};
     Id subgroup_local_invocation_id{};
     Id subgroup_mask_eq{};
@@ -428,6 +430,7 @@ public:
 
     Id output_point_size{};
     Id output_position{};
+    Id xfb_position_copy{};
     std::array<std::array<GenericElementInfo, 4>, 32> output_generics{};
 
     Id input_tess_level_outer{};

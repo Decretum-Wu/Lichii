@@ -2180,6 +2180,7 @@ bool GraphicsPipeline::ConfigureRender(BackHalf& half,
                         .index = TexturePair(*handle, via_header_index).first,
                         .blacklist = desc.is_written && !desc.is_pixel_state,
                         .follow_targets = desc.is_pixel_state,
+                        .atomic64 = desc.format == Shader::ImageFormat::R64_UINT,
                         .id = {},
                     });
                 }
@@ -2668,13 +2669,15 @@ bool GraphicsPipeline::ConfigureImpl(bool is_indexed, std::optional<PreparedBind
             return true;
         }};
         const auto add_image{[&](const auto& desc, bool blacklist,
-                                 bool follow_targets = false) LAMBDA_FORCEINLINE {
+                                 bool follow_targets = false,
+                                 bool atomic64 = false) LAMBDA_FORCEINLINE {
             for (u32 index = 0; index < desc.count; ++index) {
                 const auto handle{read_handle(desc, index)};
                 views.push_back({
                     .index = handle.first,
                     .blacklist = blacklist,
                     .follow_targets = follow_targets,
+                    .atomic64 = atomic64,
                     .id = {}
                 });
             }
@@ -2752,7 +2755,8 @@ bool GraphicsPipeline::ConfigureImpl(bool is_indexed, std::optional<PreparedBind
         }
         if constexpr (Spec::has_images) {
             for (const auto& desc : info.image_descriptors) {
-                add_image(desc, desc.is_written && !desc.is_pixel_state, desc.is_pixel_state);
+                add_image(desc, desc.is_written && !desc.is_pixel_state, desc.is_pixel_state,
+                          desc.format == Shader::ImageFormat::R64_UINT);
             }
         }
 
@@ -4421,13 +4425,15 @@ void GraphicsPipeline::MakePipeline(VkRenderPass render_pass, Common::ThreadWork
 
     const bool supports_alpha_output = fragment_has_color0_output;
     const bool alpha_to_one_supported = device.SupportsAlphaToOne();
+    const u32 sample_shading =
+        SampleShadingPercent(stage_infos.back(), Settings::values.sample_shading.GetValue());
     const VkPipelineMultisampleStateCreateInfo multisample_ci{
         .sType = VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO,
         .pNext = nullptr,
         .flags = 0,
         .rasterizationSamples = MaxwellToVK::MsaaMode(key.state.msaa_mode),
-        .sampleShadingEnable = Settings::values.sample_shading.GetValue() > 0 ? VK_TRUE : VK_FALSE,
-        .minSampleShading = f32(Settings::values.sample_shading.GetValue()) / 100.0f,
+        .sampleShadingEnable = sample_shading > 0 ? VK_TRUE : VK_FALSE,
+        .minSampleShading = f32(sample_shading) / 100.0f,
         .pSampleMask = nullptr,
         .alphaToCoverageEnable =
             supports_alpha_output && key.state.alpha_to_coverage_enabled != 0 ? VK_TRUE : VK_FALSE,
