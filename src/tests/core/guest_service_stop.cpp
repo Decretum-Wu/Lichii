@@ -103,6 +103,46 @@ TEST_CASE("A screenshot readback can finish after caps:su and its game are gone"
     REQUIRE_FALSE(std::filesystem::is_empty(output));
 }
 
+// The button asks for a screenshot on the window's thread, while a game stops on another one.
+TEST_CASE("A game that stops keeps its renderer until a screenshot request is done with it",
+          "[core][screenshot]") {
+    using namespace std::chrono_literals;
+    ScopedSystemTestContext environment;
+    const auto backend = Settings::values.renderer_backend.GetValue();
+    SCOPE_EXIT {
+        Settings::values.renderer_backend.SetValue(backend);
+    };
+    Settings::values.renderer_backend.SetValue(Settings::RendererBackend::Null);
+
+    HeadlessWindow window;
+    Core::System system;
+    REQUIRE(system.Initialize());
+    CHECK_FALSE(system.HoldRenderer());
+    REQUIRE(system.InitializeForGpuReplay(window, 0) == Core::SystemResultStatus::Success);
+
+    auto renderer = system.HoldRenderer();
+    CHECK(renderer);
+    std::atomic<bool> stopped{false};
+    std::jthread stop{[&] {
+        system.RegisterHostThread();
+        system.ShutdownMainProcess();
+        stopped = true;
+    }};
+    for (int i = 0; i < 100 && system.HoldRenderer(); ++i) {
+        std::this_thread::sleep_for(10ms);
+    }
+    CHECK_FALSE(system.HoldRenderer());
+    std::this_thread::sleep_for(200ms);
+    CHECK_FALSE(stopped);
+    if (renderer) {
+        CHECK(renderer->RequestScreenshot(nullptr, [](bool) {}, window.GetFramebufferLayout()));
+    }
+    renderer.reset();
+    stop.join();
+    CHECK(stopped);
+    CHECK_FALSE(system.HoldRenderer());
+}
+
 // A service cut short keeps its locks and callbacks, which the next game then runs into.
 TEST_CASE("Stopping a game lets the services on the guest cores return", "[core][kernel]") {
     ScopedSystemTestContext environment;
