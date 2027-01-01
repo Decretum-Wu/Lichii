@@ -16,6 +16,7 @@
 
 #include "common/httplib.h"
 #include "common/net/ca_store.h"
+#include "friend_play/avatar.h"
 #include "friend_play/session.h"
 #include "friend_play/transport.h"
 #include "friend_play/wire.h"
@@ -73,13 +74,33 @@ void Require(bool condition) {
     }
 }
 
+std::string DisplayName(const Json& row, const char* field = "display_name") {
+    const auto it = row.find(field);
+    if (it == row.end() || !it->is_string()) {
+        return {};
+    }
+    const auto& name = it->get_ref<const std::string&>();
+    return IsSafeDisplayName(name) ? name : std::string{};
+}
+
+bool IsLobbyId(std::string_view value) {
+    return value.size() == 22 &&
+           value.find_first_not_of(
+               "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_") ==
+               std::string_view::npos;
+}
+
 Lobby ReadLobby(const Json& row) {
     Lobby lobby{row.at("lobby_id"),   row.at("name"),      row.at("description"),
                 row.at("host"),       row.at("game_name"), {row.at("title_id"), row.at("version")},
                 row.at("capacity"),   row.at("count"),     row.at("has_password"),
-                row.at("relay_only"), row.at("protocol")};
+                row.at("relay_only"), row.at("protocol"),  DisplayName(row, "host_display_name")};
     Require(lobby.lobby_id.size() == 22 && lobby.capacity >= 2 && lobby.capacity <= MaxPlayers &&
             lobby.count >= 1 && lobby.count <= lobby.capacity);
+    const auto host = row.find("host_member_id");
+    if (host != row.end() && host->is_string() && IsLobbyId(host->get_ref<const std::string&>())) {
+        lobby.host_member_id = host->get<std::string>();
+    }
     return lobby;
 }
 
@@ -92,7 +113,8 @@ Member ReadMember(const Json& row) {
                   : route == "turn"      ? Route::Turn
                   : route == "websocket" ? Route::WebSocket
                                          : Route::None,
-                  {}};
+                  {},
+                  DisplayName(row)};
     Require(member.member_id.size() == 22);
     if (!row.at("ping_ms").is_null()) {
         member.ping_ms = row.at("ping_ms").get<int>();
@@ -134,6 +156,65 @@ struct Api {
             return {0, {}};
         }
         return {response->status, Json::parse(response->body, nullptr, false)};
+    }
+};
+
+using AvatarKey = std::pair<std::string, std::string>;
+
+struct AvatarRequests {
+    std::set<AvatarKey> visible;
+    std::optional<AvatarKey> invitation;
+    std::deque<AvatarKey> pending;
+    std::optional<AvatarKey> active;
+    Clock::time_point next{};
+    std::optional<Api> api;
+    std::jthread worker;
+
+    bool Visible(const AvatarKey& key) const {
+        return visible.contains(key) || invitation == key;
+    }
+
+    void Prune() {
+        std::erase_if(pending, [&](const auto& key) { return !Visible(key); });
+        if (active && !Visible(*active)) {
+            active.reset();
+        }
+    }
+
+    void Clear() {
+        visible.clear();
+        invitation.reset();
+        pending.clear();
+        active.reset();
+    }
+
+    void Request(AvatarKey key) {
+        if (!Visible(key) || active == key) {
+            return;
+        }
+        std::erase(pending, key);
+        pending.push_front(std::move(key));
+    }
+
+    std::vector<u8> Fetch(const Service& service, const std::string& bearer, const AvatarKey& key) {
+        if (!api) {
+            auto& http = api.emplace(service).http;
+            http.set_payload_max_length(MaxAvatarBytes);
+            http.set_decompress(false);
+            http.set_follow_location(false);
+            http.set_max_timeout(3s);
+            http.set_read_timeout(3s);
+        }
+        const httplib::Headers headers{{"Authorization", "Bearer " + bearer}};
+        const Json body{{"lobby_id", key.first}, {"member_id", key.second}};
+        const auto response =
+            api->http.Post("/lobby/avatar", headers, body.dump(), "application/json");
+        if (!response || response->status != 200 ||
+            response->get_header_value("Content-Type") != "image/png" ||
+            !IsValidAvatar(response->body)) {
+            return {};
+        }
+        return {response->body.begin(), response->body.end()};
     }
 };
 
@@ -330,6 +411,7 @@ struct Session::Impl {
     std::set<u16> used_ports;
 
     Api api;
+    AvatarRequests avatars;
     std::optional<Membership> current;
     std::string room_password;
     u16 room_port{};
@@ -363,8 +445,7 @@ struct Session::Impl {
     void Run() {
         auto reason = EndReason::ServiceUnavailable;
         try {
-            SignIn();
-            events.connected();
+            events.connected(SignIn());
             Loop();
         } catch (const Finished& finished) {
             reason = finished.reason;
@@ -372,6 +453,8 @@ struct Session::Impl {
         }
 
         Clear();
+        avatars.worker = {};
+        avatars.api.reset();
         retiring.clear();
         {
             std::scoped_lock lock{mutex};
@@ -379,6 +462,8 @@ struct Session::Impl {
             if (stop) {
                 reason = EndReason::Disconnected;
             }
+            stop = true;
+            actions.clear();
         }
         if (interrupter.joinable()) {
             interrupter.join();
@@ -425,7 +510,7 @@ struct Session::Impl {
         }
         return response;
     }
-    void SignIn() {
+    std::string SignIn() {
         const auto state = UrlSafe(RandomBytes(32));
         const auto verifier = UrlSafe(RandomBytes(32));
         std::array<u8, 32> digest;
@@ -496,6 +581,7 @@ struct Session::Impl {
         }
         api.bearer = reply.at("session").get<std::string>();
         last_reply = Clock::now();
+        return DisplayName(reply);
     }
 
     void Queue(std::function<void()> action) {
@@ -506,13 +592,39 @@ struct Session::Impl {
         }
     }
 
+    void StartAvatar() {
+        if (avatars.pending.empty() || avatars.worker.joinable() || Clock::now() < avatars.next) {
+            return;
+        }
+        avatars.active = std::move(avatars.pending.front());
+        avatars.pending.pop_front();
+        avatars.next = Clock::now() + 500ms;
+        avatars.worker = std::jthread{[this, key = *avatars.active, bearer = api.bearer] {
+            std::vector<u8> png;
+            try {
+                png = avatars.Fetch(service, bearer, key);
+            } catch (const std::exception&) {
+            }
+            Queue([this, key, png = std::move(png)] {
+                avatars.worker.join();
+                if (avatars.active) {
+                    avatars.active.reset();
+                    events.avatar(key.first, key.second, png);
+                }
+            });
+        }};
+    }
+
     void Loop() {
         auto next = Clock::now();
         while (true) {
             std::function<void()> action;
             {
                 std::unique_lock lock{mutex};
-                wake.wait_until(lock, next, [&] { return stop || !actions.empty(); });
+                const auto deadline = avatars.pending.empty() || avatars.worker.joinable()
+                                          ? next
+                                          : std::min(next, avatars.next);
+                wake.wait_until(lock, deadline, [&] { return stop || !actions.empty(); });
                 if (stop) {
                     return;
                 }
@@ -529,6 +641,7 @@ struct Session::Impl {
                 std::erase_if(retiring, [](const auto& pair) { return pair->done.load(); });
                 Pulse();
             }
+            StartAvatar();
         }
     }
 
@@ -540,6 +653,7 @@ struct Session::Impl {
     }
 
     void Clear() {
+        avatars.Clear();
         for (auto& [id, pair] : pairs) {
             Retire(pair);
         }
@@ -594,6 +708,15 @@ struct Session::Impl {
                 Diagnose("lobby_list", "invalid_response", 200);
                 throw;
             }
+            if (!current) {
+                avatars.visible.clear();
+                for (const auto& row : rows) {
+                    if (!row.host_member_id.empty()) {
+                        avatars.visible.emplace(row.lobby_id, row.host_member_id);
+                    }
+                }
+                avatars.Prune();
+            }
             events.listed(rows);
         }
     }
@@ -605,6 +728,13 @@ struct Session::Impl {
         Json body{{"nickname", player.nickname},        {"title_id", player.game.title_id},
                   {"version", player.game.version},     {"password", player.password},
                   {"relay_only", !player.allow_direct}, {"protocol", Protocol}};
+        if (!player.display_name.empty()) {
+            if (!IsSafeDisplayName(player.display_name)) {
+                events.refused(room ? "create" : "join", "invalid_display_name");
+                return;
+            }
+            body["display_name"] = player.display_name;
+        }
         if (room) {
             body.update({{"name", room->name},
                          {"description", room->description},
@@ -627,6 +757,7 @@ struct Session::Impl {
         Require(row.game == player.game &&
                 (room ? row.relay_only == relay_only : row.lobby_id == id));
         last_reply = Clock::now();
+        avatars.Clear();
         Update(*reply);
         if (room) {
             events.launch({true, room_password, room_port});
@@ -647,6 +778,8 @@ struct Session::Impl {
         if (op == "report") {
             events.reported();
         } else {
+            avatars.visible.erase({current->lobby.lobby_id, target});
+            avatars.Prune();
             if (auto it = pairs.find(target); it != pairs.end()) {
                 Retire(it->second);
             }
@@ -681,7 +814,10 @@ struct Session::Impl {
             if (current) {
                 Update(reply);
             } else if (reply.contains("lobby")) {
-                events.invite(ReadLobby(reply.at("lobby")));
+                const auto lobby = ReadLobby(reply.at("lobby"));
+                avatars.invitation = AvatarKey{lobby.lobby_id, lobby.host_member_id};
+                avatars.Prune();
+                events.invite(lobby);
             }
         } else if (status == 403 && current) {
             const auto error = reply.value("error", "");
@@ -741,6 +877,13 @@ struct Session::Impl {
                 peers, [&](const auto& entry) { return !active.contains(entry.second.member_id); });
         }
         if (current != state) {
+            avatars.visible.clear();
+            if (!lobby.host_member_id.empty()) {
+                for (const auto& row : state.members) {
+                    avatars.visible.emplace(lobby.lobby_id, row.member_id);
+                }
+            }
+            avatars.Prune();
             current = std::move(state);
             events.updated(*current);
         }
@@ -790,6 +933,15 @@ Session::~Session() = default;
 
 void Session::List() {
     impl->Queue([state = impl.get()] { state->List(); });
+}
+
+void Session::FetchAvatar(std::string lobby_id, std::string member_id) {
+    if (impl->events.avatar && IsLobbyId(lobby_id) && IsLobbyId(member_id)) {
+        impl->Queue(
+            [state = impl.get(), key = AvatarKey{std::move(lobby_id), std::move(member_id)}] {
+                state->avatars.Request(key);
+            });
+    }
 }
 
 void Session::Create(Room room, Player player) {

@@ -71,6 +71,7 @@ public:
     void SetLibraryAvailable(bool available);
     void SetSaveLine(const QString& text, const QString& icon, const QColor& color);
     void SetGameWindow(QWidget* game);
+    void SetLobbyFooter(QWidget* footer);
     void SetInlineEmulation(bool running);
     void SetInlineFullscreen(bool fullscreen);
     void UpdateBannerVisibility();

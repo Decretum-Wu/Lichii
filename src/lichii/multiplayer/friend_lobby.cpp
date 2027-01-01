@@ -2,25 +2,43 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include <algorithm>
+#include <set>
+#include <QBuffer>
 #include <QCheckBox>
+#include <QClipboard>
 #include <QComboBox>
+#include <QDesktopServices>
 #include <QGridLayout>
+#include <QGuiApplication>
 #include <QHeaderView>
+#include <QImageReader>
 #include <QInputDialog>
 #include <QLabel>
 #include <QLineEdit>
+#include <QListWidget>
+#include <QMenu>
 #include <QMessageBox>
-#include <QPlainTextEdit>
+#include <QPainter>
 #include <QPushButton>
 #include <QRegularExpression>
 #include <QScreen>
+#include <QScrollArea>
 #include <QScrollBar>
 #include <QSignalBlocker>
 #include <QSpinBox>
 #include <QStackedWidget>
+#include <QStyledItemDelegate>
+#include <QTextBoundaryFinder>
+#include <QTextLayout>
+#include <QTime>
+#include <QTimer>
+#include <QToolButton>
 #include <QTreeWidget>
+#include <QUrl>
+#include "friend_play/avatar.h"
 #include "lichii/multiplayer/friend_games.h"
 #include "lichii/multiplayer/friend_lobby.h"
+#include "lichii/multiplayer/friend_preferences.h"
 #include "lichii/spotlight/big_picture.h"
 #include "lichii/spotlight/theme.h"
 #include "lichii/spotlight/widgets.h"
@@ -32,6 +50,10 @@ using namespace Spotlight;
 
 QString Text(const std::string& value) {
     return QString::fromStdString(value);
+}
+
+QString HostName(const FriendPlay::Lobby& lobby) {
+    return Text(lobby.host_display_name.empty() ? lobby.host : lobby.host_display_name);
 }
 
 QLabel* Label(const QString& text = {}) {
@@ -53,7 +75,111 @@ QPushButton* Button(const QString& title, const char* kind = "secondary", QStrin
     return button;
 }
 
-QTreeWidget* Table(const QStringList& columns) {
+QPixmap Portrait(const QString& label, const QPixmap& image = {}) {
+    QPixmap result(64, 64);
+    result.fill(Qt::transparent);
+    QPainter painter(&result);
+    painter.setRenderHints(QPainter::Antialiasing | QPainter::SmoothPixmapTransform);
+    if (!image.isNull()) {
+        PaintWholeIcon(painter, QRectF(result.rect()), image, 32);
+    } else {
+        QTextBoundaryFinder finder(QTextBoundaryFinder::Grapheme, label);
+        const auto letter = label.left(finder.toNextBoundary()).toUpper();
+        painter.setPen(Qt::NoPen);
+        painter.setBrush(QColor::fromHsv(qChecksum(label.toUtf8()) % 360, 70, 238));
+        painter.drawEllipse(result.rect());
+        painter.setPen(QColor(0x211d29));
+        painter.setFont(Font(32, 700));
+        painter.drawText(result.rect(), Qt::AlignCenter, letter);
+    }
+    return result;
+}
+
+class ListingDelegate final : public QStyledItemDelegate {
+public:
+    using QStyledItemDelegate::QStyledItemDelegate;
+    void paint(QPainter* p, const QStyleOptionViewItem& option,
+               const QModelIndex& index) const override {
+        p->save();
+        p->setClipRect(option.rect);
+        const auto rect = option.rect.adjusted(8, 0, -6, 0);
+        if (option.state & QStyle::State_Selected) {
+            p->fillRect(option.rect, Color::AccentSoft());
+        }
+        index.data(Qt::DecorationRole)
+            .value<QIcon>()
+            .paint(p, rect.left(), rect.center().y() - 18, 36, 36);
+        const int left = rect.left() + 46;
+        const int width = rect.width() - 46;
+        p->setFont(Font(14, 600));
+        p->setPen(Color::Text());
+        p->drawText(left, rect.center().y() - 4,
+                    p->fontMetrics().elidedText(index.data().toString(), Qt::ElideRight, width));
+        p->setFont(Font(12));
+        p->setPen(Color::TextSecondary());
+        p->drawText(left, rect.center().y() + 16,
+                    p->fontMetrics().elidedText(index.data(Qt::UserRole + 1).toString(),
+                                                Qt::ElideRight, width));
+        p->restore();
+    }
+};
+
+class ChatDelegate final : public QStyledItemDelegate {
+public:
+    explicit ChatDelegate(QListWidget* list) : QStyledItemDelegate(list), history(list) {}
+    QSize sizeHint(const QStyleOptionViewItem&, const QModelIndex& index) const override {
+        const int w = std::max(1, history->viewport()->width() - 48);
+        return {w + 48, MessageBody(index, w) + 36};
+    }
+    void paint(QPainter* p, const QStyleOptionViewItem& option,
+               const QModelIndex& index) const override {
+        p->save();
+        p->setClipRect(option.rect);
+        const auto header = option.rect.adjusted(40, 6, -8, 0);
+        index.data(Qt::DecorationRole)
+            .value<QIcon>()
+            .paint(p, option.rect.left() + 6, header.top(), 26, 26);
+        const auto time = index.data(Qt::UserRole + 2).toString();
+        p->setFont(Font(11));
+        const int stamp = p->fontMetrics().horizontalAdvance(time);
+        p->setFont(Font(13, 600));
+        p->setPen(Color::Text());
+        const auto name = p->fontMetrics().elidedText(index.data(Qt::UserRole + 1).toString(),
+                                                      Qt::ElideMiddle, header.width() - stamp - 8);
+        p->drawText(header.left(), header.top() + 13, name);
+        const int x = header.left() + p->fontMetrics().horizontalAdvance(name) + 8;
+        p->setFont(Font(11));
+        p->setPen(Color::TextSecondary());
+        p->drawText(x, header.top() + 13, time);
+        p->setFont(Font(13));
+        p->setPen(Color::Text());
+        MessageBody(index, header.width(), p, header.topLeft() + QPoint(0, 20));
+        p->restore();
+    }
+
+private:
+    static int MessageBody(const QModelIndex& index, int width, QPainter* painter = nullptr,
+                           QPoint origin = {}) {
+        QTextLayout layout(index.data().toString(), Font(13));
+        QTextOption option;
+        option.setWrapMode(QTextOption::WrapAtWordBoundaryOrAnywhere);
+        layout.setTextOption(option);
+        layout.beginLayout();
+        qreal y = 0;
+        for (auto line = layout.createLine(); line.isValid(); line = layout.createLine()) {
+            line.setLineWidth(std::max(width, 1));
+            line.setPosition({0, y});
+            y += line.height();
+        }
+        layout.endLayout();
+        if (painter)
+            layout.draw(painter, origin);
+        return qCeil(y);
+    }
+    QListWidget* history;
+};
+
+QTreeWidget* Table(const QStringList& columns, int height) {
     auto* table = new QTreeWidget;
     table->setHeaderLabels(columns);
     table->setRootIsDecorated(false);
@@ -61,18 +187,23 @@ QTreeWidget* Table(const QStringList& columns) {
     table->setSelectionMode(QAbstractItemView::SingleSelection);
     table->setEditTriggers(QAbstractItemView::NoEditTriggers);
     table->setHorizontalScrollMode(QAbstractItemView::ScrollPerPixel);
+    table->setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);
     table->header()->setStretchLastSection(false);
-    table->header()->setSectionResizeMode(QHeaderView::ResizeToContents);
+    table->header()->setSectionResizeMode(QHeaderView::Fixed);
     table->header()->setSectionResizeMode(0, QHeaderView::Stretch);
-    table->header()->setMinimumSectionSize(78);
-    table->setIconSize({28, 28});
+    table->header()->setMinimumSectionSize(32);
+    table->setFont(Font(13, 500));
+    table->header()->setFont(Font(12, 500));
+    table->setIconSize({26, 26});
     table->setStyleSheet(ResolveStyleSheet(
-        QStringLiteral("QTreeView { background: @panelDeep@; border-radius: 14px; padding: 6px; }"
-                       "QTreeView::item { height: 42px; padding: 0 8px; border: none; }"
+        QStringLiteral("QTreeView { background: @panelDeep@; border-radius: 14px; border: 1px "
+                       "solid @stroke@; padding: 6px; }"
+                       "QTreeView::item { height: %1px; padding: 0 5px; border: none; }"
                        "QTreeView::item:selected { background: @accent41@; color: @text@; }"
                        "QTreeView::item:hover:!selected { background: @fill@; }"
-                       "QHeaderView::section { padding: 6px 8px; background: @panelDeep@;"
-                       " color: @textSecondary@; border: none; }")));
+                       "QHeaderView::section { padding: 6px 5px; background: @panelDeep@;"
+                       " color: @textSecondary@; border: none; }")
+            .arg(height)));
     return table;
 }
 
@@ -89,33 +220,68 @@ QString Mode(const FriendPlay::Game& game) {
 
 LobbyDialog::LobbyDialog(QWidget* parent) : Spotlight::Dialog(parent) {
     auto* root = new QVBoxLayout(this);
+    root->setContentsMargins(0, 0, 0, 0);
+    const auto area = screen()->availableGeometry().size();
+    const bool compact = area.width() < 900;
     stack = new QStackedWidget;
+    const bool low = area.height() < 570;
+    stack->setMinimumHeight(1);
+    setFixedHeight(std::min(710, area.height() + 56));
+    if (low) {
+        root->setSpacing(3);
+        stack->setStyleSheet(QStringLiteral(
+            "QLineEdit, QComboBox, QSpinBox { min-height: 24px; max-height: 24px; padding-top: 0; "
+            "padding-bottom: 0; font-size: 12px; border-radius: 8px; }"
+            "QPushButton { min-height: 28px; max-height: 28px; border-radius: 14px; }"));
+    }
+    picture_timer = new QTimer(this);
+    picture_timer->setSingleShot(true);
+    connect(picture_timer, &QTimer::timeout, this, &LobbyDialog::UpdatePictures);
+    copy_timer = new QTimer(this);
+    copy_timer->setSingleShot(true);
+    connect(copy_timer, &QTimer::timeout, this, [this] { ShowMessage({}); });
     root->addWidget(stack, 1);
     status = Label();
     status->hide();
     root->addWidget(status);
-    auto page = [this](QWidget*& widget) {
+    auto page = [this, low](QWidget*& widget) {
         widget = new QWidget;
         stack->addWidget(widget);
         auto* layout = new QVBoxLayout(widget);
         layout->setContentsMargins(0, 0, 0, 0);
-        layout->setSpacing(14);
+        layout->setSpacing(low ? 5 : 14);
         return layout;
     };
     auto* welcome = page(login);
     welcome->addStretch();
-    auto* heading = Label(tr("Play together over the internet"));
+    auto* heading = Label(tr("Connect Discord to play"));
     heading->setFont(Spotlight::DisplayFont(26));
     heading->setAlignment(Qt::AlignCenter);
     welcome->addWidget(heading);
-    auto* explain = Label(tr("Connect Discord to browse or create game lobbies.\nYou’ll choose "
-                             "whether to share your IP before you join."));
+    auto* explain = Label(tr("Players see your public name and Discord picture.\nYou can edit your "
+                             "name and choose how to connect before joining."));
     explain->setAlignment(Qt::AlignCenter);
     welcome->addWidget(explain);
     connect_button = Button(tr("Connect Discord"), "primary", u"link");
     welcome->addWidget(connect_button, 0, Qt::AlignCenter);
     cancel_login = Button(tr("Cancel"));
     welcome->addWidget(cancel_login, 0, Qt::AlignCenter);
+    auto* policies = new QHBoxLayout;
+    auto add_policy = [this, policies](const QString& name, const QUrl& url) {
+        auto* link = Button(name, "ghost", u"arrow-square-out");
+        link->setToolTip(url.toString());
+        connect(link, &QPushButton::clicked, this, [this, url] {
+            if (!QDesktopServices::openUrl(url)) {
+                ShowMessage(tr("Open this page in your browser: %1").arg(url.toString()));
+            }
+        });
+        policies->addWidget(link);
+    };
+    policies->addStretch();
+    add_policy(tr("Privacy notice"), QUrl(QStringLiteral("https://play.zortos.me/privacy")));
+    add_policy(tr("Terms of use"), QUrl(QStringLiteral("https://play.zortos.me/terms")));
+    policies->addStretch();
+    welcome->addLayout(policies);
     welcome->addStretch();
     connect(connect_button, &QPushButton::clicked, this, &LobbyDialog::ConnectRequested);
     connect(cancel_login, &QPushButton::clicked, this, &LobbyDialog::SignOutRequested);
@@ -133,46 +299,82 @@ LobbyDialog::LobbyDialog(QWidget* parent) : Spotlight::Dialog(parent) {
     tools->addWidget(refresh);
     tools->addWidget(create);
     list->addLayout(tools);
-    rooms = Table({tr("Game"), tr("Lobby"), tr("Players"), tr("Access"), tr("Connection")});
-    rooms->header()->setSectionResizeMode(1, QHeaderView::Stretch);
+    rooms = Table({compact ? tr("Lobby") : tr("Lobby and game"),
+                   tr("Host"),
+                   tr("Players"),
+                   tr("Access"),
+                   tr("Connection"),
+                   {}},
+                  low ? 48 : 60);
+    rooms->setItemDelegateForColumn(0, new ListingDelegate(rooms));
+    rooms->setColumnWidth(1, compact ? 104 : 146);
+    rooms->setColumnWidth(2, compact ? 60 : 74);
+    rooms->setColumnWidth(3, compact ? 86 : 122);
+    rooms->setColumnWidth(4, compact ? 95 : 122);
+    rooms->setColumnWidth(5, 84);
+    rooms->viewport()->installEventFilter(this);
+    connect(rooms->verticalScrollBar(), &QScrollBar::valueChanged, this,
+            [this] { picture_timer->start(60); });
     list->addWidget(rooms, 1);
     empty = Label();
     empty->setAlignment(Qt::AlignCenter);
     list->addWidget(empty, 1);
     details = Label();
-    list->addWidget(details);
     auto* actions = new QHBoxLayout;
+    profile_icon = Label();
+    profile_icon->setFixedSize(26, 26);
+    profile = Label();
+    profile->setWordWrap(false);
+    profile->setMaximumWidth(compact ? 78 : 150);
     auto* sign_out = Button(tr("Disconnect Discord"), "ghost");
-    join = Button(tr("Review lobby"), "primary");
+    actions->addWidget(profile_icon);
+    actions->addWidget(profile);
     actions->addWidget(sign_out);
     actions->addStretch();
-    actions->addWidget(join);
+    details->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+    details->setFont(Font(12));
+    actions->addWidget(details, 2);
     list->addLayout(actions);
     connect(sign_out, &QPushButton::clicked, this, &LobbyDialog::SignOutRequested);
     connect(create, &QPushButton::clicked, this, &LobbyDialog::Create);
     connect(refresh, &QPushButton::clicked, this, &LobbyDialog::RefreshRequested);
     connect(search, &QLineEdit::textChanged, this, &LobbyDialog::Filter);
     connect(rooms, &QTreeWidget::currentItemChanged, this, &LobbyDialog::UpdateSelection);
-    connect(rooms, &QTreeWidget::itemActivated, join, &QPushButton::click);
-    connect(join, &QPushButton::clicked, this, [this] {
-        const int index = rooms->indexOfTopLevelItem(rooms->currentItem());
-        if (index >= 0) {
-            Join(listings[index]);
-        }
-    });
+    connect(rooms, &QTreeWidget::itemActivated, this, &LobbyDialog::Review);
 
     auto* edit = page(form);
+    auto* scroll = new QScrollArea;
+    scroll->setWidgetResizable(true);
+    scroll->setFrameShape(QFrame::NoFrame);
+    scroll->setStyleSheet(QStringLiteral(
+        "QScrollArea, QScrollArea > QWidget > QWidget { background: transparent; border: none; }"));
+    auto* body = new QWidget;
+    auto* controls = new QVBoxLayout(body);
+    controls->setContentsMargins(0, 0, 0, 0);
+    controls->setSpacing(10);
+    body->setStyleSheet(ResolveStyleSheet(
+        QStringLiteral("QComboBox:disabled, QSpinBox:disabled { color: @textSoft@; }")));
+    scroll->setWidget(body);
+    edit->addWidget(scroll, 1);
     auto* fields = new QGridLayout;
-    fields->setHorizontalSpacing(18);
-    fields->setVerticalSpacing(8);
-    fields->setColumnStretch(0, 1);
-    fields->setColumnStretch(1, 1);
-    edit->addLayout(fields);
-    auto field = [fields](int row, int column, int span, const QString& title, QWidget* control) {
+    fields->setHorizontalSpacing(low ? 8 : 18);
+    fields->setVerticalSpacing(low ? 3 : 12);
+    fields->setColumnStretch(low ? 1 : 0, 1);
+    fields->setColumnStretch(low ? 3 : 1, 1);
+    controls->addLayout(fields);
+    auto field = [fields, low](int row, int column, int span, const QString& title,
+                               QWidget* control) {
         auto* label = Label(title);
         label->setBuddy(control);
-        fields->addWidget(label, row, column, 1, span);
-        fields->addWidget(control, row + 1, column, 1, span);
+        if (low) {
+            label->setWordWrap(false);
+            label->setFont(Font(12));
+            fields->addWidget(label, row, 2 * column);
+            fields->addWidget(control, row, 2 * column + 1, 1, 2 * span - 1);
+        } else {
+            fields->addWidget(label, row, column, 1, span);
+            fields->addWidget(control, row + 1, column, 1, span);
+        }
     };
     game_picker = new Spotlight::ElidingComboBox;
     game_picker->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
@@ -180,7 +382,8 @@ LobbyDialog::LobbyDialog(QWidget* parent) : Spotlight::Dialog(parent) {
     game_picker->setIconSize({26, 26});
     field(0, 0, 2, tr("Game"), game_picker);
     game_info = Label();
-    fields->addWidget(game_info, 2, 0, 1, 2);
+    fields->addWidget(game_info, 2, 0, 1, low ? 4 : 2);
+    game_info->setFont(Font(12));
     room_name = new QLineEdit;
     room_name->setPlaceholderText(tr("4–20 characters"));
     room_name->setMaxLength(20);
@@ -188,11 +391,16 @@ LobbyDialog::LobbyDialog(QWidget* parent) : Spotlight::Dialog(parent) {
     capacity = new QSpinBox;
     capacity->setRange(2, FriendPlay::MaxPlayers);
     capacity->setValue(FriendPlay::MaxPlayers);
-    field(3, 1, 1, tr("Players, including you"), capacity);
+    field(3, 1, 1, low ? tr("Players") : tr("Players, including you"), capacity);
     nickname = new QLineEdit;
-    nickname->setMaxLength(20);
-    nickname->setPlaceholderText(tr("4–20 characters"));
-    field(5, 0, 1, tr("Your nickname"), nickname);
+    nickname->setClearButtonEnabled(true);
+    auto* initial = nickname->addAction(QIcon{}, QLineEdit::LeadingPosition);
+    connect(initial, &QAction::triggered, nickname, [this] { nickname->setFocus(); });
+    connect(nickname, &QLineEdit::textChanged, initial, [initial](const QString& name) {
+        initial->setVisible(!name.trimmed().isEmpty());
+        initial->setIcon(Portrait(name.trimmed()));
+    });
+    field(5, 0, 1, low ? tr("Public name") : tr("Your name (visible to players)"), nickname);
     password = new QLineEdit;
     password->setEchoMode(QLineEdit::Password);
     password->setMaxLength(64);
@@ -203,9 +411,16 @@ LobbyDialog::LobbyDialog(QWidget* parent) : Spotlight::Dialog(parent) {
     direct = new QCheckBox(tr("Allow direct connections (P2P)"));
     direct->setProperty("toggle", true);
     privacy = Label();
+    controls->addStretch();
+    edit->setSpacing(low ? 3 : 12);
     edit->addWidget(direct);
-    edit->addWidget(privacy);
-    edit->addStretch();
+    auto* notice = new QHBoxLayout;
+    auto* warning = Label();
+    warning->setPixmap(Icon(u"warning-circle", Color::Warning, 16).pixmap(16, 16));
+    notice->addWidget(warning);
+    notice->addWidget(privacy, 1);
+    privacy->setFont(Font(low ? 12 : 13));
+    edit->addLayout(notice);
     auto* form_actions = new QHBoxLayout;
     back = Button(tr("Back"));
     submit = Button(tr("Create lobby"), "primary");
@@ -232,41 +447,72 @@ LobbyDialog::LobbyDialog(QWidget* parent) : Spotlight::Dialog(parent) {
     mode = Label();
     inside->addWidget(mode);
     auto* center = new QHBoxLayout;
+    center->setSpacing(14);
     auto* roster = new QVBoxLayout;
-    members = Table({tr("Player"), tr("Route"), tr("Ping")});
+    auto* roster_heading = new QHBoxLayout;
+    auto* players = Label(tr("Players"));
+    players->setFont(DisplayFont(18));
+    player_count = Label();
+    player_count->setWordWrap(false);
+    player_count->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Preferred);
+    roster_heading->addWidget(players);
+    roster_heading->addWidget(player_count);
+    roster_heading->addStretch();
+    auto* ping = Label(tr("Ping to host"));
+    ping->setWordWrap(false);
+    ping->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Preferred);
+    ping->setFont(Font(12));
+    roster_heading->addWidget(ping);
+    roster->addLayout(roster_heading);
+    members = Table({tr("Player"), tr("Route"), tr("Ping"), {}}, low ? 36 : 43);
+    members->setColumnWidth(1, compact ? 60 : 78);
+    members->setColumnWidth(2, 68);
+    members->setColumnWidth(3, 34);
+    members->headerItem()->setTextAlignment(2, Qt::AlignRight | Qt::AlignVCenter);
+    members->setIconSize({30, 30});
+    members->setTextElideMode(Qt::ElideMiddle);
+    members->setSelectionMode(QAbstractItemView::NoSelection);
     roster->addWidget(members, 1);
-    auto* moderation = new QHBoxLayout;
-    kick = Button(tr("Kick"), "secondary");
-    ban = Button(tr("Ban"), "destructive");
-    report = Button(tr("Report"));
-    moderation->addWidget(kick);
-    moderation->addWidget(ban);
-    moderation->addWidget(report);
-    moderation->addStretch();
-    roster->addLayout(moderation);
-    center->addLayout(roster, 5);
+    center->addLayout(roster, 11);
     auto* chat = new QVBoxLayout;
-    history = new QPlainTextEdit;
-    history->setReadOnly(true);
-    history->setPlaceholderText(tr("Lobby chat"));
-    history->setMaximumBlockCount(200);
+    auto* chat_heading = Label(tr("Lobby chat"));
+    chat_heading->setFont(DisplayFont(18));
+    chat->addWidget(chat_heading);
+    history = new QListWidget;
+    history->setItemDelegate(new ChatDelegate(history));
+    history->setResizeMode(QListView::Adjust);
+    history->setSelectionMode(QAbstractItemView::NoSelection);
+    history->setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);
+    history->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    history->setStyleSheet(
+        ResolveStyleSheet(QStringLiteral("QListWidget { background: @panelDeep@; border: 1px solid "
+                                         "@stroke@; border-radius: 14px; padding: 7px; }")));
     chat->addWidget(history, 1);
     auto* send_row = new QHBoxLayout;
     message = new QLineEdit;
     message->setMaxLength(256);
-    message->setPlaceholderText(tr("Message the lobby"));
+    message->setPlaceholderText(compact ? tr("Message") : tr("Message the lobby"));
     auto* send = Button(tr("Send"));
     send_row->addWidget(message, 1);
     send_row->addWidget(send);
     chat->addLayout(send_row);
-    center->addLayout(chat, 4);
+    center->addLayout(chat, 8);
     inside->addLayout(center, 1);
     auto* bottom = new QHBoxLayout;
+    bottom->setSpacing(8);
     auto* leave = Button(tr("Leave lobby"), "destructive", u"sign-out");
+    copy_invite = Button(tr("Copy invite"), "secondary", u"copy");
     invite = Button(tr("Invite on Discord"), "secondary", u"paper-plane-tilt");
     start = Button(tr("Start game"), "primary", u"play-fill");
+    if (compact) {
+        for (auto* button : {leave, copy_invite, invite, start}) {
+            button->setIcon({});
+            button->setStyleSheet(QStringLiteral("padding: 0 10px; font-size: 12px;"));
+        }
+    }
     bottom->addWidget(leave);
     bottom->addStretch();
+    bottom->addWidget(copy_invite);
     bottom->addWidget(invite);
     bottom->addWidget(start);
     inside->addLayout(bottom);
@@ -278,35 +524,52 @@ LobbyDialog::LobbyDialog(QWidget* parent) : Spotlight::Dialog(parent) {
         }
     });
     connect(message, &QLineEdit::returnPressed, send, &QPushButton::click);
-    connect(leave, &QPushButton::clicked, this, [this] {
-        const auto self = std::ranges::find(membership.members, membership.member_id,
-                                            &FriendPlay::Member::member_id);
-        const auto id = membership.member_id;
-        if (self != membership.members.end() && self->host && membership.members.size() > 1 &&
-            QMessageBox::question(
-                this, tr("Close lobby?"),
-                tr("Leaving closes the lobby for everyone. Games will keep running."),
-                QMessageBox::Yes | QMessageBox::No, QMessageBox::No) != QMessageBox::Yes) {
+    connect(leave, &QPushButton::clicked, this, &LobbyDialog::LeaveRoom);
+    connect(start, &QPushButton::clicked, this, &LobbyDialog::StartRequested);
+    connect(copy_invite, &QPushButton::clicked, this, [this] {
+        const auto& lobby = membership.lobby;
+        auto game = Text(lobby.game_name);
+        if (game.endsWith(Text(lobby.game.title_id).right(8), Qt::CaseInsensitive)) {
+            game = tr("Untitled game");
+        }
+        auto text = tr("Join me for %1 (version %2) in the lobby \"%3\".\n"
+                       "In Lichii, open Multiplayer → Fake Online P2P Lobbies.")
+                        .arg(game, Text(lobby.game.version), Text(lobby.name));
+        static const QRegularExpression private_data{
+            QStringLiteral(R"((?:\d{1,3}\.){3}\d{1,3}|::|(?:[\da-fA-F]{1,4}:){7}|[\da-fA-F]{16})")};
+        if (text.contains(private_data)) {
+            ShowMessage(tr("Invite not copied. The game or lobby details look like an IP address "
+                           "or ID."));
             return;
         }
-        if (id == membership.member_id)
-            emit LeaveRequested();
+        if (lobby.has_password) {
+            text += tr("\nTo join, ask me for the password.");
+        }
+        QGuiApplication::clipboard()->setText(text);
+        ShowMessage(tr("Invite copied. Paste it in any chat."));
+        copy_timer->start(2000);
     });
-    connect(start, &QPushButton::clicked, this, &LobbyDialog::StartRequested);
     connect(invite, &QPushButton::clicked, this, [this] {
-        ShowMessage(tr("In a Discord direct message, right-click your friend and choose Apps → "
-                       "Invite to Game."));
+        ShowMessage(
+            tr("This only works for friends you can message on Discord.\n"
+               "Right-click your friend in a direct message and choose Apps → Invite to Game."));
     });
-    connect(members, &QTreeWidget::currentItemChanged, this, &LobbyDialog::UpdateActions);
-    connect(kick, &QPushButton::clicked, this, [this] { ConfirmRemoval(false); });
-    connect(ban, &QPushButton::clicked, this, [this] { ConfirmRemoval(true); });
-    connect(report, &QPushButton::clicked, this, &LobbyDialog::ReportPlayer);
-    SetCardWidth(std::min(852, screen()->availableGeometry().width() - 80));
+    SetCardWidth(std::min(852, area.width() - 16));
     SignIn(false);
 }
 
 void LobbyDialog::Page(QWidget* widget, const QString& title, const QString& subtitle,
                        QStringView icon) {
+    if (stack->currentWidget() != widget) {
+        picture_timer->stop();
+        pictures.clear();
+        if (IsBrowsing()) {
+            for (int i = 0; i < rooms->topLevelItemCount(); ++i) {
+                auto* row = rooms->topLevelItem(i);
+                row->setIcon(1, Portrait(row->text(1)));
+            }
+        }
+    }
     stack->setCurrentWidget(widget);
     setWindowTitle(title);
     SetIcon(icon, Spotlight::Color::Accent());
@@ -314,8 +577,16 @@ void LobbyDialog::Page(QWidget* widget, const QString& title, const QString& sub
     ShowMessage({});
 }
 
-void LobbyDialog::SetPlayer(const QString& name, bool enabled) {
+void LobbyDialog::SetPlayer(const QString& name, bool unicode_names, bool enabled) {
+    display_names = unicode_names;
+    nickname->setMaxLength(display_names ? 128 : 20);
+    nickname->setPlaceholderText(display_names ? tr("1–32 characters") : tr("4–20 characters"));
     nickname->setText(name);
+    profile->setText(
+        profile->fontMetrics().elidedText(name, Qt::ElideRight, profile->maximumWidth()));
+    profile->setToolTip(name);
+    profile_icon->setPixmap(
+        Portrait(name).scaled(26, 26, Qt::KeepAspectRatio, Qt::SmoothTransformation));
     allow_direct = enabled;
     direct->setChecked(enabled);
 }
@@ -326,9 +597,10 @@ void LobbyDialog::SignIn(bool waiting, const QString& text) {
     listings.clear();
     list_error.clear();
     target.reset();
-    membership = {};
-    history->clear();
-    message->clear();
+    ClearRoom();
+    profile->clear();
+    profile_icon->clear();
+    display_names = false;
     nickname->clear();
     search->clear();
     password->clear();
@@ -382,11 +654,8 @@ void LobbyDialog::SetRefreshing(bool refreshing) {
 void LobbyDialog::Browse() {
     password->clear();
     target.reset();
-    membership = {};
-    history->clear();
-    message->clear();
-    Page(browser, tr("Game lobbies"),
-         tr("Fake Online P2P  ·  Ping is measured to the host after joining."), u"globe");
+    ClearRoom();
+    Page(browser, tr("Game lobbies"), tr("Fake Online P2P"), u"globe");
     Filter();
     emit RefreshRequested();
 }
@@ -401,31 +670,65 @@ void LobbyDialog::List(const std::vector<FriendPlay::Lobby>& lobbies, const QStr
     rooms->clear();
     for (const auto& item : listings) {
         auto* row =
-            new QTreeWidgetItem(rooms, {Text(item.game_name), Text(item.name),
+            new QTreeWidgetItem(rooms, {Text(item.name), HostName(item),
                                         tr("%1 / %2").arg(item.count).arg(item.capacity),
                                         item.has_password ? tr("Password") : tr("Open"),
                                         item.relay_only ? tr("Relay only") : tr("P2P or relay")});
         const auto id = Text(item.lobby_id);
+        const auto game = tr("%1 · %2").arg(Text(item.game_name), Text(item.game.version));
         row->setData(0, Qt::UserRole, id);
+        row->setData(0, Qt::UserRole + 1, game);
         const auto local = std::ranges::find_if(
             games, [&](const auto& entry) { return entry.game.title_id == item.game.title_id; });
-        row->setIcon(0, local != games.end() && !local->icon.isNull()
-                            ? local->icon
-                            : Spotlight::Icon(u"game-controller"));
-        if (!Unavailable(item).isEmpty()) {
-            for (int column = 0; column < rooms->columnCount(); ++column) {
-                row->setForeground(column, Spotlight::Color::TextDisabled());
-            }
+        row->setIcon(0, local != games.end() && !local->icon.isNull() ? local->icon
+                                                                      : Icon(u"game-controller"));
+        row->setToolTip(0, tr("%1 · %2").arg(Text(item.name), game).toHtmlEscaped());
+        row->setToolTip(1, HostName(item).toHtmlEscaped());
+        row->setIcon(1, Portrait(HostName(item)));
+        if (screen()->availableGeometry().width() >= 900) {
+            row->setIcon(3, Icon(item.has_password ? u"lock-simple" : u"globe",
+                                 item.has_password ? Color::Warning : Color::Success, 16));
         }
-        row->setToolTip(0, Text(item.game_name));
-        row->setToolTip(1, Text(item.name));
-        row->setIcon(3, Spotlight::Icon(item.has_password ? u"lock-simple" : u"globe",
-                                        item.has_password ? Spotlight::Color::Warning
-                                                          : Spotlight::Color::Success,
-                                        16));
-        if (id == previous) {
+        if (item.relay_only) {
+            row->setForeground(4, Color::Info());
+        }
+        auto* cell = new QWidget;
+        auto* layout = new QHBoxLayout(cell);
+        layout->setContentsMargins(2, 0, 2, 0);
+        const auto reason = Unavailable(item);
+        if (reason.isEmpty()) {
+            auto* action = Button(tr("Join…"));
+            action->setAccessibleName(tr("Review lobby %1").arg(Text(item.name)));
+            action->setFixedSize(72, 32);
+            action->setStyleSheet(ResolveStyleSheet(
+                QStringLiteral("QPushButton { padding: 0; min-height: 30px; border-radius: 16px; }"
+                               "QPushButton:checked, QPushButton:hover { background: @accent@; "
+                               "color: @onAccent@; }")));
+            action->setCheckable(true);
+            layout->addWidget(action);
+            connect(action, &QPushButton::clicked, this, [this, id] {
+                for (int i = 0; i < rooms->topLevelItemCount(); ++i) {
+                    auto* current = rooms->topLevelItem(i);
+                    if (current->data(0, Qt::UserRole) == id) {
+                        rooms->setCurrentItem(current);
+                        Review(current);
+                        return;
+                    }
+                }
+            });
+        } else {
+            auto* unavailable = Label(item.count >= item.capacity ? tr("Full")
+                                      : local == games.end()      ? tr("Missing")
+                                      : !Match(item.game)         ? tr("Version")
+                                                                  : tr("Blocked"));
+            unavailable->setFont(Font(12, 600));
+            unavailable->setAlignment(Qt::AlignCenter);
+            unavailable->setToolTip(reason);
+            layout->addWidget(unavailable);
+        }
+        rooms->setItemWidget(row, 5, cell);
+        if (id == previous)
             rooms->setCurrentItem(row);
-        }
     }
     Filter();
     rooms->verticalScrollBar()->setValue(scroll);
@@ -437,8 +740,8 @@ void LobbyDialog::Filter() {
     for (int i = 0; i < rooms->topLevelItemCount(); ++i) {
         const auto& lobby = listings[i];
         auto* row = rooms->topLevelItem(i);
-        row->setHidden(!Text(lobby.game_name + " " + lobby.name + " " + lobby.host)
-                            .contains(pattern, Qt::CaseInsensitive));
+        const QString fields = Text(lobby.game_name + " " + lobby.name + " ") + HostName(lobby);
+        row->setHidden(!fields.contains(pattern, Qt::CaseInsensitive));
         if (!row->isHidden() && !first) {
             first = row;
         }
@@ -458,22 +761,32 @@ void LobbyDialog::Filter() {
     UpdateSelection();
 }
 
+void LobbyDialog::Review(QTreeWidgetItem* row) {
+    const int index = rooms->indexOfTopLevelItem(row);
+    if (index >= 0 && IsBrowsing() && create->isEnabled() && !row->isHidden() &&
+        Unavailable(listings[index]).isEmpty()) {
+        Join(listings[index]);
+    }
+}
+
 void LobbyDialog::UpdateSelection() {
-    const int index = rooms->indexOfTopLevelItem(rooms->currentItem());
-    join->setEnabled(false);
-    details->clear();
-    if (index < 0) {
+    if (!IsBrowsing())
         return;
+    for (int i = 0; i < rooms->topLevelItemCount(); ++i) {
+        auto* row = rooms->topLevelItem(i);
+        if (auto* cell = rooms->itemWidget(row, 5)) {
+            if (auto* action = cell->findChild<QPushButton*>()) {
+                action->setEnabled(create->isEnabled());
+                action->setChecked(row == rooms->currentItem());
+            }
+        }
     }
-    const auto& lobby = listings[index];
-    auto note = Unavailable(lobby);
-    if (note.isEmpty()) {
-        join->setEnabled(create->isEnabled());
-        note = Text(lobby.description);
-    }
-    details->setText(tr("%1  ·  Version %2  ·  Host: %3\n%4")
-                         .arg(Text(lobby.game_name), Text(lobby.game.version), Text(lobby.host),
-                              note.isEmpty() ? Mode(lobby.game) : note));
+    const int index = rooms->indexOfTopLevelItem(rooms->currentItem());
+    const auto reason = index >= 0 ? Unavailable(listings[index]) : QString{};
+    details->setText(reason.isEmpty() ? tr("Ping to the host appears after you join.") : reason);
+    SetSubtitle(listings.size() == 1 ? tr("Fake Online P2P  ·  1 lobby")
+                                     : tr("Fake Online P2P  ·  %1 lobbies").arg(listings.size()));
+    picture_timer->start(0);
 }
 
 QString LobbyDialog::Unavailable(const FriendPlay::Lobby& lobby) const {
@@ -506,7 +819,7 @@ void LobbyDialog::Create() {
     capacity->setEnabled(true);
     password->setEnabled(true);
     password->clear();
-    password->setPlaceholderText(tr("Optional • Leave blank for open access"));
+    password->setPlaceholderText(tr("Blank for open access"));
     direct->setEnabled(true);
     direct->setChecked(allow_direct);
     submit->setText(tr("Create lobby"));
@@ -520,9 +833,7 @@ void LobbyDialog::Join(const FriendPlay::Lobby& lobby) {
     target = lobby;
     Page(form, tr("Join lobby"),
          tr("Hosted by %1  ·  %2 of %3 players")
-             .arg(Text(lobby.host))
-             .arg(lobby.count)
-             .arg(lobby.capacity),
+             .arg(HostName(lobby), QString::number(lobby.count), QString::number(lobby.capacity)),
          u"users");
     const auto* item = Match(lobby.game);
     game_picker->setCurrentIndex(item ? int(item - games.data()) : -1);
@@ -584,6 +895,7 @@ void LobbyDialog::UpdatePrivacy() {
 }
 
 void LobbyDialog::ShowMessage(const QString& text) {
+    copy_timer->stop();
     status->setText(text);
     status->setVisible(!text.isEmpty());
 }
@@ -604,14 +916,21 @@ void LobbyDialog::SetBusy(bool busy) {
 void LobbyDialog::SubmitForm() {
     static const QRegularExpression valid{QStringLiteral("^[a-zA-Z0-9._ -]{4,20}$")};
     const auto name = room_name->text().trimmed();
-    const auto nick = nickname->text().trimmed();
+    const auto nick = nickname->text().trimmed().normalized(QString::NormalizationForm_C);
     if (!target && description->text().trimmed().toUtf8().size() > 256) {
         ShowMessage(tr("Shorten the description to 256 bytes or less."));
         return;
     }
-    if (!valid.match(nick).hasMatch() || (!target && !valid.match(name).hasMatch())) {
+    if (!target && !valid.match(name).hasMatch()) {
+        ShowMessage(tr("Lobby names need 4–20 letters (A–Z), digits, spaces, dots, hyphens or "
+                       "underscores."));
+        return;
+    }
+    if (display_names ? !ValidDisplayName(nick) : !valid.match(nick).hasMatch()) {
         ShowMessage(
-            tr("Names need 4–20 letters (A–Z), digits, spaces, dots, hyphens or underscores."));
+            display_names
+                ? tr("Use 1–32 characters without links, mentions or special formatting.")
+                : tr("Use 4–20 letters (A–Z), digits, spaces, dots, hyphens or underscores."));
         return;
     }
     if (password->text().toUtf8().size() > 64 ||
@@ -624,96 +943,245 @@ void LobbyDialog::SubmitForm() {
         return;
     }
     const auto& game = games[index];
-    const FriendPlay::Player player{nick.toStdString(), game.game, password->text().toStdString(),
-                                    direct->isEnabled() && direct->isChecked()};
+    nickname->setText(nick);
+    const auto alias = display_names ? RoomNickname(nick) : nick;
+    const FriendPlay::Player player{alias.toStdString(), game.game, password->text().toStdString(),
+                                    direct->isEnabled() && direct->isChecked(),
+                                    display_names ? nick.toStdString() : std::string{}};
     const FriendPlay::Room listing{name.toStdString(), description->text().trimmed().toStdString(),
                                    game.title.toStdString(), capacity->value()};
     password->clear();
     emit Submit(game, player, listing, target ? target->lobby_id : std::string{});
 }
 
+void LobbyDialog::LeaveRoom() {
+    const auto self =
+        std::ranges::find(membership.members, membership.member_id, &FriendPlay::Member::member_id);
+    const auto id = membership.member_id;
+    if (self != membership.members.end() && self->host && membership.members.size() > 1 &&
+        QMessageBox::question(isVisible() ? this : parentWidget(), tr("Close lobby?"),
+                              tr("Leaving closes the lobby for everyone. Games will keep running."),
+                              QMessageBox::Yes | QMessageBox::No,
+                              QMessageBox::No) != QMessageBox::Yes) {
+        return;
+    }
+    if (id == membership.member_id)
+        emit LeaveRequested();
+}
+
+void LobbyDialog::ClearRoom() {
+    membership = {};
+    member_labels.clear();
+    members->clear();
+    history->clear();
+    message->clear();
+    emit PresenceChanged({}, {}, {}, 0);
+}
+
 void LobbyDialog::UpdateRoom(const FriendPlay::Membership& data) {
     const auto& lobby = data.lobby;
     const bool entering = stack->currentWidget() != room;
     membership = data;
+    std::set<std::string> ids;
+    std::erase_if(membership.members,
+                  [&](const auto& member) { return !ids.insert(member.member_id).second; });
+    std::ranges::stable_partition(membership.members, &FriendPlay::Member::host);
+    member_labels = MemberLabels(membership.members);
     if (entering) {
         Page(room, Text(lobby.name),
-             tr("%1  ·  %2  ·  Ping to host").arg(Text(lobby.game_name), Text(lobby.game.version)),
+             tr("%1 · %2 · %3")
+                 .arg(Text(lobby.game_name), Text(lobby.game.version),
+                      lobby.has_password ? tr("Password") : tr("Open")),
              u"users");
+        const auto* local = Match(lobby.game);
+        if (local && !local->icon.isNull()) {
+            SetArtwork(local->icon);
+        }
         mode->setText(Mode(lobby.game));
         SetPlaying(false);
     }
-    const auto selected = members->currentItem()
-                              ? members->currentItem()->data(0, Qt::UserRole).toString()
-                              : QString{};
     const int scroll = members->verticalScrollBar()->value();
-    const QSignalBlocker block{members};
-    members->clear();
-    bool host{};
-    for (const auto& member : data.members) {
+    const bool host = std::ranges::any_of(
+        membership.members, [&](const auto& m) { return m.host && m.member_id == data.member_id; });
+    player_count->setText(tr("%1 / %2").arg(membership.members.size()).arg(lobby.capacity));
+    for (int i = 0; i < member_labels.size(); ++i) {
+        const auto& member = membership.members[i];
         const bool self = member.member_id == data.member_id;
-        host |= self && member.host;
-        const auto nick = Text(member.nickname);
+        const auto& name = member_labels.at(i);
+        auto* row = members->topLevelItem(i);
+        if (!row || row->data(0, Qt::UserRole).toString() != Text(member.member_id)) {
+            if (row)
+                delete members->takeTopLevelItem(i);
+            row = new QTreeWidgetItem;
+            members->insertTopLevelItem(i, row);
+            row->setData(0, Qt::UserRole, Text(member.member_id));
+            if (!self) {
+                auto* menu = new QToolButton;
+                menu->setIcon(Icon(u"dots-three", Color::Text, 24));
+                menu->setIconSize(QSize(24, 24));
+                menu->setStyleSheet(QStringLiteral("padding: 0;"));
+                menu->setCursor(Qt::PointingHandCursor);
+                members->setItemWidget(row, 3, menu);
+                connect(
+                    menu, &QToolButton::clicked, this, [this, menu, id = member.member_id, host] {
+                        const auto player = std::ranges::find(membership.members, id,
+                                                              &FriendPlay::Member::member_id);
+                        if (player == membership.members.end())
+                            return;
+                        const auto label = member_labels.at(player - membership.members.begin());
+                        QMenu actions(this);
+                        if (host) {
+                            actions.addAction(tr("Kick"), this, [this, id, label] {
+                                ConfirmRemoval(id, label, false);
+                            });
+                            actions.addAction(tr("Ban"), this, [this, id, label] {
+                                ConfirmRemoval(id, label, true);
+                            });
+                            actions.addSeparator();
+                        }
+                        actions.addAction(tr("Report"), this,
+                                          [this, id, label] { ReportPlayer(id, label); });
+                        actions.exec(menu->mapToGlobal(menu->rect().bottomLeft()));
+                    });
+            }
+        }
         const auto route = member.host                                 ? tr("Host")
-                           : member.route == FriendPlay::Route::None   ? tr("Connecting…")
+                           : member.route == FriendPlay::Route::None   ? tr("Joining")
                            : member.route == FriendPlay::Route::Direct ? tr("P2P")
                                                                        : tr("Relay");
-        auto* row = new QTreeWidgetItem(
-            members, {self ? tr("%1 (you)").arg(nick) : nick, route,
-                      member.ping_ms ? tr("%1 ms").arg(*member.ping_ms) : QStringLiteral("—")});
-        row->setData(0, Qt::UserRole, Text(member.member_id));
-        row->setToolTip(0, nick);
-        row->setForeground(1, member.host ? Spotlight::Color::TextSecondary()
-                              : member.route == FriendPlay::Route::Direct
-                                  ? Spotlight::Color::Success()
-                                  : Spotlight::Color::Info());
-        if (Text(member.member_id) == selected) {
-            members->setCurrentItem(row);
+        if (auto* menu = members->itemWidget(row, 3)) {
+            menu->setAccessibleName(tr("Actions for %1").arg(name));
+            menu->setToolTip(menu->accessibleName().toHtmlEscaped());
+        }
+        row->setText(0, self ? tr("%1 (you)").arg(name) : name);
+        row->setToolTip(0, row->text(0).toHtmlEscaped());
+        row->setText(1, route);
+        row->setText(2, !member.host && member.ping_ms ? tr("%1 ms").arg(*member.ping_ms)
+                                                       : QStringLiteral("—"));
+        row->setTextAlignment(2, Qt::AlignRight | Qt::AlignVCenter);
+        row->setForeground(1, member.host                                 ? Color::AccentLight()
+                              : member.route == FriendPlay::Route::Direct ? Color::Success()
+                                                                          : Color::Info());
+    }
+    while (members->topLevelItemCount() > member_labels.size()) {
+        delete members->takeTopLevelItem(members->topLevelItemCount() - 1);
+    }
+    invite->setVisible(host);
+    copy_invite->setVisible(host);
+    members->verticalScrollBar()->setValue(scroll);
+    UpdatePictures();
+}
+
+bool LobbyDialog::eventFilter(QObject* object, QEvent* event) {
+    if (object == rooms->viewport() &&
+        (event->type() == QEvent::Show || event->type() == QEvent::Resize)) {
+        picture_timer->start(0);
+    }
+    return Dialog::eventFilter(object, event);
+}
+
+void LobbyDialog::SetAvatar(const std::string& lobby, const std::string& member,
+                            const std::vector<std::uint8_t>& png) {
+    auto it = pictures.find({lobby, member});
+    if (it == pictures.end() || it->age.isValid())
+        return;
+    it->age.start();
+    if (png.size() >= 24 && png.size() <= FriendPlay::MaxAvatarBytes) {
+        QBuffer buffer;
+        buffer.setData(
+            QByteArray::fromRawData(reinterpret_cast<const char*>(png.data()), png.size()));
+        buffer.open(QIODevice::ReadOnly);
+        QImageReader reader(&buffer, "png");
+        reader.setAutoDetectImageFormat(false);
+        if (reader.size() == QSize(64, 64)) {
+            const auto image = reader.read();
+            if (image.size() == QSize(64, 64))
+                it->image = Portrait({}, QPixmap::fromImage(image));
         }
     }
-    for (auto* button : {kick, ban, invite}) {
-        button->setVisible(host);
-    }
-    members->verticalScrollBar()->setValue(scroll);
-    UpdateActions();
+    UpdatePictures();
 }
 
-void LobbyDialog::UpdateActions() {
-    const auto* item = members->currentItem();
-    const bool enabled =
-        item && item->data(0, Qt::UserRole).toString() != Text(membership.member_id);
-    kick->setEnabled(enabled);
-    ban->setEnabled(enabled);
-    report->setEnabled(enabled);
+void LobbyDialog::UpdatePictures() {
+    constexpr int lifetime = 300000;
+    int next = lifetime;
+    std::set<PictureKey> keep;
+    auto portrait = [&](const FriendPlay::Lobby& lobby, const std::string& id, const QString& name,
+                        bool visible) {
+        if (lobby.host_member_id.empty() || id.empty())
+            return QIcon(Portrait(name));
+        const PictureKey key{lobby.lobby_id, id};
+        keep.insert(key);
+        auto it = pictures.find(key);
+        if (it != pictures.end() && it->age.isValid()) {
+            const auto remaining = lifetime - it->age.elapsed();
+            if (remaining > 0) {
+                next = std::min(next, static_cast<int>(remaining));
+                return QIcon(it->image.isNull() ? Portrait(name) : it->image);
+            }
+            pictures.erase(it);
+            it = pictures.end();
+        }
+        if (visible && it == pictures.end()) {
+            pictures.insert(key, Picture{});
+            emit AvatarRequested(key.first, key.second);
+        }
+        return QIcon(Portrait(name));
+    };
+    if (IsBrowsing()) {
+        for (int i = 0; i < rooms->topLevelItemCount(); ++i) {
+            auto* row = rooms->topLevelItem(i);
+            const auto& lobby = listings[i];
+            const bool visible = rooms->isVisible() && !row->isHidden() &&
+                                 rooms->viewport()->rect().intersects(rooms->visualItemRect(row));
+            auto face = portrait(lobby, lobby.host_member_id, HostName(lobby), visible);
+            face.addPixmap(face.pixmap(64, 64), QIcon::Selected);
+            row->setIcon(1, face);
+        }
+    } else if (stack->currentWidget() == room) {
+        QMap<QString, QIcon> faces;
+        for (int i = 0; i < members->topLevelItemCount(); ++i) {
+            const auto& member = membership.members[i];
+            const auto icon =
+                portrait(membership.lobby, member.member_id, member_labels.at(i), true);
+            members->topLevelItem(i)->setIcon(0, icon);
+            faces.insert(Text(member.member_id), icon);
+        }
+        for (int i = 0; i < history->count(); ++i) {
+            auto* line = history->item(i);
+            const auto face = faces.value(line->data(Qt::UserRole).toString());
+            line->setIcon(face.isNull() ? QIcon(Portrait(line->data(Qt::UserRole + 1).toString()))
+                                        : face);
+        }
+        const auto& lobby = membership.lobby;
+        const auto* local = Match(lobby.game);
+        emit PresenceChanged(Text(lobby.name), Text(lobby.game_name),
+                             local && !local->icon.isNull() ? local->icon
+                                                            : Icon(u"game-controller"),
+                             lobby.capacity);
+    }
+    pictures.removeIf([&](const auto& it) { return !keep.contains(it.key()); });
+    if (!pictures.isEmpty())
+        picture_timer->start(next);
 }
 
-void LobbyDialog::ReportPlayer() {
-    const auto* item = members->currentItem();
-    if (!item) {
-        return;
-    }
-    const auto id = item->data(0, Qt::UserRole).toString().toStdString();
+void LobbyDialog::ReportPlayer(const std::string& id, const QString& name) {
     const QStringList reasons{tr("Abuse"), tr("Spam"), tr("Cheating"), tr("Other")};
     bool accepted{};
-    const auto reason = QInputDialog::getItem(this, tr("Report player"),
-                                              tr("Reason for reporting %1").arg(item->text(0)),
-                                              reasons, 0, false, &accepted);
+    const auto reason =
+        QInputDialog::getItem(this, tr("Report player"), tr("Reason for reporting %1").arg(name),
+                              reasons, 0, false, &accepted);
     if (accepted && reasons.contains(reason)) {
         static constexpr const char* codes[]{"abuse", "spam", "cheating", "other"};
         emit Report(id, codes[reasons.indexOf(reason)]);
     }
 }
 
-void LobbyDialog::ConfirmRemoval(bool block) {
-    const auto* item = members->currentItem();
-    if (!item) {
-        return;
-    }
-    const auto id = item->data(0, Qt::UserRole).toString().toStdString();
+void LobbyDialog::ConfirmRemoval(const std::string& id, const QString& name, bool block) {
     if (QMessageBox::question(this, block ? tr("Ban player") : tr("Kick player"),
                               (block ? tr("Ban %1 until this lobby closes?")
                                      : tr("Remove %1 from this lobby? They can join again."))
-                                  .arg(item->text(0)),
+                                  .arg(name),
                               QMessageBox::Yes | QMessageBox::No,
                               QMessageBox::No) == QMessageBox::Yes) {
         emit Moderate(id, block);
@@ -724,8 +1192,25 @@ void LobbyDialog::SetPlaying(bool playing) {
     start->setText(playing ? tr("Return to game") : tr("Start game"));
 }
 
-void LobbyDialog::Chat(const QString& from, const QString& text) {
-    history->appendPlainText(tr("%1: %2").arg(from, text));
+void LobbyDialog::Chat(const std::string& from, const QString& text) {
+    const auto sender = std::ranges::find(membership.members, from, &FriendPlay::Member::nickname);
+    const bool known = sender != membership.members.end();
+    const auto* row =
+        known ? members->topLevelItem(static_cast<int>(sender - membership.members.begin()))
+              : nullptr;
+    const auto name = row ? row->text(0) : tr("Former player");
+    const bool at_end =
+        history->verticalScrollBar()->value() == history->verticalScrollBar()->maximum();
+    auto* line = new QListWidgetItem(row ? row->icon(0) : QIcon(Portrait(name)), text, history);
+    line->setData(Qt::UserRole, known ? Text(sender->member_id) : QString{});
+    line->setData(Qt::UserRole + 1, name);
+    line->setData(Qt::UserRole + 2, QTime::currentTime().toString(QStringLiteral("HH:mm")));
+    line->setData(Qt::AccessibleTextRole, tr("%1: %2").arg(name, text));
+    line->setToolTip(name.toHtmlEscaped());
+    if (history->count() > 200)
+        delete history->takeItem(0);
+    if (at_end)
+        history->scrollToBottom();
 }
 
 } // namespace FriendLink

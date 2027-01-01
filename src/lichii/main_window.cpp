@@ -1716,6 +1716,10 @@ void MainWindow::InitializeWidgets() {
 #endif
 
     ingame_bar = new Spotlight::InGameBar(this);
+#ifdef LICHII_FRIENDS
+    launcher->SetLobbyFooter(friend_link->CreatePresence(false));
+    ingame_bar->SetLobbyButton(friend_link->CreatePresence(true));
+#endif
     setStatusBar(ingame_bar);
     ingame_bar->hide();
     // Sizes the bars before the window's layout runs, so a resize moves them and the picture once.

@@ -31,6 +31,7 @@ public:
     void SetStats(double game_fps, double generated_fps, double frame_ms, bool at_target,
                   const QString& details);
     void SetSpeedStatus(const QString& description);
+    void SetLobbyButton(QWidget* button);
     void SetConsoleModeEnabled(bool enabled);
     void SetSpeedLimit(bool limited, bool can_change);
     /// Collapsed, the bar is a 6 px strip with a handle (bar-states 15AJ-0); a click expands it.

@@ -8,6 +8,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace FriendPlay {
@@ -28,6 +29,7 @@ struct Member {
     bool host{};
     Route route{};
     std::optional<int> ping_ms;
+    std::string display_name{};
     bool operator==(const Member&) const = default;
 };
 
@@ -43,6 +45,8 @@ struct Lobby {
     bool has_password{};
     bool relay_only{};
     std::string protocol;
+    std::string host_display_name{};
+    std::string host_member_id{};
     bool operator==(const Lobby&) const = default;
 };
 
@@ -58,6 +62,7 @@ struct Player {
     Game game;
     std::string password;
     bool allow_direct{};
+    std::string display_name{};
 };
 
 struct Room {
@@ -90,7 +95,7 @@ enum class EndReason {
 // Called on library threads, one at a time. Queue them to the UI thread and return.
 struct Events {
     std::function<void(const std::string& url)> open_browser;
-    std::function<void()> connected;
+    std::function<void(const std::string& display_name)> connected;
     std::function<void(const std::vector<Lobby>&)> listed;
     std::function<void(const Lobby&)> invite;
     std::function<void(const Membership&)> updated;
@@ -100,9 +105,13 @@ struct Events {
     std::function<void()> reported;
     std::function<void(EndReason)> ended; // Always the last event, sent exactly once
     std::function<void(const char* phase, const char* category, int http_status)> diagnostic{};
+    std::function<void(const std::string& lobby_id, const std::string& member_id,
+                       const std::vector<std::uint8_t>& png)>
+        avatar{};
 };
 
 bool CheckLobbyService();
+[[nodiscard]] bool IsSafeDisplayName(std::string_view name);
 
 class Transport;
 
@@ -129,6 +138,7 @@ public:
 
     // None of these block. Calls that don't fit the current state are ignored.
     void List();
+    void FetchAvatar(std::string lobby_id, std::string member_id);
     void Create(Room room, Player player);
     void Join(std::string lobby_id, Player player);
     void Leave();

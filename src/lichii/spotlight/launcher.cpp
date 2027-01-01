@@ -754,6 +754,10 @@ void Launcher::SetLibraryAvailable(bool available) {
     }
 }
 
+void Launcher::SetLobbyFooter(QWidget* footer) {
+    root_column->insertWidget(root_column->indexOf(bp_footer), footer);
+}
+
 void Launcher::SetGameWindow(QWidget* game) {
     if (edges) {
         edges->SetGameWindow(game);

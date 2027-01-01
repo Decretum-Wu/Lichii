@@ -36,6 +36,7 @@ public:
     /// A Phosphor icon, such as "download-simple", in a tile before the title, drawn in `tint`.
     /// An empty name hides the tile.
     void SetIcon(QStringView name, const QColor& tint);
+    void SetArtwork(const QIcon& artwork);
 
     /// Fixes the width of the card, shadow excluded, to the width Paper draws it, such as 600.
     void SetCardWidth(int width);

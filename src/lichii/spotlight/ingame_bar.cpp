@@ -306,7 +306,8 @@ private:
 };
 
 InGameBar::InGameBar(QWidget* parent) : QStatusBar(parent), contents(new QWidget(this)) {
-    setStyleSheet(QStringLiteral("QWidget { background: transparent; }"));
+    setStyleSheet(QStringLiteral("QStatusBar, QStatusBar > QWidget, QStatusBar > QWidget > QWidget "
+                                 "{ background: transparent; }"));
     setFixedHeight(Height);
     setSizeGripEnabled(false);
     auto* layout = new QHBoxLayout(contents);
@@ -347,6 +348,11 @@ InGameBar::InGameBar(QWidget* parent) : QStatusBar(parent), contents(new QWidget
 void InGameBar::SetConfiguration(const QString& renderer, const QString& mode, const QString& path,
                                  const QString& tooltip) {
     configuration->Set(renderer, mode, path, tooltip);
+}
+
+void InGameBar::SetLobbyButton(QWidget* button) {
+    auto* row = static_cast<QHBoxLayout*>(contents->layout());
+    row->insertWidget(row->indexOf(metrics), button);
 }
 
 void InGameBar::SetConsoleModeEnabled(bool enabled) {

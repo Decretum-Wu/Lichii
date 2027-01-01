@@ -108,6 +108,9 @@ QString Refusal(const std::string& error) {
         return Controller::tr("Choose another lobby name without contact details.");
     if (error == "invalid_nickname")
         return Controller::tr("Choose another nickname without contact details.");
+    if (error == "invalid_display_name")
+        return Controller::tr(
+            "Choose a name without links, contact details or special formatting.");
     if (error == "invalid_game")
         return Controller::tr("Check the game title and version in your library.");
     if (error == "invalid_description")
@@ -182,6 +185,13 @@ Controller::Controller(QWidget* window, GameList* library_, std::function<bool()
       settings(QStandardPaths::writableLocation(QStandardPaths::ConfigLocation) +
                    QStringLiteral("/lichii/friends.ini"),
                QSettings::IniFormat) {
+    connect(dialog, &LobbyDialog::OpenRequested, this, [this] { Open(); });
+    connect(dialog, &LobbyDialog::AvatarRequested, this,
+            [this](const auto& lobby, const auto& member) {
+                if (session && (state == State::Playing || state == State::Browsing) && Current()) {
+                    session->FetchAvatar(lobby, member);
+                }
+            });
     connect(dialog, &LobbyDialog::ConnectRequested, this, &Controller::SignIn);
     connect(dialog, &LobbyDialog::SignOutRequested, this, &Controller::SignOut);
     connect(dialog, &LobbyDialog::RefreshRequested, this, &Controller::Refresh);
@@ -217,7 +227,7 @@ Controller::Controller(QWidget* window, GameList* library_, std::function<bool()
         }
         if (auto member = Network::GetRoomMember().lock()) {
             member->SendChatMessage(message.toStdString());
-            dialog->Chat(QString::fromStdString(nickname), message);
+            dialog->Chat(nickname, message);
         }
     });
     connect(library, &GameList::PopulatingCompleted, this, &Controller::UpdateLibrary);
@@ -249,6 +259,8 @@ void Controller::Close() {
     refresh.stop();
     listing_pending = false;
     state = State::SignedOut;
+    discord_name.clear();
+    nickname.clear();
     Detach();
     cleanup.waitForFinished();
     detaching = false;
@@ -319,7 +331,7 @@ void Controller::UpdateLibrary() {
              name,
              path,
              item->data(GameListItemPath::HasIconRole).toBool()
-                 ? ArtworkImage::Icon(item->data(Qt::DecorationRole).value<QPixmap>(), 28, 6)
+                 ? ArtworkImage::Icon(item->data(Qt::DecorationRole).value<QPixmap>(), 44, 8)
                  : QIcon{}});
     }
     std::ranges::sort(games, [](const auto& a, const auto& b) {
@@ -378,9 +390,6 @@ void Controller::Submit(const LibraryGame& game, const FriendPlay::Player& playe
         return;
     }
     selected = game;
-    nickname = player.nickname;
-    settings.setValue(QStringLiteral("nickname/") + ProfileKey(owner),
-                      QString::fromStdString(nickname));
     state = State::Joining;
     emit ReservingRoom();
     dialog->SetBusy(true);
@@ -415,18 +424,18 @@ FriendPlay::Events Controller::Events() {
                     Qt::QueuedConnection);
             },
         .connected =
-            [this] {
+            [this](const std::string& name) {
                 QMetaObject::invokeMethod(
                     this,
-                    [this] {
+                    [this, name] {
                         if (!Current() || state != State::SigningIn)
                             return;
                         state = State::Browsing;
                         const auto key = ProfileKey(owner);
+                        discord_name = QString::fromStdString(name);
                         dialog->SetRefreshing(false);
-                        dialog->SetPlayer(
-                            settings.value(QStringLiteral("nickname/") + key).toString(),
-                            DirectEnabled(settings, key));
+                        dialog->SetPlayer(PlayerName(settings, key, discord_name),
+                                          !discord_name.isEmpty(), DirectEnabled(settings, key));
                         Open(std::exchange(create_requested, false));
                     },
                     Qt::QueuedConnection);
@@ -540,16 +549,36 @@ FriendPlay::Events Controller::Events() {
                     Qt::QueuedConnection);
             },
         .diagnostic = LogFailure,
+        .avatar =
+            [this](const auto& lobby, const auto& member, const auto& png) {
+                QMetaObject::invokeMethod(
+                    this,
+                    [this, lobby, member, png] {
+                        if (Current() && (state == State::Playing || state == State::Browsing)) {
+                            dialog->SetAvatar(lobby, member, png);
+                        }
+                    },
+                    Qt::QueuedConnection);
+            },
     };
 }
 
 void Controller::Attach(const FriendPlay::Launch& launch) {
     if (state != State::Joining || !Current())
         return;
-    if (membership.lobby.game != selected.game || !RoomAvailable() || busy()) {
+    const auto self =
+        std::ranges::find(membership.members, membership.member_id, &FriendPlay::Member::member_id);
+    if (self == membership.members.end() || membership.lobby.game != selected.game ||
+        !RoomAvailable() || busy()) {
         leave_reason = tr("Couldn’t open the room. Check your game and try again.");
         Leave();
         return;
+    }
+    nickname = self->nickname;
+    if (discord_name.isEmpty() || !self->display_name.empty()) {
+        RememberName(
+            settings, ProfileKey(owner), discord_name,
+            QString::fromStdString(discord_name.isEmpty() ? nickname : self->display_name));
     }
     attached = true;
     join.setFuture(QtConcurrent::run(JoinRoom, launch, membership.lobby, nickname, session.get()));
@@ -570,8 +599,7 @@ void Controller::Joined() {
                 this,
                 [this, entry] {
                     if (state == State::Playing && AcceptChat(entry.message)) {
-                        dialog->Chat(QString::fromStdString(entry.nickname),
-                                     QString::fromStdString(entry.message));
+                        dialog->Chat(entry.nickname, QString::fromStdString(entry.message));
                     }
                 },
                 Qt::QueuedConnection);

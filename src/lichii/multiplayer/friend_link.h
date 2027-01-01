@@ -22,6 +22,9 @@ public:
                std::function<bool(const QString&)> boot);
     ~Controller() override;
     void Open(bool create = false);
+    QWidget* CreatePresence(bool in_game) {
+        return dialog->CreatePresence(in_game);
+    }
     void Leave();
     bool OwnsRoom() const;
     bool Starting() const;
@@ -62,6 +65,7 @@ private:
     std::unique_ptr<FriendPlay::Session> session;
     FriendPlay::Membership membership;
     LibraryGame selected;
+    QString discord_name;
     std::string nickname;
     QFutureWatcher<std::optional<bool>> join;
     QFutureWatcher<void> cleanup;

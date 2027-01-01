@@ -443,15 +443,19 @@ private:
         title->setHidden(title->text().isEmpty() || dialog->property(TitleHiddenProperty).toBool());
         subtitle->setText(dialog->property(SubtitleProperty).toString());
         subtitle->setHidden(subtitle->text().isEmpty());
-        const QString icon_name = dialog->property(IconProperty).toString();
-        icon->setHidden(icon_name.isEmpty());
+        const auto source = dialog->property(IconProperty);
+        const QString icon_name = source.toString();
+        const auto artwork = source.value<QIcon>();
+        icon->setHidden(icon_name.isEmpty() && artwork.isNull());
         if (close) {
             close->setHidden(!CloseShown() || back);
         }
         if (back) {
             back->setHidden(!CloseShown());
         }
-        if (!icon_name.isEmpty()) {
+        if (!artwork.isNull()) {
+            icon->setPixmap(artwork.pixmap(icon->size(), dialog->devicePixelRatioF()));
+        } else if (!icon_name.isEmpty()) {
             const auto tint = dialog->property(IconTintProperty).value<QColor>();
             const auto ratio = dialog->devicePixelRatioF();
             icon->setPixmap(picture ? PictureIcon(icon_name, tint, icon->width(), ratio, false)
@@ -1609,6 +1613,10 @@ void Dialog::SetSubtitle(const QString& subtitle) {
 void Dialog::SetIcon(QStringView name, const QColor& tint) {
     setProperty(IconTintProperty, tint);
     setProperty(IconProperty, name.toString());
+}
+
+void Dialog::SetArtwork(const QIcon& artwork) {
+    setProperty(IconProperty, artwork);
 }
 
 void Dialog::SetCardWidth(int width) {

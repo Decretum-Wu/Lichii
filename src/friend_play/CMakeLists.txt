@@ -2,6 +2,9 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 
 add_library(friend_play STATIC
+    avatar.cpp
+    avatar.h
+    display_name.cpp
     session.cpp
     session.h
     transport.cpp
@@ -13,7 +16,7 @@ add_library(friend_play STATIC
 create_target_directory_groups(friend_play)
 
 find_package(OpenSSL REQUIRED)
-target_link_libraries(friend_play PRIVATE common httplib::httplib nlohmann_json::nlohmann_json OpenSSL::SSL OpenSSL::Crypto)
+target_link_libraries(friend_play PRIVATE common httplib::httplib nlohmann_json::nlohmann_json OpenSSL::SSL OpenSSL::Crypto ZLIB::ZLIB)
 if (BOOST_NO_HEADERS)
     target_link_libraries(friend_play PRIVATE Boost::asio Boost::beast)
 else()
@@ -25,7 +28,11 @@ if (WIN32)
 endif()
 
 if (LICHII_TESTS)
-    add_executable(friend_play_tests ../tests/friend_play/wire.cpp)
-    target_link_libraries(friend_play_tests PRIVATE friend_play Catch2::Catch2WithMain)
+    add_executable(friend_play_tests
+        ../tests/friend_play/avatar.cpp
+        ../tests/friend_play/display_name.cpp
+        ../tests/friend_play/wire.cpp
+    )
+    target_link_libraries(friend_play_tests PRIVATE friend_play Catch2::Catch2WithMain ZLIB::ZLIB)
     add_test(NAME friend_play_tests COMMAND friend_play_tests)
 endif()

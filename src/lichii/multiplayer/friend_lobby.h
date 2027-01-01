@@ -3,7 +3,10 @@
 
 #pragma once
 
+#include <QElapsedTimer>
 #include <QIcon>
+#include <QMap>
+#include <QStringList>
 #include "friend_play/session.h"
 #include "lichii/spotlight/dialog.h"
 
@@ -11,11 +14,13 @@ class QCheckBox;
 class QComboBox;
 class QLabel;
 class QLineEdit;
-class QPlainTextEdit;
+class QListWidget;
+class QTimer;
 class QPushButton;
 class QSpinBox;
 class QStackedWidget;
 class QTreeWidget;
+class QTreeWidgetItem;
 
 namespace FriendLink {
 
@@ -32,7 +37,7 @@ class LobbyDialog final : public Spotlight::Dialog {
 public:
     explicit LobbyDialog(QWidget* parent);
     void SetLibrary(std::vector<LibraryGame> library);
-    void SetPlayer(const QString& name, bool direct);
+    void SetPlayer(const QString& name, bool display_names, bool direct);
     void SignIn(bool waiting, const QString& message = {});
     bool IsBrowsing() const;
     void SetRefreshing(bool refreshing);
@@ -44,9 +49,15 @@ public:
     void SetPlaying(bool playing);
     void ShowMessage(const QString& message);
     void SetBusy(bool busy);
-    void Chat(const QString& from, const QString& text);
+    void Chat(const std::string& from, const QString& text);
+    QWidget* CreatePresence(bool in_game);
+    void SetAvatar(const std::string& lobby, const std::string& member,
+                   const std::vector<std::uint8_t>& png);
 
 signals:
+    void PresenceChanged(const QString& lobby, const QString& game, const QIcon& art, int capacity);
+    void OpenRequested();
+    void AvatarRequested(const std::string& lobby, const std::string& member);
     void ConnectRequested();
     void SignOutRequested();
     void RefreshRequested();
@@ -67,15 +78,28 @@ private:
     void UpdateMode();
     void UpdatePrivacy();
     void SubmitForm();
-    void ConfirmRemoval(bool ban);
-    void ReportPlayer();
-    void UpdateActions();
+    void ConfirmRemoval(const std::string& id, const QString& name, bool ban);
+    void ReportPlayer(const std::string& id, const QString& name);
+    void LeaveRoom();
+    void ClearRoom();
+    void Review(QTreeWidgetItem* row);
+    void UpdatePictures();
+    bool eventFilter(QObject* watched, QEvent* event) override;
+    struct Picture {
+        QElapsedTimer age;
+        QPixmap image;
+    };
+    using PictureKey = std::pair<std::string, std::string>;
+    QMap<PictureKey, Picture> pictures;
+    QTimer* picture_timer;
+    QTimer* copy_timer;
     const LibraryGame* Match(const FriendPlay::Game& game) const;
     std::vector<LibraryGame> games;
     std::vector<FriendPlay::Lobby> listings;
     QString list_error;
     std::optional<FriendPlay::Lobby> target;
     FriendPlay::Membership membership;
+    QStringList member_labels;
     QStackedWidget* stack;
     QWidget* login;
     QWidget* browser;
@@ -92,10 +116,12 @@ private:
     QTreeWidget* rooms;
     QLabel* empty;
     QLabel* details;
-    QPushButton* join;
+    QLabel* profile;
+    QLabel* profile_icon;
     QComboBox* game_picker;
     QLabel* game_info;
     QLineEdit* nickname;
+    bool display_names{};
     QLineEdit* room_name;
     QLineEdit* description;
     QSpinBox* capacity;
@@ -105,12 +131,11 @@ private:
     QPushButton* submit;
     QPushButton* back;
     QLabel* mode;
+    QLabel* player_count;
     QTreeWidget* members;
-    QPlainTextEdit* history;
+    QListWidget* history;
     QLineEdit* message;
-    QPushButton* kick;
-    QPushButton* ban;
-    QPushButton* report;
+    QPushButton* copy_invite;
     QPushButton* invite;
     QPushButton* start;
 };
