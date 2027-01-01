@@ -28,6 +28,7 @@
 #include "core/hle/kernel/k_thread.h"
 #include "core/hle/service/nvdrv/core/container.h"
 #include "core/hle/service/nvdrv/core/syncpoint_manager.h"
+#include "core/hle/service/nvdrv/devices/nvhost_as_gpu.h"
 #include "core/hle/service/nvdrv/nvdrv.h"
 #include "tests/core/system_test_context.h"
 #include "video_core/host1x/host1x.h"
@@ -85,6 +86,31 @@ TEST_CASE("nvdrv file descriptors name one device each", "[core][nvdrv][nvdrv_fd
         module.GetContainer().CloseSession(session);
     };
     const auto& host1x = system.Host1x();
+
+    SECTION("a new GPU address space reports its full region offsets") {
+        const DeviceFD fd = module.Open("/dev/nvhost-as-gpu", session);
+        SCOPE_EXIT { module.Close(fd); };
+        std::array<u8, 40> init{};
+        init[0] = 1;
+        REQUIRE(module.Ioctl1(fd, {.raw = 0x40284109}, init, {}) == NvResult::Success);
+
+        using Regions = std::array<Devices::nvhost_as_gpu::VaRegion, 2>;
+        constexpr Ioctl get_regions{.raw = 0xc0404108};
+        std::array<u8, 64> query{};
+        query[8] = sizeof(Regions);
+        std::array<u8, 64> reply{};
+        REQUIRE(module.Ioctl1(fd, get_regions, query, reply) == NvResult::Success);
+        Regions regions{};
+        std::memcpy(regions.data(), reply.data() + 16, sizeof(regions));
+        CHECK(regions[0].offset == 128ULL << 20);
+        CHECK(regions[1].offset == 16ULL << 30);
+
+        std::array<u8, sizeof(Regions)> inline_reply{};
+        REQUIRE(module.Ioctl3(fd, get_regions, query, reply, inline_reply) == NvResult::Success);
+        const auto inline_regions = std::bit_cast<Regions>(inline_reply);
+        CHECK(inline_regions[0].offset == regions[0].offset);
+        CHECK(inline_regions[1].offset == regions[1].offset);
+    }
 
     SECTION("a woken waiter can reuse its registered slot before Signal returns") {
         auto& points = module.GetContainer().GetSyncpointManager();
