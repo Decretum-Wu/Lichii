@@ -553,12 +553,13 @@ private:
         painter.setPen(Qt::NoPen);
         QColor shadow = Color::Shadow();
         for (int step = ShadowBlur; step > 0; --step) {
-            const qreal t = 1.0 - qreal(step) / ShadowBlur;
+            const qreal spread = qreal(step) / ShadowBlur;
+            const qreal t = 1.0 - spread;
             shadow.setAlphaF(0.05f * float(t * t));
             painter.setBrush(shadow);
             const qreal grow = step;
             painter.drawRoundedRect(
-                card.translated(0, ShadowOffset * t).adjusted(-grow, -grow, grow, grow),
+                card.translated(0, ShadowOffset * spread).adjusted(-grow, -grow, grow, grow),
                 radius + grow, radius + grow);
         }
         painter.setPen(QPen(picture ? Color::WindowOutline() : Color::StrokeSubtle(), 1));
