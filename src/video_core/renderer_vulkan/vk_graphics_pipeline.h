@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <bit>
 #include <chrono>
 #include <cstdlib>
 #include <functional>
@@ -61,6 +62,19 @@ struct GraphicsPipelineCacheKey {
 
     size_t Size() const noexcept {
         return sizeof(unique_hashes) + state.Size();
+    }
+
+    [[nodiscard]] std::optional<float> VertexPointSize(const Shader::Info& vertex,
+                                                       bool maintenance5) const {
+        if (state.topology == Maxwell::PrimitiveTopology::Points) {
+            return std::bit_cast<float>(state.point_size);
+        }
+        if (state.topology == Maxwell::PrimitiveTopology::Patches && !maintenance5 &&
+            unique_hashes[2] == 0 && unique_hashes[3] == 0 && unique_hashes[4] == 0 &&
+            !vertex.requires_layer_emulation && !vertex.stores[Shader::IR::Attribute::PointSize]) {
+            return 1.0f;
+        }
+        return std::nullopt;
     }
 };
 static_assert(std::has_unique_object_representations_v<GraphicsPipelineCacheKey>);
@@ -224,6 +238,10 @@ public:
     /// Switch 2 task/mesh pipeline: drawn with vkCmdDrawMeshTasksEXT.
     [[nodiscard]] bool IsMeshPipeline() const noexcept {
         return stage_infos[0].is_task || stage_infos[0].is_mesh;
+    }
+
+    [[nodiscard]] bool HasTessellation() const noexcept {
+        return !IsMeshPipeline() && (key.unique_hashes[2] != 0 || key.unique_hashes[3] != 0);
     }
 
     /// Mesh pipeline drawn through the compute emulation (MeshEmulationSetup).

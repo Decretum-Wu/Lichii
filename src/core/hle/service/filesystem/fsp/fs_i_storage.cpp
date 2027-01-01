@@ -10,6 +10,7 @@
 #include "common/nx2_activity.h"
 #include "common/settings.h"
 #include "core/core.h"
+#include "core/crypto/ncz_decompressor.h"
 #include "core/file_sys/common_funcs.h"
 #include "core/file_sys/errors.h"
 #include "core/hle/service/cmif_serialization.h"
@@ -53,8 +54,13 @@ Result IStorage::Read(
 
     // Read the data from the Storage backend
     const ReadTraceScope trace{ReadTraceSource::Storage, length};
+    const Core::Crypto::NczCacheErrorScope cache_error;
     const u64 read = backend->Read(out_bytes.data(), length, offset);
     Common::Nx2Activity::NoteGuestRead(read);
+    if (const u64 size = cache_error.FailedCacheSize()) {
+        system.GetFileSystemController().NoteNczCacheFailure(size);
+        R_THROW(FileSys::ResultDataCorrupted);
+    }
 
     // A storage only counts what it read. Too little from inside it is damaged or missing data; a
     // read that runs past its end is answered as before.

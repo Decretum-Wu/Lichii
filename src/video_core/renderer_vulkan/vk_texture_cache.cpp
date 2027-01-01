@@ -1596,12 +1596,12 @@ TextureCacheRuntime::~TextureCacheRuntime() {
     TrimImagePool(0);
 }
 
-void TextureCacheRuntime::Finish() {
-    scheduler.Finish();
+void TextureCacheRuntime::Finish(std::source_location location) {
+    scheduler.Finish({}, {}, location);
 }
 
 StagingBufferRef TextureCacheRuntime::UploadStagingBuffer(size_t size, bool deferred) {
-    if (const auto buffer = staging_buffer_pool.TryRequest(size, MemoryUsage::Upload, deferred)) {
+    if (const auto buffer = TryUploadStagingBuffer(size, deferred)) {
         return *buffer;
     }
     // Some callers don't recover: the log then says what ended the process.
@@ -1612,6 +1612,11 @@ StagingBufferRef TextureCacheRuntime::UploadStagingBuffer(size_t size, bool defe
     // The texture cache keeps an image for a later try when its upload finds no memory, and knows
     // that by this exception.
     throw std::bad_alloc{};
+}
+
+std::optional<StagingBufferRef> TextureCacheRuntime::TryUploadStagingBuffer(size_t size,
+                                                                          bool deferred) {
+    return staging_buffer_pool.TryRequest(size, MemoryUsage::Upload, deferred);
 }
 
 bool TextureCacheRuntime::IsOutOfMemory(const std::exception_ptr& error) {
@@ -2746,8 +2751,8 @@ bool TextureCacheRuntime::UpscaleWithFsr3(Framebuffer* dst_framebuffer, ImageVie
     if (fsr3_unsupported) {
         return false;
     }
-    // Reversed D32 depth (Fire Emblem, The Duskbloods) or standard D24 depth (Fast Fusion).
-    const auto fsr3_profile = (output_motion || depth.format == PixelFormat::D32_FLOAT)
+    const auto fsr3_profile = VideoCommon::DlssContract::IsUpscalerDepthReversed(
+                                  Settings::GetCurrentProgramID(), depth.format, output_motion)
                                   ? Fsr3Upscaler::Profile::HdrReversedDepth
                                   : Fsr3Upscaler::Profile::HdrStandardDepth;
     if (fsr3_upscaler && fsr3_upscaler->GetProfile() != fsr3_profile) {
@@ -2926,9 +2931,8 @@ bool TextureCacheRuntime::UpscaleWithDlss(Framebuffer* dst_framebuffer, ImageVie
             .motion_vector_scale = {motion_scale[0] * static_cast<f32>(render_size[0]),
                                     motion_scale[1] * static_cast<f32>(render_size[1])},
             .reset = reset,
-            // Reversed D32 depth (Fire Emblem, The Duskbloods) or standard D24 (Fast Fusion), as
-            // in UpscaleWithFsr3.
-            .depth_inverted = (output_motion || depth.format == PixelFormat::D32_FLOAT),
+            .depth_inverted = VideoCommon::DlssContract::IsUpscalerDepthReversed(
+                Settings::GetCurrentProgramID(), depth.format, output_motion),
         });
     } catch (const vk::Exception& exception) {
         LOG_WARNING(Render_Vulkan, "NVIDIA DLSS evaluation unavailable ({}); {}", exception.what(),
@@ -6550,7 +6554,13 @@ VkImageView ImageView::StorageView(Shader::TextureType texture_type,
                 storage_views.emplace();
             auto& view{storage_views->typeless[size_t(texture_type)]};
             if (!view) {
-                auto info = MaxwellToVK::SurfaceFormat(*device, FormatType::Optimal, true, format);
+                // Hosts need not support sRGB storage images, and those that do may encode the
+                // values. Without format lists images aren't mutable.
+                const PixelFormat storage_format{device->IsKhrImageFormatListSupported()
+                                                     ? VideoCore::Surface::StorageImageFormat(format)
+                                                     : format};
+                const auto info = MaxwellToVK::SurfaceFormat(*device, FormatType::Optimal, true,
+                                                             storage_format);
                 view = MakeView(info.format, VK_IMAGE_ASPECT_COLOR_BIT, texture_type);
             }
             return *view;
