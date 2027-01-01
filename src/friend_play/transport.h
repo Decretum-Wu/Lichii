@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include <chrono>
 #include <functional>
 #include <memory>
 #include <optional>
@@ -29,6 +30,12 @@ struct Link {
     std::string receive_key;
     std::optional<Endpoint> direct;
     std::optional<Endpoint> turn;
+    std::vector<Endpoint> candidates{};
+    std::optional<Endpoint> published{};
+    std::optional<std::chrono::steady_clock::time_point> probe_at{};
+    bool supports_candidates{};
+    bool synchronized{};
+    bool source_mismatch{};
 };
 
 struct TurnAccess {
@@ -43,6 +50,9 @@ struct TurnAccess {
 struct Offers {
     std::optional<std::optional<Endpoint>> direct;
     std::optional<std::optional<Endpoint>> turn;
+    std::optional<Endpoint> local{};
+    std::optional<Endpoint> ipv6{};
+    std::optional<Endpoint> mapped{};
 };
 
 struct Stats {
@@ -64,6 +74,7 @@ public:
         std::function<void(const Launch&)> launch;
         std::function<void(EndReason)> failed;
         std::function<bool(u16)> reserve;
+        std::function<void(std::string)> diagnostic{};
     };
 
     // trusted supplies the certificate roots that already verified the API connection.
@@ -73,6 +84,7 @@ public:
     void Stop();
 
     void SetLink(Link link);
+    void SetGameRunning(bool running);
     void Refused(bool direct,
                  bool turn); // The server turned down these offers; wait before retrying
     Offers GetOffers();

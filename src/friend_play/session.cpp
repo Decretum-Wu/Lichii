@@ -17,6 +17,7 @@
 #include "common/httplib.h"
 #include "common/net/ca_store.h"
 #include "friend_play/avatar.h"
+#include "friend_play/direct.h"
 #include "friend_play/session.h"
 #include "friend_play/transport.h"
 #include "friend_play/wire.h"
@@ -252,6 +253,15 @@ class Pair {
     std::mutex mutex;
     std::condition_variable_any wake;
     std::optional<Transport> transport;
+    bool playing{};
+    bool supports_candidates{};
+    bool source_mismatch{};
+    std::optional<Endpoint> published;
+    std::optional<Endpoint> published_ipv6;
+    Clock::time_point next_ipv6{};
+    Clock::time_point next_extras{};
+    Clock::duration best_rtt = Clock::duration::max();
+    Clock::duration server_offset{};
     std::jthread thread;
 
     void Run(std::stop_token token, std::string bearer) {
@@ -274,6 +284,7 @@ class Pair {
                     transport.emplace(
                         Grant{party, admission, api.bearer, room_port, party_relay_only}, service,
                         static_cast<ssl_ctx_st*>(api.http.tls_context()), hooks);
+                    transport->SetGameRunning(playing);
                     if (room_port) {
                         transport->Attached();
                     }
@@ -303,13 +314,40 @@ class Pair {
         if (offers.direct && !party_relay_only) {
             request["candidate"] = ToJson(*offers.direct);
         }
+        if (supports_candidates && Clock::now() >= next_extras) {
+            auto& candidates = request["candidates"] = Json::array();
+            if (offers.local) {
+                candidates.push_back(ToJson(offers.local));
+            }
+            if (offers.mapped) {
+                candidates.push_back(ToJson(offers.mapped));
+            }
+        }
         if (offers.turn) {
             request["turn_candidate"] = ToJson(*offers.turn);
         }
+        const auto sent = Clock::now();
         auto [status, reply] = api.Post("/transport/link", request);
+        if (status == 403 && request.contains("candidates") && !request.at("candidates").empty() &&
+            reply.is_object()) {
+            const auto reason = reply.value("error", "");
+            if (reason == "invalid_candidate" || reason == "source_mismatch" ||
+                reason == "change_limited") {
+                request.erase("candidates");
+                next_extras = Clock::now() + 30s;
+                std::tie(status, reply) = api.Post("/transport/link", request);
+            }
+        }
+        if (status == 200 && request.contains("candidate")) {
+            published = *offers.direct;
+            source_mismatch = false;
+        }
         if (status == 403 && request.size() > proof.size() && reply.is_object()) {
             const auto error = reply.value("error", "");
             const bool limited = error == "change_limited";
+            if (error == "source_mismatch") {
+                source_mismatch = true;
+            }
             transport->Refused(limited || error == "source_mismatch",
                                limited || error == "turn_required");
         }
@@ -323,8 +361,56 @@ class Pair {
         Require(reply.at("transport") == "ice-v1" && reply.at("relay_only") == party_relay_only &&
                 reply.at("room_admission") == room_password &&
                 (!party_relay_only || !reply.contains("candidate")));
-        transport->SetLink({room_password, reply.at("send_key"), reply.at("receive_key"),
-                            ToEndpoint(reply, "candidate"), ToEndpoint(reply, "turn_candidate")});
+        Link next{room_password, reply.at("send_key"), reply.at("receive_key"),
+                  ToEndpoint(reply, "candidate"), ToEndpoint(reply, "turn_candidate")};
+        next.published = published;
+        next.source_mismatch = source_mismatch;
+        supports_candidates = !party_relay_only && reply.contains("candidates");
+        if (supports_candidates) {
+            const auto& candidates = reply.at("candidates");
+            next.supports_candidates = true;
+            next.synchronized = reply.value("peer_candidates_supported", false);
+            if (candidates.is_array() && candidates.size() <= 3) {
+                for (const auto& endpoint : candidates) {
+                    if (endpoint.is_object() && endpoint.contains("ip") &&
+                        endpoint.at("ip").is_string() &&
+                        endpoint.at("ip").get_ref<const std::string&>().size() <= 45 &&
+                        endpoint.contains("port") && endpoint.at("port").is_number_unsigned() &&
+                        endpoint.at("port") >= 1024 && endpoint.at("port") <= 65535) {
+                        next.candidates.push_back({endpoint.at("ip"), endpoint.at("port")});
+                    }
+                }
+            }
+            const auto now = Clock::now();
+            const auto server = reply.value("server_ms", std::int64_t{});
+            const auto probe = reply.value("probe_at_ms", std::int64_t{});
+            if (server > 0 && server < 4'102'444'800'000) {
+                if (now - sent < best_rtt) {
+                    best_rtt = now - sent;
+                    server_offset = (sent + best_rtt / 2).time_since_epoch() -
+                                    std::chrono::milliseconds{server};
+                }
+                if (next.synchronized && probe > 0 && probe <= server + 3000) {
+                    next.probe_at =
+                        Clock::time_point{server_offset + std::chrono::milliseconds{probe}};
+                }
+            }
+        }
+        transport->SetLink(std::move(next));
+        if (supports_candidates && offers.ipv6 && offers.ipv6 != published_ipv6 &&
+            Clock::now() >= next_ipv6) {
+            next_ipv6 = Clock::now() + 30s;
+            Api v6{service};
+            v6.http.set_address_family(AF_INET6);
+            v6.http.set_connection_timeout(1);
+            v6.http.set_max_timeout(1500ms);
+            v6.bearer = api.bearer;
+            Json update = proof;
+            update["candidates"] = Json::array({ToJson(offers.ipv6)});
+            if (v6.Post("/transport/link", update).first == 200) {
+                published_ipv6 = offers.ipv6;
+            }
+        }
         return true;
     }
 
@@ -384,6 +470,13 @@ public:
         std::scoped_lock lock{mutex};
         return transport ? transport->GetStats() : Stats{};
     }
+
+    void SetGameRunning(bool running) {
+        std::scoped_lock lock{mutex};
+        playing = running;
+        if (transport)
+            transport->SetGameRunning(running);
+    }
 };
 
 } // namespace
@@ -416,6 +509,8 @@ struct Session::Impl {
     std::string room_password;
     u16 room_port{};
     bool ready{};
+    bool playing{};
+    unsigned link_number{};
     bool relay_only{};
     Clock::time_point last_reply = Clock::now();
     std::map<std::string, std::unique_ptr<Pair>> pairs;
@@ -891,39 +986,46 @@ struct Session::Impl {
 
     void Connect(const Json& link, const Member& peer, const std::string& self) {
         const auto& id = peer.member_id;
-        Transport::Hooks callbacks{[this, self](const Launch& launch) {
-                                       Queue([this, self, launch] {
-                                           if (current && current->member_id == self) {
-                                               events.launch(launch);
-                                           }
-                                       });
-                                   },
-                                   [this, self, id](EndReason reason) {
-                                       Queue([this, self, id, reason] {
-                                           if (current && current->member_id == self) {
-                                               if (!room_port) {
-                                                   Leave(reason);
-                                               } else if (auto it = pairs.find(id);
-                                                          it != pairs.end()) {
-                                                   Retire(it->second);
-                                                   std::scoped_lock lock{mutex};
-                                                   std::erase_if(peers, [&](const auto& entry) {
-                                                       return entry.second.member_id == id;
-                                                   });
-                                               }
-                                           }
-                                       });
-                                   },
-                                   [this, peer](u16 port) {
-                                       std::scoped_lock lock{mutex};
-                                       if (!used_ports.insert(port).second) {
-                                           return false;
-                                       }
-                                       peers.emplace(port, peer);
-                                       return true;
-                                   }};
-        pairs.emplace(id, std::make_unique<Pair>(service, link, room_password, room_port,
-                                                 std::move(callbacks), api.bearer));
+        Transport::Hooks callbacks{
+            [this, self](const Launch& launch) {
+                Queue([this, self, launch] {
+                    if (current && current->member_id == self) {
+                        events.launch(launch);
+                    }
+                });
+            },
+            [this, self, id](EndReason reason) {
+                Queue([this, self, id, reason] {
+                    if (current && current->member_id == self) {
+                        if (!room_port) {
+                            Leave(reason);
+                        } else if (auto it = pairs.find(id); it != pairs.end()) {
+                            Retire(it->second);
+                            std::scoped_lock lock{mutex};
+                            std::erase_if(peers, [&](const auto& entry) {
+                                return entry.second.member_id == id;
+                            });
+                        }
+                    }
+                });
+            },
+            [this, peer](u16 port) {
+                std::scoped_lock lock{mutex};
+                if (!used_ports.insert(port).second) {
+                    return false;
+                }
+                peers.emplace(port, peer);
+                return true;
+            },
+            [this, number = ++link_number](std::string detail) {
+                Queue([this, message = std::to_string(number) + " " + detail] {
+                    Diagnose("link", message.c_str());
+                });
+            }};
+        auto pair = std::make_unique<Pair>(service, link, room_password, room_port,
+                                           std::move(callbacks), api.bearer);
+        pair->SetGameRunning(playing);
+        pairs.emplace(id, std::move(pair));
     }
 };
 
@@ -933,6 +1035,16 @@ Session::~Session() = default;
 
 void Session::List() {
     impl->Queue([state = impl.get()] { state->List(); });
+}
+
+void Session::SetGameRunning(bool running) {
+    impl->Queue([state = impl.get(), running] {
+        state->playing = running;
+        for (auto& [id, pair] : state->pairs) {
+            if (pair)
+                pair->SetGameRunning(running);
+        }
+    });
 }
 
 void Session::FetchAvatar(std::string lobby_id, std::string member_id) {

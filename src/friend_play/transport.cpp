@@ -16,6 +16,8 @@
 #include <openssl/evp.h>
 #include <openssl/ssl.h>
 
+#include "friend_play/direct.h"
+#include "friend_play/mapping.h"
 #include "friend_play/transport.h"
 
 namespace FriendPlay {
@@ -45,27 +47,32 @@ awaitable<void> Sleep(Clock::duration time) {
 }
 
 BOOST_NOINLINE std::optional<udp::endpoint> First(const error_code& ec,
-                                                  const udp::resolver::results_type& found) {
+                                                  const udp::resolver::results_type& found,
+                                                  bool alternate) {
     if (ec || found.empty()) {
         return std::nullopt;
     }
-    return found.begin()->endpoint();
+    auto it = found.begin();
+    if (alternate && found.size() > 1)
+        ++it;
+    return it->endpoint();
 }
 
 // LLVM 22.1.8 crashed while optimizing this coroutine in a Windows ThinLTO link.
 #ifdef __clang__
 [[clang::optnone]]
 #endif
-awaitable<std::optional<udp::endpoint>> Resolve(std::string host, u16 port) {
+awaitable<std::optional<udp::endpoint>> Resolve(std::string host, u16 port,
+                                                bool alternate = false) {
     udp::resolver resolver{co_await asio::this_coro::executor};
     error_code ec;
     const auto found =
         co_await resolver.async_resolve(udp::v4(), host, std::to_string(port), Catch(ec));
-    co_return First(ec, found);
+    co_return First(ec, found, alternate);
 }
 
 udp::endpoint ToUdp(const Endpoint& endpoint) {
-    return {asio::ip::make_address_v4(endpoint.ip), endpoint.port};
+    return {asio::ip::make_address(endpoint.ip), endpoint.port};
 }
 
 Endpoint FromUdp(const udp::endpoint& endpoint) {
@@ -349,11 +356,25 @@ struct Transport::Impl {
     asio::ssl::context tls{asio::ssl::context::tls_client};
     std::shared_ptr<LocalSocket> game;
     std::shared_ptr<Datagram> direct;
+    std::shared_ptr<Datagram> direct6;
     std::shared_ptr<Allocation> turn;
     std::shared_ptr<WebSocketLink> socket;
     std::optional<Channel> channel;
     Link link;
-    UdpRoute direct_route;
+    LocalNetwork network;
+    DirectPaths paths;
+    DirectRetry retry;
+    std::optional<PortMapping> mapping;
+    Clock::time_point opened_at = Never;
+    Clock::time_point rescan = Never;
+    Clock::time_point overlap_until = Never;
+    std::optional<Endpoint> primary;
+    std::string last_result;
+    Route previous{};
+    bool waiting_publication{};
+    bool attempted{};
+    bool port_varies{};
+    bool address_found{};
     UdpRoute turn_route;
     RouteCheck ws_check;
     bool relay_busy{};
@@ -463,7 +484,7 @@ struct Transport::Impl {
             Spawn(KeepWebSocket());
             Spawn(KeepTurn());
             if (!grant.relay_only) {
-                Spawn(FindAddress());
+                OpenDirect();
             }
         }
         const auto update = [](UdpRoute& route, const std::optional<Endpoint>& peer) {
@@ -471,45 +492,118 @@ struct Transport::Impl {
                 route = {peer, {}};
             }
         };
-        if (!grant.relay_only) {
-            update(direct_route, next.direct);
-        }
         update(turn_route, next.turn);
         link = std::move(next);
+        if (!grant.relay_only) {
+            paths.Update(network, link.direct, link.candidates);
+            if (primary && link.published == primary) {
+                waiting_publication = false;
+            }
+        }
     }
 
     awaitable<std::optional<udp::endpoint>> Server(std::string host, u16 port) {
         if (service.test_udp) {
             co_return udp::endpoint{asio::ip::address_v4::loopback(), service.test_udp};
         }
-        co_return co_await Resolve(std::move(host), port);
+        const bool alternate = port == 443 && host == "stun.cloudflare.com";
+        co_return co_await Resolve(std::move(host), port, alternate);
     }
 
-    awaitable<void> FindAddress() {
-        const auto ip = service.test_interface.empty()
-                            ? asio::ip::address_v4::any()
-                            : asio::ip::make_address_v4(service.test_interface);
-        direct = std::make_shared<Datagram>(udp::socket{io, udp::endpoint{ip, 0}});
-        Spawn(Receive(direct, [this](View data, const udp::endpoint& from) {
-            if (!direct->TakeReply(data, from)) {
+    std::shared_ptr<Datagram> Listen(const asio::ip::address& ip) {
+        error_code ec;
+        udp::socket fd{io};
+        fd.open(ip.is_v4() ? udp::v4() : udp::v6(), ec);
+        if (!ec && ip.is_v6())
+            fd.set_option(asio::ip::v6_only(true), ec);
+        if (!ec)
+            fd.bind({ip, 0}, ec);
+        if (ec)
+            return {};
+        auto receiver = std::make_shared<Datagram>(std::move(fd));
+        Spawn(Receive(receiver, [this, receiver](View data, const udp::endpoint& from) {
+            if ((receiver == direct || receiver == direct6) && !receiver->TakeReply(data, from)) {
                 FromFriend(Route::Direct, data, FromUdp(from));
             }
         }));
-        while (true) {
-            std::optional<Endpoint> address;
-            if (const auto server = co_await Server("stun.cloudflare.com", 3478)) {
-                if (auto reply = co_await direct->Request(*server, Stun::Bind, {});
-                    reply && reply->kind == (Stun::Bind | Stun::Success)) {
-                    address = Stun::DecodeAddress(reply->fields[Stun::MappedAddress]);
-                }
+        return receiver;
+    }
+
+    void OpenDirect() {
+        opened_at = Clock::now();
+        auto selected = service.test_interface.empty() && !service.test_udp ? GetLocalNetwork()
+                                                                            : LocalNetwork{};
+        auto ipv4 = Listen(service.test_interface.empty()
+                               ? asio::ip::address_v4::any()
+                               : asio::ip::make_address_v4(service.test_interface));
+        error_code ec;
+        if (network.ipv6 != selected.ipv6 || !direct6) {
+            if (direct6)
+                direct6->socket.close(ec);
+            direct6 =
+                selected.ipv6.empty() ? nullptr : Listen(asio::ip::make_address_v6(selected.ipv6));
+        }
+        network = std::move(selected);
+        mapping.reset();
+        if (direct)
+            direct->socket.close(ec);
+        direct = std::move(ipv4);
+        if (direct && !network.gateway.empty() && !service.test_skip_mapping) {
+            mapping.emplace(Gateway{network.local, network.gateway},
+                            direct->socket.local_endpoint().port());
+        }
+        primary.reset();
+        attempted = false;
+        port_varies = false;
+        waiting_publication = true;
+        paths = {};
+        {
+            std::scoped_lock lock{mutex};
+            offers.direct.reset();
+            offers.local.reset();
+            offers.ipv6.reset();
+            offers.mapped.reset();
+            if (direct && !network.local.empty() && !network.local.ends_with(".0") &&
+                !network.local.ends_with(".255")) {
+                offers.local = Endpoint{network.local, direct->socket.local_endpoint().port()};
             }
-            {
-                std::scoped_lock lock{mutex};
-                if (address || offers.direct) {
-                    offers.direct = address;
-                }
+            if (direct6) {
+                offers.ipv6 = FromUdp(direct6->socket.local_endpoint());
             }
-            co_await Sleep(address ? 15s : 2s);
+        }
+        Discover();
+    }
+
+    void Discover() {
+        rescan = Clock::now() + 15s;
+        address_found = false;
+        if (direct) {
+            Spawn(FindAddress(direct, 3478));
+            if (!service.test_udp)
+                Spawn(FindAddress(direct, 443));
+        }
+    }
+
+    awaitable<void> FindAddress(std::shared_ptr<Datagram> sender, u16 port) {
+        const auto server = co_await Server("stun.cloudflare.com", port);
+        if (!server || sender != direct)
+            co_return;
+        const auto reply = co_await sender->Request(*server, Stun::Bind, {});
+        if (!reply || sender != direct || reply->kind != (Stun::Bind | Stun::Success))
+            co_return;
+        const auto mapped = reply->fields.find(Stun::MappedAddress);
+        if (mapped == reply->fields.end())
+            co_return;
+        if (const auto address = Stun::DecodeAddress(mapped->second)) {
+            if (address_found) {
+                if (primary != address)
+                    port_varies = true;
+                co_return;
+            }
+            address_found = true;
+            primary = address;
+            std::scoped_lock lock{mutex};
+            offers.direct = address;
         }
     }
 
@@ -683,16 +777,20 @@ struct Transport::Impl {
         Write(socket);
     }
 
-    void SendUdp(Route route, const Bytes& frame) {
-        if (route == Route::Direct && direct && direct_route.peer) {
-            SendTo(direct->socket, frame, ToUdp(*direct_route.peer));
-        } else if (route == Route::Turn && turn && turn->peer == turn_route.peer) {
+    void SendDirect(const Endpoint& peer, View plain) {
+        const auto to = ToUdp(peer);
+        const auto& sender = to.address().is_v4() ? direct : direct6;
+        if (sender && !block_direct)
+            SendTo(sender->socket, channel->Seal(plain), to);
+    }
+
+    void SendTurn(const Bytes& frame) {
+        if (turn && turn->peer == turn_route.peer)
             turn->SendData(frame);
-        }
     }
 
     Route Best(Clock::time_point now) const {
-        if (direct_route.check.Ready(now)) {
+        if (paths.Best(now)) {
             return Route::Direct;
         }
         if (turn_route.check.Ready(now)) {
@@ -702,24 +800,112 @@ struct Transport::Impl {
     }
 
     void Send(View plain) {
-        const auto route = Best(Clock::now());
+        const auto now = Clock::now();
+        const auto route = Best(now);
         if (route == Route::None) {
             return;
         }
         const auto frame = channel->Seal(plain);
-        if (route == Route::WebSocket) {
-            SendWebSocket(frame);
-        } else {
-            SendUdp(route, frame);
+        if (const auto* path = paths.Best(now)) {
+            const auto to = ToUdp(path->peer);
+            const auto& sender = to.address().is_v4() ? direct : direct6;
+            if (sender && !block_direct)
+                SendTo(sender->socket, frame, to);
+            if (previous == Route::Direct && now >= overlap_until)
+                return;
         }
+        if (turn_route.check.Ready(now))
+            SendTurn(frame);
+        else if (socket)
+            SendWebSocket(frame);
     }
 
     bool PreparingTurnRenewal(Clock::time_point now) {
-        if (!turn || !socket || direct_route.check.Ready(now)) {
+        if (!turn || !socket || paths.Best(now)) {
             return false;
         }
         std::scoped_lock lock{mutex};
         return access && now + 2s >= access_renew;
+    }
+
+    void RecordResult(Clock::time_point now) {
+        if (!hooks.diagnostic)
+            return;
+        const auto* best = paths.Best(now);
+        if (!grant.relay_only && !best && (!attempted || paths.Trying(now)))
+            return;
+        const std::string result = grant.relay_only       ? "relay_only"
+                                   : best                 ? PathName(best->kind)
+                                   : link.source_mismatch ? "source_mismatch"
+                                   : !primary             ? "stun_unavailable"
+                                   : !link.direct         ? "no_peer_address"
+                                   : port_varies          ? "mapping_varies"
+                                                          : "no_round_trip";
+        if (result == last_result)
+            return;
+        last_result = result;
+        std::string offered = primary ? "v4" : "";
+        if (link.supports_candidates) {
+            std::scoped_lock lock{mutex};
+            if (offers.local)
+                offered += ",lan";
+            if (offers.ipv6)
+                offered += ",v6";
+            if (offers.mapped)
+                offered += ",mapped";
+        }
+        if (offered.starts_with(','))
+            offered.erase(0, 1);
+        hooks.diagnostic("offered=" + (offered.empty() ? "none" : offered) +
+                         " tried=" + paths.Tried() + " direct=" + result);
+    }
+
+    void CheckDirect(Clock::time_point now) {
+        if (grant.relay_only) {
+            RecordResult(now);
+            return;
+        }
+        if (opened_at == Never) {
+            return;
+        }
+        const auto best = Best(now);
+        if (mapping) {
+            auto offered = mapping->Poll(!retry.Idle());
+            if (offered && primary && offered->ip != primary->ip)
+                offered.reset();
+            std::scoped_lock lock{mutex};
+            offers.mapped = std::move(offered);
+        }
+        if (best == Route::Direct) {
+            if (previous != Route::Direct)
+                overlap_until = now + 300ms;
+            retry.Connected();
+        } else {
+            if (previous == Route::Direct || (previous != Route::None && best == Route::None)) {
+                retry.Lost(now);
+                rescan = now;
+                if (!service.test_udp && service.test_interface.empty() &&
+                    network != GetLocalNetwork()) {
+                    OpenDirect();
+                }
+            }
+            if ((!waiting_publication || now - opened_at > 5s) &&
+                (!link.probe_at || now >= *link.probe_at) &&
+                (link.direct || !link.candidates.empty() || now - opened_at > 5s)) {
+                const auto action = retry.Poll(now, link.synchronized && link.probe_at.has_value());
+                if (action == DirectRetry::Action::Reopen) {
+                    OpenDirect();
+                } else if (action == DirectRetry::Action::Probe) {
+                    attempted = true;
+                    paths.Start(now);
+                    if (now >= rescan)
+                        Discover();
+                }
+            }
+        }
+        previous = best;
+        paths.Tick(now, [this](const Endpoint& peer, View data) { SendDirect(peer, data); });
+        RecordResult(now);
     }
 
     awaitable<void> Heartbeat() {
@@ -732,16 +918,11 @@ struct Transport::Impl {
                 socket->Close();
             }
             const bool renewing = PreparingTurnRenewal(now);
-            for (const auto route : {Route::Direct, Route::Turn}) {
-                if (route == Route::Turn && renewing && ws_check.confirmed != Never &&
-                    now - ws_check.confirmed < 2s) {
-                    continue;
-                }
-                auto& path = route == Route::Direct ? direct_route : turn_route;
-                if (path.peer) {
-                    if (const auto probe = path.check.Probe(now)) {
-                        SendUdp(route, channel->Seal(*probe));
-                    }
+            CheckDirect(now);
+            if (turn_route.peer &&
+                !(renewing && ws_check.confirmed != Never && now - ws_check.confirmed < 2s)) {
+                if (const auto probe = turn_route.check.Probe(now)) {
+                    SendTurn(channel->Seal(*probe));
                 }
             }
             const auto route = Best(now);
@@ -760,9 +941,11 @@ struct Transport::Impl {
             if (handshake.Complete()) {
                 // Give the better routes time to come up before the game starts on a slower one.
                 const auto waited = now - linked_at;
-                if (grant.room_port &&
-                    (route == Route::Direct || (route == Route::Turn && waited > 3s) ||
-                     (route == Route::WebSocket && waited > 8s))) {
+                if (grant.room_port && (route == Route::Direct ||
+                                        (route == Route::Turn && waited > 3s &&
+                                         (grant.relay_only || !link.synchronized ||
+                                          (attempted && !paths.Trying(now)) || waited > 7s)) ||
+                                        (route == Route::WebSocket && waited > 8s))) {
                     Start();
                 }
             } else {
@@ -775,15 +958,17 @@ struct Transport::Impl {
             {
                 std::scoped_lock lock{mutex};
                 stats.route = handshake.Complete() ? route : Route::None;
-                const auto& check = route == Route::Direct ? direct_route.check
-                                    : route == Route::Turn ? turn_route.check
-                                                           : ws_check;
-                stats.ping_ms = stats.route != Route::None && check.confirmed != Never &&
+                const auto& check = route == Route::Turn ? turn_route.check : ws_check;
+                stats.ping_ms = stats.route == Route::Direct ? paths.Best(now)->ping
+                                : stats.route != Route::None && check.confirmed != Never &&
                                         now - check.confirmed < 3s
                                     ? check.ping
                                     : std::nullopt;
             }
-            timer.expires_after(50ms);
+            auto deadline = now + 50ms;
+            if (link.probe_at && *link.probe_at > now)
+                deadline = std::min(deadline, *link.probe_at);
+            timer.expires_at(deadline);
             error_code ec;
             co_await timer.async_wait(Catch(ec));
         }
@@ -838,13 +1023,14 @@ struct Transport::Impl {
 
     void FromFriend(Route route, View frame, const Endpoint& from) {
         if (frame.size() > MaxFrame ||
-            (route == Route::Direct && (from != direct_route.peer || block_direct)) ||
+            (route == Route::Direct && (grant.relay_only || block_direct)) ||
             (route == Route::Turn && from != turn_route.peer)) {
             return;
         }
         const auto [status, body] = channel->Open(frame);
         if (status != Channel::Status::Ok) {
-            if (status == Channel::Status::Unreadable) {
+            if (status == Channel::Status::Unreadable &&
+                (route != Route::Direct || paths.Listed(from))) {
                 std::scoped_lock lock{mutex};
                 ++stats.unreadable;
             }
@@ -859,10 +1045,15 @@ struct Transport::Impl {
         }
         const auto now = Clock::now();
         const u8 type = body.front();
+        if (route == Route::Direct) {
+            paths.Authenticated(from, body, now, [this](const Endpoint& peer, View data) {
+                SendDirect(peer, data);
+            });
+            if (type == '?' || type == '!')
+                return;
+        }
         if ((type == '?' || type == '!') && body.size() == 9) {
-            auto& check = route == Route::Direct ? direct_route.check
-                          : route == Route::Turn ? turn_route.check
-                                                 : ws_check;
+            auto& check = route == Route::Turn ? turn_route.check : ws_check;
             check.authenticated = true;
             if (type == '?') {
                 check.seen = now;
@@ -874,7 +1065,7 @@ struct Transport::Impl {
                 if (route == Route::WebSocket) {
                     SendWebSocket(channel->Seal(answer));
                 } else {
-                    SendUdp(route, channel->Seal(answer));
+                    SendTurn(channel->Seal(answer));
                 }
             } else {
                 check.Confirm(GetBE(View{body}.subspan(1)), now);
@@ -937,6 +1128,14 @@ void Transport::Stop() {
 void Transport::SetLink(Link link) {
     asio::post(impl->io, [state = impl.get(), link = std::move(link)]() mutable {
         state->SetLink(std::move(link));
+    });
+}
+
+void Transport::SetGameRunning(bool running) {
+    asio::post(impl->io, [state = impl.get(), running] {
+        if (running && !state->retry.Idle())
+            state->paths.Stop();
+        state->retry.SetPlaying(running);
     });
 }
 

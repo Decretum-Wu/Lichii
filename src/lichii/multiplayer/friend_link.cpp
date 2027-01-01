@@ -37,7 +37,9 @@ void LogFailure(const char* phase, const char* category, int status) {
     }
     const auto time = QDateTime::currentDateTimeUtc().toString(Qt::ISODate).toStdString();
     log.write(QByteArray::fromStdString(
-        fmt::format("{} {}: {} (HTTP status: {})\n", time, phase, category, status)));
+        std::string_view{phase} == "link"
+            ? fmt::format("{} link: {}\n", time, category)
+            : fmt::format("{} {}: {} (HTTP status: {})\n", time, phase, category, status)));
 }
 
 Common::UUID Profile() {
@@ -351,6 +353,7 @@ void Controller::SignIn() {
     state = State::SigningIn;
     dialog->SignIn(true);
     session = std::make_unique<FriendPlay::Session>(Events());
+    session->SetGameRunning(playing);
     timer.start(250);
 }
 
@@ -711,10 +714,14 @@ void Controller::StartGame() {
         return;
     }
     playing = true;
+    session->SetGameRunning(true);
     dialog->SetPlaying(true);
 }
 
 void Controller::GameStopped() {
+    if (session) {
+        session->SetGameRunning(false);
+    }
     if (playing && state == State::Playing) {
         playing = false;
         dialog->SetPlaying(false);

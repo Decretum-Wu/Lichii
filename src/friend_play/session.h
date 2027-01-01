@@ -122,6 +122,7 @@ struct Service {
     std::uint16_t test_udp{};     // Tests only: STUN and TURN on 127.0.0.1
     std::string test_interface{}; // Tests only: address for the direct socket
     std::function<void(Transport&)> test_hook{}; // Tests only: runs about once a second
+    bool test_skip_mapping{};
 };
 
 // One Discord sign-in, at most one active lobby at a time.
@@ -139,6 +140,7 @@ public:
     // None of these block. Calls that don't fit the current state are ignored.
     void List();
     void FetchAvatar(std::string lobby_id, std::string member_id);
+    void SetGameRunning(bool running);
     void Create(Room room, Player player);
     void Join(std::string lobby_id, Player player);
     void Leave();
