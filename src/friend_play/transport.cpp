@@ -43,15 +43,24 @@ awaitable<void> Sleep(Clock::duration time) {
     co_await timer.async_wait(Catch(ec));
 }
 
+BOOST_NOINLINE std::optional<udp::endpoint> First(const error_code& ec,
+                                                  const udp::resolver::results_type& found) {
+    if (ec || found.empty()) {
+        return std::nullopt;
+    }
+    return found.begin()->endpoint();
+}
+
+// LLVM 22.1.8 crashed while optimizing this coroutine in a Windows ThinLTO link.
+#ifdef __clang__
+[[clang::optnone]]
+#endif
 awaitable<std::optional<udp::endpoint>> Resolve(std::string host, u16 port) {
     udp::resolver resolver{co_await asio::this_coro::executor};
     error_code ec;
     const auto found =
         co_await resolver.async_resolve(udp::v4(), host, std::to_string(port), Catch(ec));
-    if (ec || found.empty()) {
-        co_return std::nullopt;
-    }
-    co_return found.begin()->endpoint();
+    co_return First(ec, found);
 }
 
 udp::endpoint ToUdp(const Endpoint& endpoint) {
