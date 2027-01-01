@@ -595,6 +595,16 @@ if (ENABLE_LIBUSB)
     target_sources(tests PRIVATE input_common/gc_adapter.cpp)
 endif()
 
+if (MSVC AND TARGET usb)
+    # Includes libusb's WinUSB backend to stand in for Windows' device lists.
+    add_executable(libusb_windows_enumeration_tests input_common/libusb_windows_enumeration.c)
+    target_include_directories(libusb_windows_enumeration_tests PRIVATE
+        $<TARGET_PROPERTY:usb,INCLUDE_DIRECTORIES>)
+    target_compile_options(libusb_windows_enumeration_tests PRIVATE /w)
+    target_link_libraries(libusb_windows_enumeration_tests PRIVATE usb)
+    add_test(NAME libusb_windows_enumeration_tests COMMAND libusb_windows_enumeration_tests)
+endif()
+
 add_executable(room_enet_tests core/room_enet.cpp)
 target_link_libraries(room_enet_tests PRIVATE enet::enet Catch2::Catch2WithMain ${PLATFORM_LIBRARIES})
 if (SOLARIS)
