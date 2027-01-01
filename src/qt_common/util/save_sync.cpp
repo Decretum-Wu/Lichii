@@ -621,14 +621,15 @@ public:
 
     /// Makes the save at the place the one here, and keeps the one that is here now.
     Error Take(const Item& item, const Decision& decision, const Head& head) {
-        Backups::Version version;
-        if (auto error = Fetch(item, head, version)) {
-            return error;
-        }
+        // First, since a new backup can push out the version that comes down.
         if (decision.state == State::TwoVersions && !item.here.contents.empty()) {
             if (auto error = KeepOurs(item)) {
                 return error;
             }
+        }
+        Backups::Version version;
+        if (auto error = Fetch(item, head, version)) {
+            return error;
         }
         if (context.stop.stop_requested()) {
             return {Problem::Cancelled};
