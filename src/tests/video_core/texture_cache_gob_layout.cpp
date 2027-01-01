@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cstdlib>
 #include <cstring>
 #include <deque>
@@ -42,6 +43,7 @@
 #include "video_core/texture_cache/descriptor_table.h"
 #include "video_core/texture_cache/texture_cache.h"
 #include "video_core/textures/decoders.h"
+#include "video_core/textures/workers.h"
 
 namespace {
 
@@ -841,6 +843,26 @@ struct TextureCacheTestAccess {
     template <class C>
     static void BlockDecoder(C& cache, std::latch& release) {
         cache.texture_decode_worker.QueueWork([&release] { release.wait(); });
+    }
+    /// Returns once the decode's row jobs run.
+    template <class C>
+    static void StartDecode(C& cache, ImageId id, const ImageInfo& info, size_t out_size) {
+        const BufferImageCopy copy{
+            .buffer_row_length = info.size.width,
+            .buffer_image_height = info.size.height,
+            .image_subresource = {.base_level = 0, .base_layer = 0, .num_layers = 1},
+            .image_extent = info.size,
+        };
+        auto decode = std::make_unique<AsyncDecodeContext>();
+        decode->image_id = id;
+        auto* const context = decode.get();
+        cache.async_decodes.push_back(std::move(decode));
+        cache.ScheduleAsyncDecode(context, out_size, {copy}, info,
+                                  std::vector<u8>(CalculateGuestSizeInBytes(info)));
+        while (Tegra::Texture::GetThreadWorkers().WaitForRequestsFor(std::chrono::nanoseconds{0})) {
+            REQUIRE_FALSE(context->complete);
+            std::this_thread::yield();
+        }
     }
     template <class C>
     static void WaitForDecodes(C& cache) {
@@ -1958,6 +1980,28 @@ TEST_CASE("Async texture allocation failure retires without uploading",
     CHECK_FALSE(True(Access::Image(cache, id).flags & ImageFlagBits::IsDecoding));
     const bool retry = target != id && Access::Image(cache, id).gpu_addr == 0x100000;
     CHECK(True(Access::Image(cache, id).flags & ImageFlagBits::CpuModified) == retry);
+}
+
+// Freed with the cache, the buffer of this size went back to the system at once, and the row jobs
+// still compressing into it crashed.
+TEST_CASE("Destroying the texture cache waits for the decode that is running",
+          "[video_core][texture_cache][async_decode_teardown]") {
+    Settings::SetAstcRecompressionOverride(Settings::AstcRecompression::Bc3);
+    SCOPE_EXIT {
+        Settings::SetAstcRecompressionOverride(std::nullopt);
+    };
+    Fixture f;
+    auto info = MakeInfo();
+    info.format = VideoCore::Surface::PixelFormat::ASTC_2D_4X4_UNORM;
+    info.size = {4, 4, 1};
+    const auto id = Access::Insert(*f.cache, info, 0x100000, 0x10000);
+    info.size = {4096, 4096, 1};
+    const size_t out_size = VideoCommon::CalculateConvertedSizeBytes(info);
+    REQUIRE(out_size == 4096 * 4096);
+    Access::StartDecode(*f.cache, id, info, out_size);
+    f.cache.reset();
+    // Every row job is done: none is left to use what the cache owned.
+    CHECK(Tegra::Texture::GetThreadWorkers().WaitForRequestsFor(std::chrono::nanoseconds{0}));
 }
 
 TEST_CASE("A plain texture array uploads only the layers that are dirty",
