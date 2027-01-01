@@ -60,6 +60,7 @@
 #include "lichii/recommended_settings_dialog.h"
 #include "lichii/game/console_badge.h"
 #include "lichii/save_manager.h"
+#include "lichii/save_sync_manager.h"
 #include "lichii/saves_page.h"
 #include "lichii/save_recovery_dialog.h"
 #include "lichii/settings_transfer_dialog.h"
@@ -818,6 +819,7 @@ MainWindow::MainWindow(bool has_broken_vulkan)
     // The config decides which NAND holds the users, so they are read again now that it is loaded.
     QtCommon::system->GetProfileManager().ResetUserSaveFile();
     save_manager->Start();
+    save_sync->Start();
     SaveRecoveryDialog::Run(this);
 
     if (Settings::values.use_dev_keys.GetValue()) {
@@ -1462,6 +1464,34 @@ void MainWindow::InitializeWidgets() {
         }
         return games;
     };
+    save_sync = new SaveSyncManager(this);
+    connect(save_manager, &SaveManager::PlayBackupFinished, save_sync,
+            [this](const QtCommon::SaveBackups::PlayReport&, bool before) {
+                if (!before && !save_manager->IsPlaying()) {
+                    save_sync_after_game = true;
+                    save_sync->Sync(QtCommon::SaveSync::Direction::Up);
+                }
+            });
+    connect(save_sync, &SaveSyncManager::Finished, this,
+            [this](const QtCommon::SaveSync::Error& error, const QStringList& waiting) {
+                if (!std::exchange(save_sync_after_game, false) || !isVisible()) {
+                    return;
+                }
+                if (error && error.problem != QtCommon::SaveSync::Problem::Cancelled) {
+                    save_notice->ShowSaveSync(this, tr("Your save is on this PC and goes up later. %1")
+                                                        .arg(SaveSyncManager::Explain(error)));
+                } else if (!waiting.isEmpty()) {
+                    save_notice->ShowSaveSync(
+                        this, tr("There are two versions of your save of %1. Choose one in Settings, "
+                                 "Saves, Sync.")
+                                  .arg(waiting.first()));
+                }
+            });
+    connect(save_sync, &SaveSyncManager::Idle, this, [this] {
+        if (close_pending) {
+            close();
+        }
+    });
     save_line_timer.setSingleShot(true);
     save_line_timer.setInterval(150);
     connect(&save_line_timer, &QTimer::timeout, this, &MainWindow::UpdateSaveLine);
@@ -3806,6 +3836,10 @@ void MainWindow::BootGame(const QString& filename, Service::AM::FrontendAppletPa
                               device < vk_device_records.size() ? vk_device_records[device].name
                                                                 : std::string{});
     }
+    if (!save_sync->BeforePlay(this, title_id) || close_pending) {
+        bug_reporter->ClearGame();
+        return;
+    }
     save_warning.clear();
     if (const auto reason = save_manager->BeginPlay(title_id); !reason.isEmpty()) {
         bug_reporter->ClearGame();
@@ -3819,6 +3853,7 @@ void MainWindow::BootGame(const QString& filename, Service::AM::FrontendAppletPa
     if (!LoadROM(filename, params)) {
         bug_reporter->ClearGame();
         save_manager->AbortPlay();
+        save_sync->Sync(QtCommon::SaveSync::Direction::Up);
         LOG_ERROR(Frontend, "Core load failed: elapsed_ms={}", load_timer.elapsed());
         return;
     }
@@ -9543,6 +9578,21 @@ void MainWindow::closeEvent(QCloseEvent* event) {
                                                this, tr("Backing up your save…"));
             QTimer::singleShot(30000, save_manager, &SaveManager::Cancel);
         }
+        return;
+    }
+    if (save_sync->IsBusy() && !save_sync_given_up) {
+        LOG_INFO(Frontend, "Waiting for the save sync before closing");
+        event->ignore();
+        if (!shutdown_dialog) {
+            shutdown_dialog =
+                new Spotlight::StoppingOverlay(render_window, tr("Lichii closes when it is done"),
+                                               this, tr("Syncing your saves…"));
+        }
+        // What is left goes up the next time.
+        QTimer::singleShot(15000, this, [this] {
+            save_sync_given_up = true;
+            close();
+        });
         return;
     }
     LOG_INFO(Frontend, "Closing frontend after emulation cleanup");

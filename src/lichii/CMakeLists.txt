@@ -301,6 +301,8 @@ add_executable(lichii
     shader_warm_dialog.h shader_warm_dialog.cpp
     recommended_settings_dialog.h recommended_settings_dialog.cpp
     save_manager.h save_manager.cpp
+    save_sync_manager.h save_sync_manager.cpp
+    save_sync_page.h save_sync_page.cpp
     saves_page.h saves_page.cpp
     saves_widgets.h saves_widgets.cpp
     save_recovery_dialog.h save_recovery_dialog.cpp

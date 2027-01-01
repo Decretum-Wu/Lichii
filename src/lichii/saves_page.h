@@ -7,6 +7,7 @@
 #include <memory>
 #include <optional>
 #include <set>
+#include <stop_token>
 #include <string>
 #include <vector>
 
@@ -14,6 +15,7 @@
 #include <QWidget>
 
 #include "lichii/save_manager.h"
+#include "lichii/save_sync_page.h"
 #include "qt_common/util/save_backups.h"
 
 namespace Spotlight {
@@ -25,6 +27,7 @@ class GameListSearchField;
 class QAbstractButton;
 class QGridLayout;
 class QLabel;
+class QTemporaryDir;
 class QVBoxLayout;
 
 namespace QtCommon::ConsoleSaves {
@@ -51,6 +54,7 @@ class SavesList final : public QWidget {
 
 public:
     explicit SavesList(QWidget* parent = nullptr);
+    ~SavesList() override;
 
     /// The words that the search of the settings finds this list by.
     QString SearchText() const;
@@ -82,6 +86,13 @@ private:
     /// Takes in a backup from a modified console. Each step asks what the backup doesn't say, and
     /// starts the next one.
     void BringIn();
+    /// The same from a server to which JKSV uploads its backups.
+    void AskServer();
+    void ChooseGameThere();
+    void ChooseBackupThere(const std::string& folder, const QString& game);
+    void GetBackup(const std::string& path, s64 saved);
+    void ShowNothingThere();
+    void ShowServerProblem(const QtCommon::SaveSync::RemoteError& error);
     void ReadIncoming(const QtCommon::ConsoleSaves::Found& found);
     void ChooseGame(const Incoming& backup);
     void ChooseProfile(const Incoming& backup, u64 title_id, bool shared);
@@ -89,6 +100,11 @@ private:
     void Replace(const Incoming& backup, const SaveState& now);
     /// Runs one step in the background, with `text` on the button.
     void Work(const QString& text, std::function<void()> work, std::function<void()> done);
+    /// The same for a step that waits for a server. It holds up no backup, and can be stopped.
+    void WorkOnline(const QString& text, std::function<void(std::stop_token)> work,
+                    std::function<void()> done);
+    /// Shows the button as busy. Returns what ends that and goes on with `done`.
+    std::function<void()> Begin(const QString& text, std::function<void()> done);
 
     std::vector<Profile> profiles;
     std::vector<SaveState> saves;
@@ -104,6 +120,12 @@ private:
     bool working = false;
     QString result;
     bool result_good = true;
+    /// Until Lichii's settings close.
+    SaveSyncPage::Server server;
+    /// Holds the backup that came from the server while it is brought in.
+    std::shared_ptr<QTemporaryDir> received;
+    /// Stops what waits for the server.
+    std::stop_source online{std::nostopstate};
     /// The save that was opened with the keyboard, to go back to.
     QString next_focus;
 

@@ -23,6 +23,7 @@
 #include <QShortcut>
 #include <QStorageInfo>
 #include <QStyle>
+#include <QTemporaryDir>
 #include <QUrl>
 #include <QVBoxLayout>
 
@@ -37,6 +38,7 @@
 #include "lichii/game/search_field.h"
 #include "lichii/save_manager.h"
 #include "lichii/save_recovery_dialog.h"
+#include "lichii/save_sync_manager.h"
 #include "lichii/saves_page.h"
 #include "lichii/saves_widgets.h"
 #include "lichii/spotlight/big_picture.h"
@@ -48,11 +50,13 @@
 #include "qt_common/config/uisettings.h"
 #include "qt_common/qt_common.h"
 #include "qt_common/util/console_saves.h"
+#include "qt_common/util/save_webdav.h"
 
 namespace Backups = QtCommon::SaveBackups;
 namespace Color = Spotlight::Color;
 namespace Console = QtCommon::ConsoleSaves;
 namespace Files = FrontendCommon::SaveFiles;
+namespace Sync = QtCommon::SaveSync;
 namespace fs = std::filesystem;
 using Backups::ErrorCode;
 using Backups::Kind;
@@ -108,6 +112,8 @@ QString KindName(const Backups::Version& version) {
         return SaveDetails::tr("Before you restored");
     case Kind::BeforeDelete:
         return SaveDetails::tr("Before you deleted the save");
+    case Kind::Synced:
+        return SaveDetails::tr("Synced with another PC");
     case Kind::Manual:
         break;
     }
@@ -509,6 +515,11 @@ QString ToolName(Console::Tool tool) {
     return tool == Console::Tool::Jksv         ? QStringLiteral("JKSV")
            : tool == Console::Tool::Checkpoint ? QStringLiteral("Checkpoint")
                                                : QString{};
+}
+
+std::unique_ptr<Sync::WebDavFolder> OpenServer(const SaveSyncPage::Server& server) {
+    return Sync::OpenWebDavFolder(QUrl(server.address), server.user,
+                                  [password = server.password] { return std::optional{password}; });
 }
 
 /// Asks before it removes old backups, and then calls `after`.
@@ -973,23 +984,35 @@ void SavesList::BackUpAll() {
         });
 }
 
-void SavesList::Work(const QString& text, std::function<void()> work, std::function<void()> done) {
+SavesList::~SavesList() {
+    online.request_stop();
+}
+
+std::function<void()> SavesList::Begin(const QString& text, std::function<void()> done) {
     working = true;
     result.clear();
     bring_in->setText(text);
     PlaceTools();
     Rebuild();
-    SaveManager::Instance()->Run(std::move(work),
-                                 [self = QPointer<SavesList>{this}, done = std::move(done)] {
-                                     if (!self) {
-                                         return;
-                                     }
-                                     self->working = false;
-                                     self->bring_in->setText(tr("Bring a save in"));
-                                     self->PlaceTools();
-                                     self->Load();
-                                     done();
-                                 });
+    return [self = QPointer<SavesList>{this}, done = std::move(done)] {
+        if (!self) {
+            return;
+        }
+        self->working = false;
+        self->bring_in->setText(tr("Bring a save in"));
+        self->PlaceTools();
+        self->Load();
+        done();
+    };
+}
+
+void SavesList::Work(const QString& text, std::function<void()> work, std::function<void()> done) {
+    SaveManager::Instance()->Run(std::move(work), Begin(text, std::move(done)));
+}
+
+void SavesList::WorkOnline(const QString& text, std::function<void(std::stop_token)> work,
+                           std::function<void()> done) {
+    online = SaveSyncManager::Instance()->Do(std::move(work), Begin(text, std::move(done)));
 }
 
 void SavesList::BringIn() {
@@ -998,10 +1021,16 @@ void SavesList::BringIn() {
                    .tint = Color::Accent(),
                    .title = tr("Bring a save in"),
                    .text = tr("From a modified Switch, as a backup that JKSV or Checkpoint made. "
-                              "Choose the SD card to see all of them, or one backup."),
+                              "Choose the SD card to see all of them, or one backup. If JKSV "
+                              "uploads to your own server, Lichii can get them there."),
                    .safe = tr("Nothing changes until you have seen what gets replaced."),
-                   .choices = {tr("SD card or folder"), tr("ZIP file"), tr("Cancel")},
+                   .choices = {tr("SD card or folder"), tr("ZIP file"), tr("Server"),
+                               tr("Cancel")},
                    .width = 480});
+    if (picked == 2) {
+        AskServer();
+        return;
+    }
     QString place;
     if (picked == 0) {
         place = QtCommon::FilePicker::GetExistingDirectory(
@@ -1055,6 +1084,206 @@ void SavesList::BringIn() {
             if (index >= 0) {
                 ReadIncoming((*found)[static_cast<std::size_t>(index)]);
             }
+        });
+}
+
+void SavesList::AskServer() {
+    const auto& sync = SaveSyncManager::Instance()->Current();
+    if (server.address.isEmpty() && sync.kind == Sync::PlaceKind::WebDav) {
+        server.address = QString::fromStdString(sync.address);
+        server.user = QString::fromStdString(sync.user);
+    }
+    if (SaveSyncPage::AskServer(
+            this, tr("Where does JKSV upload to?"),
+            tr("Use the address, the name and the password that JKSV has in webdav.json on the SD "
+               "card. The folder after “basepath” belongs at the end of the address."),
+            false, server)) {
+        ChooseGameThere();
+    }
+}
+
+void SavesList::ShowServerProblem(const Sync::RemoteError& error) {
+    if (Ask(this, {.icon = QStringLiteral("warning-circle"),
+                   .tint = Color::Warning(),
+                   .title = tr("Lichii can't get the backups"),
+                   .text = SaveSyncManager::Explain({.problem = error.problem,
+                                                     .detail = error.detail}),
+                   .safe = tr("None of your saves changed."),
+                   .choices = {tr("Try again"), tr("Cancel")}}) == 0) {
+        AskServer();
+    }
+}
+
+void SavesList::ChooseGameThere() {
+    struct Listed {
+        Sync::RemoteError error;
+        std::string root;
+        std::vector<std::string> folders;
+    };
+    const auto listed = std::make_shared<Listed>();
+    WorkOnline(
+        tr("Looking for saves…"),
+        [listed, login = server](std::stop_token stop) {
+            const auto place = OpenServer(login);
+            listed->error = place->ListFolders({}, listed->folders, stop);
+            const auto jksv = std::ranges::find_if(listed->folders, [](const std::string& name) {
+                return QString::fromStdString(name).compare(QLatin1String("JKSV"),
+                                                            Qt::CaseInsensitive) == 0;
+            });
+            if (!listed->error && jksv != listed->folders.end()) {
+                listed->root = *jksv + "/";
+                listed->error = place->ListFolders(std::string{*jksv}, listed->folders, stop);
+            }
+        },
+        [this, listed] {
+            if (listed->error) {
+                ShowServerProblem(listed->error);
+                return;
+            }
+            std::erase(listed->folders, "_TRASH_");
+            if (listed->folders.empty()) {
+                ShowNothingThere();
+                return;
+            }
+            auto* const manager = SaveManager::Instance();
+            const auto library = manager->list_library ? manager->list_library()
+                                                       : std::map<u64, SaveManager::Game>{};
+            struct There {
+                std::string folder;
+                Choice choice;
+                bool in_library = false;
+            };
+            std::vector<There> games;
+            for (const auto& folder : listed->folders) {
+                const auto game = std::ranges::find_if(library, [&folder](const auto& known) {
+                    return Console::IsSameName(known.second.name.toStdString(), folder);
+                });
+                const bool known = game != library.end();
+                games.push_back({folder,
+                                 {known ? game->second.name : QString::fromStdString(folder),
+                                  known ? game->second.console : tr("Not in your library"),
+                                  known ? game->second.icon : QPixmap{}},
+                                 known});
+            }
+            std::ranges::sort(games, [](const There& a, const There& b) {
+                return a.in_library != b.in_library
+                           ? a.in_library
+                           : a.choice.name.localeAwareCompare(b.choice.name) < 0;
+            });
+            std::vector<Choice> choices;
+            for (const auto& game : games) {
+                choices.push_back(game.choice);
+            }
+            const int index = Pick(this,
+                                   {.title = tr("Which game do you want the save of?"),
+                                    .text = tr("%n game(s) on the server.", nullptr,
+                                               static_cast<int>(games.size()))},
+                                   choices);
+            if (index >= 0) {
+                const auto& game = games[static_cast<std::size_t>(index)];
+                ChooseBackupThere(listed->root + game.folder, game.choice.name);
+            }
+        });
+}
+
+void SavesList::ShowNothingThere() {
+    if (Ask(this, {.icon = QStringLiteral("info"),
+                   .tint = Color::Info(),
+                   .title = tr("No saves there"),
+                   .text = tr("Lichii found no backups from JKSV in this folder on the server."),
+                   .choices = {tr("Try again"), tr("Cancel")}}) == 0) {
+        AskServer();
+    }
+}
+
+void SavesList::ChooseBackupThere(const std::string& folder, const QString& game) {
+    const auto files = std::make_shared<std::vector<Sync::RemoteFile>>();
+    const auto error = std::make_shared<Sync::RemoteError>();
+    WorkOnline(
+        tr("Looking for saves…"),
+        [=, login = server](std::stop_token stop) {
+            *error = OpenServer(login)->List(folder, *files, stop);
+        },
+        [=, this] {
+            if (*error) {
+                ShowServerProblem(*error);
+                return;
+            }
+            std::erase_if(*files, [](const Sync::RemoteFile& file) {
+                return !QString::fromStdString(file.name)
+                            .endsWith(QLatin1String(".zip"), Qt::CaseInsensitive);
+            });
+            if (files->empty()) {
+                ShowNothingThere();
+                return;
+            }
+            std::ranges::stable_sort(*files, std::greater{}, &Sync::RemoteFile::modified);
+            std::size_t index = 0;
+            if (files->size() > 1) {
+                std::vector<Choice> choices;
+                for (const auto& file : *files) {
+                    QStringList about{file.modified
+                                          ? tr("Uploaded %1").arg(SaveText::Within(file.modified))
+                                          : QString{},
+                                      SaveText::Size(file.size)};
+                    about.removeAll(QString{});
+                    choices.push_back({QString::fromStdString(file.name).chopped(4),
+                                       about.join(QStringLiteral(" · ")),
+                                       {}});
+                }
+                const int picked =
+                    Pick(this,
+                         {.title = tr("Which save do you want?"),
+                          .text = tr("%n backup(s) of %1, the newest first.", nullptr,
+                                     static_cast<int>(files->size()))
+                                      .arg(game)},
+                         choices);
+                if (picked < 0) {
+                    return;
+                }
+                index = static_cast<std::size_t>(picked);
+            }
+            const auto& file = (*files)[index];
+            GetBackup(folder + "/" + file.name, file.modified);
+        });
+}
+
+void SavesList::GetBackup(const std::string& path, s64 saved) {
+    received = std::make_shared<QTemporaryDir>();
+    const auto parts = QString::fromStdString(path).split(QLatin1Char('/'));
+    const auto game = parts[parts.size() - 2];
+    // Names on the server can have characters that a file here can't.
+    static const QRegularExpression Unusable(QStringLiteral("[<>:\"/\\\\|?*\\x00-\\x1f]"));
+    auto name = parts.last();
+    name.replace(Unusable, QStringLiteral("_"));
+    const auto received_file = received->filePath(name);
+    const auto file = Files::FromUtf8(received_file.toStdString());
+    const auto error = std::make_shared<Sync::RemoteError>();
+    const auto found = std::make_shared<Console::Found>();
+    WorkOnline(
+        tr("Getting the backup…"),
+        [=, login = server, holder = received](std::stop_token stop) {
+            *error = OpenServer(login)->Get(path, file, stop);
+            if (*error) {
+                return;
+            }
+            if (QFile copy(received_file); saved && copy.open(QIODevice::ReadWrite)) {
+                copy.setFileTime(QDateTime::fromMSecsSinceEpoch(saved),
+                                 QFileDevice::FileModificationTime);
+            }
+            *found = Console::Find(file).front();
+            found->tool = Console::Tool::Jksv;
+            found->game_folder = game.toStdString();
+            if (!found->title_id) {
+                found->title_id = Console::ParseTitle(found->game_folder);
+            }
+        },
+        [=, this] {
+            if (*error) {
+                ShowServerProblem(*error);
+                return;
+            }
+            ReadIncoming(*found);
         });
 }
 
@@ -1244,7 +1473,8 @@ void SavesList::Replace(const Incoming& backup, const SaveState& now) {
     const auto outcome = std::make_shared<Backups::Outcome>();
     Work(
         tr("Bringing it in…"),
-        [=, folders = SaveManager::Folders(), keep = SaveManager::VersionsToKeep()] {
+        [=, holder = received, folders = SaveManager::Folders(),
+         keep = SaveManager::VersionsToKeep()] {
             *outcome = Console::Import(folders, now.save, *backup, keep);
             // Also when the page is closed by then.
             QMetaObject::invokeMethod(SaveManager::Instance(), &SaveManager::Changed,
@@ -1574,6 +1804,8 @@ QWidget* SaveDetails::MakeVersion(const Version& version, bool first) {
             return {QStringLiteral("arrow-counter-clockwise"), Color::TextSoft()};
         case Kind::BeforeDelete:
             return {QStringLiteral("trash"), Color::TextSoft()};
+        case Kind::Synced:
+            return {QStringLiteral("arrow-clockwise"), Color::TextSoft()};
         case Kind::Manual:
             break;
         }
