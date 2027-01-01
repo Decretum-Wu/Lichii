@@ -3368,7 +3368,8 @@ bool MainWindow::LoadROM(const QString& filename, Service::AM::FrontendAppletPar
     unpacking.reset();
 
     if (cancelled && result == Core::SystemResultStatus::Success) {
-        // A load goes on without some files, such as the control data.
+        // The core can load without files the cancel kept it from reading. Stop that game.
+        Common::Nx2Activity::SetPhase(Common::Nx2Activity::Phase::None);
         QtCommon::system->ShutdownMainProcess();
     }
     if (cancelled || result != Core::SystemResultStatus::Success) {
@@ -3379,6 +3380,8 @@ bool MainWindow::LoadROM(const QString& filename, Service::AM::FrontendAppletPar
         QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
         if (cancelled) {
             LOG_INFO(Frontend, "The launch was cancelled while the game was unpacked");
+            Settings::RestoreGlobalState(QtCommon::system->IsPoweredOn());
+            QtCommon::system->HIDCore().ReloadInputDevices();
             return false;
         }
         // What automatic reports call it. Empty for a game file or key that is missing or bad.
