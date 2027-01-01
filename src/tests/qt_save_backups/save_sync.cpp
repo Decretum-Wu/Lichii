@@ -763,6 +763,22 @@ private slots:
         QCOMPARE(b.Live(), std::string{"one"});
     }
 
+    void choosesWithRoomForOneBackup() {
+        const Folder folder;
+        auto a = folder.Make("Desktop");
+        auto b = folder.Make("Laptop");
+        b.context.keep = 1;
+        a.Play("one");
+        b.Play("mine");
+        QVERIFY(!a.Connect());
+        QVERIFY(!a.Run());
+        QVERIFY(!b.Connect());
+        QVERIFY(!b.Run());
+        QVERIFY(!b.ChooseThere());
+        QCOMPARE(b.Live(), std::string{"one"});
+        QVERIFY(b.HasBackup("mine", true));
+    }
+
     void stopAfterTheDownloadKeepsTheSave() {
         const Folder folder;
         auto a = folder.Make("Desktop");
