@@ -565,9 +565,9 @@ void HLERequestContext::ReadWriteBufferContents(std::span<u8> out, bool buffer_b
     }
 }
 
-GuestOutBuffer::GuestOutBuffer(HLERequestContext& ctx, std::size_t index)
-    : context{&ctx}, index{index},
-      buffer_size{ctx.CanWriteBuffer(index) ? ctx.GetWriteBufferSize(index) : 0} {}
+GuestOutBuffer::GuestOutBuffer(HLERequestContext& ctx, std::size_t index_)
+    : context{&ctx}, index{index_},
+      buffer_size{ctx.CanWriteBuffer(index_) ? ctx.GetWriteBufferSize(index_) : 0} {}
 
 void GuestOutBuffer::Read(std::size_t offset, std::span<u8> out) const {
     if (context != nullptr) {

@@ -673,7 +673,7 @@ private:
             R_UNLESS(m_data_storage->GetHeldSizeInRange(0, storage_size) == storage_size,
                      ResultOutOfRange);
 
-            R_RETURN(this->OperatePerEntry(
+            R_TRY(this->OperatePerEntry(
                 offset, size,
                 [&](bool* out_continuous, const Entry& entry, s64 virtual_data_size,
                     s64 data_offset, s64 read_size) -> Result {
@@ -720,6 +720,7 @@ private:
                     *out_continuous = true;
                     R_SUCCEED();
                 }));
+            R_SUCCEED();
         }
 
     private:

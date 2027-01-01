@@ -371,7 +371,14 @@ PlaintextNca MakeHeldSha256Nca(const std::vector<u8>& data, NcaFsHeader::Encrypt
     return nca;
 }
 
+constexpr u8 DamagedEntry = 0xEE;
+
 Result FillWithFirstByte(void* dst, size_t dst_size, const void* src, size_t src_size) {
+    if (src_size != 0 && *static_cast<const u8*>(src) == DamagedEntry) {
+        // As LZ4 does: some output, then the error
+        std::memset(dst, DamagedEntry, dst_size / 2);
+        return ResultUnexpectedInCompressedStorageC;
+    }
     std::memset(dst, src_size != 0 ? *static_cast<const u8*>(src) : 0, dst_size);
     return ResultSuccess;
 }
@@ -518,6 +525,43 @@ TEST_CASE("IStorage keeps the whole read for a compressed section with a bad tra
     constexpr s64 Size = static_cast<s64>(Blocks) * BlockSize;
     CheckServiceRead(fixture, section, 0, 0x200000, 0x100);
     CheckServiceRead(fixture, section, 0, Size, 0x100, false, false);
+}
+
+TEST_CASE("IStorage differs from one read only inside a damaged compressed entry",
+          "[core][fs][ipc]") {
+    StorageFixture fixture;
+    constexpr size_t BlockSize = 0x10000;
+    constexpr size_t Blocks = 48;
+    constexpr size_t Damaged = 16; // The first 1 MiB piece of a read from offset 3 ends inside it
+    constexpr size_t Offset = 3;
+    constexpr size_t Length = Blocks * BlockSize - Offset;
+    std::vector<CompressedStorage::Entry> entries;
+    std::vector<u8> data(Blocks * 0x100);
+    for (size_t i = 0; i < Blocks; ++i) {
+        entries.push_back({static_cast<s64>(i * BlockSize), static_cast<s64>(i * 0x100),
+                           CompressionType::Lz4, 0x100});
+        data[i * 0x100] = i == Damaged ? DamagedEntry : static_cast<u8>(0x10 + i);
+    }
+    const auto section = MakeCompressedSection(entries, std::move(data),
+                                               static_cast<s64>(Blocks * BlockSize));
+    std::vector<u8> expected(Length, 0xA5);
+    REQUIRE(section->Read(expected.data(), Length, Offset) == 0);
+
+    PageBuffer backing(Length, 0xA5);
+    MapGuestPages(fixture.context, GuestBase, backing);
+    Service::FileSystem::IStorage storage{fixture.context.system, section};
+    const u64 before = Common::Nx2Activity::CurrentMovement().guest_read_bytes;
+    CHECK(ReadThroughService(storage, fixture.context, fixture.client, fixture.manager, GuestBase,
+                             static_cast<u32>(Length), Offset, Length) == ResultSuccess);
+    CHECK(Common::Nx2Activity::CurrentMovement().guest_read_bytes == before);
+
+    const size_t begin = Damaged * BlockSize - Offset;
+    const size_t end = begin + BlockSize;
+    CHECK(std::equal(expected.begin(), expected.begin() + begin, backing.data));
+    CHECK(std::equal(expected.begin() + end, expected.end(), backing.data + end));
+    // One read leaves the decoder's partial output there, a piece ending inside it nothing
+    CHECK(expected[begin] == DamagedEntry);
+    CHECK(backing.data[begin] == 0xA5);
 }
 
 TEST_CASE("IStorage keeps whole-read failure for a concatenated file over truncated AES",
