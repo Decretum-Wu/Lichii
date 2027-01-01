@@ -734,6 +734,28 @@ private slots:
         QCOMPARE(ReadFile(newer / "slot" / "progress.sav"), std::string{"three"});
     }
 
+    void gamesOfACollectionStayApart() {
+        const Folder folder;
+        auto a = folder.Make("Desktop");
+        auto b = folder.Make("Laptop");
+        constexpr u64 Collection = 0x010049900F546000;
+        for (u64 game = 0; game < 4; ++game) {
+            a.Play("game " + std::to_string(game), Collection + game);
+        }
+        QVERIFY(!a.Connect());
+        QVERIFY(!a.Run());
+        QVERIFY(!b.Connect());
+        QVERIFY(!b.Run());
+        for (u64 game = 0; game < 4; ++game) {
+            QCOMPARE(b.Live(Collection + game), "game " + std::to_string(game));
+        }
+        b.Play("more", Collection + 2);
+        QVERIFY(!b.Run());
+        QVERIFY(!a.Run());
+        QCOMPARE(a.Live(Collection + 1), std::string{"game 1"});
+        QCOMPARE(a.Live(Collection + 2), std::string{"more"});
+    }
+
     void onlyTheLastVersionsStay() {
         const Folder folder;
         auto a = folder.Make("Desktop");
