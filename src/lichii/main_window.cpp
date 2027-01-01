@@ -3368,7 +3368,7 @@ bool MainWindow::LoadROM(const QString& filename, Service::AM::FrontendAppletPar
     unpacking.reset();
 
     if (cancelled && result == Core::SystemResultStatus::Success) {
-        // Only some of the files were missing, such as an inserted game card's.
+        // A load goes on without some files, such as the control data.
         QtCommon::system->ShutdownMainProcess();
     }
     if (cancelled || result != Core::SystemResultStatus::Success) {
