@@ -7,6 +7,7 @@
 #include "lichii/spotlight/dialog.h"
 
 #include <QApplication>
+#include <QBitmap>
 #include <QCheckBox>
 #include <QDialogButtonBox>
 #include <QEvent>
@@ -1595,9 +1596,14 @@ void RoundPopupCorners(QWidget* popup, int radius, QMargins shadow) {
                 popup->clearMask();
             }
         } else if (popup->mask().boundingRect() != card) {
-            QPainterPath path;
-            path.addRoundedRect(QRectF(card), radius, radius);
-            popup->setMask(QRegion(path.toFillPolygon().toPolygon()));
+            QBitmap mask(popup->size());
+            mask.clear();
+            QPainter painter(&mask);
+            painter.setPen(Qt::NoPen);
+            painter.setBrush(Qt::color1);
+            painter.drawRoundedRect(card, radius, radius);
+            painter.end();
+            popup->setMask(mask);
         }
     };
     QObject::connect(window, &QWindow::widthChanged, timer, update);
