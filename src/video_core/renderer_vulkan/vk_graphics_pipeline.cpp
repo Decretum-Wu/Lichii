@@ -1232,6 +1232,8 @@ void GraphicsPipeline::ConfigureBack(bool is_indexed, BackHalf& half,
     buffer_cache.SetUniformBuffersState(enabled_uniform_buffer_masks, &uniform_buffer_sizes);
     const u64 host_serial = gpu_memory->HostPointerSerial();
     const u64 map_serial = gpu_memory->MapSerial();
+    const u64 remap_serial = gpu_memory->RemapSerial();
+    const u64 remap_host_serial = gpu_memory->RemapHostSerial();
     const u64 deletions = buffer_cache.BufferDeletions();
     const u64 ext_cpu_serial = buffer_cache.ExternalCpuDirtySerial();
     const u64 tracked_write_serial = buffer_cache.TrackedWriteSerial();
@@ -1240,6 +1242,7 @@ void GraphicsPipeline::ConfigureBack(bool is_indexed, BackHalf& half,
     const u64 draw_gen = buffer_cache.DrawGeneration();
     const u64 cb_write_serial = VideoCommon::Nx2FastDraw::DeviceWriteSerial();
     const u64 root_tables_serial = maxwell3d->root_tables.serial;
+    const u64 uncache_gen = gpu_memory->DeviceUncacheGeneration();
     const size_t channel_id = buffer_cache.CurrentChannelId();
     half.channel_id = channel_id;
     half.handles_deferred = false;
@@ -1249,15 +1252,17 @@ void GraphicsPipeline::ConfigureBack(bool is_indexed, BackHalf& half,
     const bool same_ssbo_pipeline =
         buffer_cache.LastGraphicsStoragePipeline() == this &&
         Settings::values.gpu_fence_behavior.GetValue() != Settings::GpuFenceBehavior::Accurate;
-    const auto cbufs_unchanged = [&](const auto& saved_cbufs, u64 saved_gpu, u64 saved_tracked,
-                                     u64 saved_cb, u64 saved_draw_gen) -> bool {
+    const auto cbufs_unchanged = [&](auto& saved_cbufs, u64 saved_gpu, u64 saved_tracked,
+                                     u64 saved_cb, u64 saved_draw_gen, u64& saved_uncache_gen,
+                                     bool sync_changed) -> bool {
         const bool gpu_changed = saved_gpu != gpu_serial;
         const bool no_cb_writes = saved_cb == cb_write_serial;
         const bool no_tracked_writes = saved_tracked == tracked_write_serial;
         const bool check_writes = !no_cb_writes || !no_tracked_writes;
+        const bool uncache_unchanged = uncache_gen != 0 && saved_uncache_gen == uncache_gen;
         const bool consecutive_delta =
             saved_draw_gen + 1 == draw_gen && delta != nullptr && !delta->no_uniform_keeps;
-        for (const BackCacheCbuf& snap : saved_cbufs) {
+        for (BackCacheCbuf& snap : saved_cbufs) {
             const auto& cbuf = maxwell3d->state.shader_stages[snap.stage].const_buffers[snap.slot];
             const u32 cur_size = cbuf.enabled ? cbuf.size : 0;
             const GPUVAddr cur_addr = cbuf.enabled ? cbuf.address : 0;
@@ -1265,8 +1270,18 @@ void GraphicsPipeline::ConfigureBack(bool is_indexed, BackHalf& half,
                 return false;
             }
             if (cur_size != 0 && snap.watch_size != 0) {
-                if (!snap.single_page ||
-                    !gpu_memory->IsDeviceRangeCached(snap.dev_addr, snap.watch_size)) {
+                if (!snap.single_page) {
+                    return false;
+                }
+                if (!(uncache_unchanged && snap.cached_at_capture)) {
+                    if (!gpu_memory->IsDeviceRangeCached(snap.dev_addr, snap.watch_size)) {
+                        return false;
+                    }
+                    snap.cached_at_capture = true;
+                }
+                if (sync_changed &&
+                    (!snap.tracked_at_capture ||
+                     !buffer_cache.IsRegionTrackedClean(snap.dev_addr, snap.watch_size))) {
                     return false;
                 }
                 if (check_writes || gpu_changed) {
@@ -1296,6 +1311,7 @@ void GraphicsPipeline::ConfigureBack(bool is_indexed, BackHalf& half,
                 }
             }
         }
+        saved_uncache_gen = uncache_gen;
         return true;
     };
     bool skip_storage_update = false;
@@ -1309,21 +1325,24 @@ void GraphicsPipeline::ConfigureBack(bool is_indexed, BackHalf& half,
                    ssbo_back_cache.map_serial == map_serial &&
                    ssbo_back_cache.deletions == deletions &&
                    ssbo_back_cache.ext_cpu_serial == ext_cpu_serial &&
-                   ssbo_back_cache.sync_serial == sync_serial &&
+                   (!ssbo_has_indirect || ssbo_back_cache.sync_serial == sync_serial) &&
                    ssbo_back_cache.root_tables_serial == root_tables_serial &&
                    (!ssbo_has_indirect || !buffer_cache.Nx2HasOwed())) {
             const bool gpu_changed = ssbo_back_cache.gpu_serial != gpu_serial;
+            const bool sync_changed = ssbo_back_cache.sync_serial != sync_serial;
             if ((!ssbo_has_indirect || !gpu_changed) &&
                 cbufs_unchanged(ssbo_back_cache.cbufs, ssbo_back_cache.gpu_serial,
                                 ssbo_back_cache.tracked_write_serial,
                                 ssbo_back_cache.cb_write_serial,
-                                ssbo_back_cache.draw_generation)) {
+                                ssbo_back_cache.draw_generation, ssbo_back_cache.uncache_gen,
+                                sync_changed)) {
                 if (!ssbo_has_indirect ||
                     buffer_cache.AllGraphicsStorageCleanSince(
                         ext_cpu_serial, ssbo_back_cache.tracked_write_serial,
                         ssbo_back_cache.cb_write_serial)) {
                     skip_storage_update = true;
                     ssbo_back_cache.gpu_serial = gpu_serial;
+                    ssbo_back_cache.sync_serial = sync_serial;
                     ssbo_back_cache.draw_generation = draw_gen;
                     ssbo_back_cache.tracked_write_serial = tracked_write_serial;
                     ssbo_back_cache.cb_write_serial = cb_write_serial;
@@ -1332,6 +1351,62 @@ void GraphicsPipeline::ConfigureBack(bool is_indexed, BackHalf& half,
         }
     }
     if (!skip_storage_update) {
+        if (has_any_ssbo) {
+            ssbo_back_cache.valid = false;
+            ssbo_back_cache.cbufs.clear();
+            for (u32 sm = ssbo_stages_mask; sm != 0; sm &= sm - 1) {
+                const size_t stage = static_cast<size_t>(std::countr_zero(sm));
+                constexpr u32 max_slots = Tegra::Engines::Maxwell3D::Regs::MaxConstBuffers;
+                const u32 mask = ssbo_only_cbufs[stage] & ((1U << max_slots) - 1);
+                const auto& cbufs = maxwell3d->state.shader_stages[stage].const_buffers;
+                for (u32 bits = mask; bits != 0; bits &= bits - 1) {
+                    const u32 slot = static_cast<u32>(std::countr_zero(bits));
+                    const auto& cbuf = cbufs[slot];
+                    const u32 csize = cbuf.enabled ? cbuf.size : 0;
+                    const GPUVAddr caddr = cbuf.enabled ? cbuf.address : 0;
+                    bool single_page = false;
+                    bool tracked_at_capture = false;
+                    bool cached_at_capture = false;
+                    DAddr dev_addr = 0;
+                    u32 watch_size = csize;
+                    if (csize != 0) {
+                        const auto [r_begin, r_end] = ssbo_only_cbuf_ranges[stage][slot];
+                        const u32 w_begin = (r_begin < r_end && r_begin < csize) ? r_begin : 0;
+                        const u32 w_end = (r_begin < r_end) ? (std::min)(r_end, csize) : csize;
+                        watch_size = w_end > w_begin ? (w_end - w_begin) : 0;
+                        const GPUVAddr w_addr = caddr + w_begin;
+                        if (watch_size == 0) {
+                            single_page = true;
+                            tracked_at_capture = true;
+                            cached_at_capture = true;
+                        } else if (watch_size <=
+                                   Core::DEVICE_PAGESIZE - (w_addr & Core::DEVICE_PAGEMASK)) {
+                            if (const auto dev_page = buffer_cache.LookupGpuPageDeviceFast(
+                                    w_addr & ~GPUVAddr{0xfff}, remap_serial)) {
+                                single_page = true;
+                                dev_addr = *dev_page + (w_addr & Core::DEVICE_PAGEMASK);
+                                cached_at_capture =
+                                    gpu_memory->IsDeviceRangeCached(dev_addr, watch_size);
+                                tracked_at_capture =
+                                    cached_at_capture &&
+                                    buffer_cache.IsRegionTrackedClean(dev_addr, watch_size);
+                            }
+                        }
+                    }
+                    ssbo_back_cache.cbufs.push_back(BackCacheCbuf{
+                        .stage = static_cast<u8>(stage),
+                        .slot = static_cast<u8>(slot),
+                        .single_page = single_page,
+                        .tracked_at_capture = tracked_at_capture,
+                        .cached_at_capture = cached_at_capture,
+                        .gpu_addr = caddr,
+                        .dev_addr = dev_addr,
+                        .size = csize,
+                        .watch_size = watch_size,
+                    });
+                }
+            }
+        }
         for (u32 sm = stages_present_mask; sm != 0; sm &= sm - 1) {
             const size_t stage = static_cast<size_t>(std::countr_zero(sm));
             const Shader::Info& info{stage_infos[stage]};
@@ -1347,48 +1422,6 @@ void GraphicsPipeline::ConfigureBack(bool is_indexed, BackHalf& half,
             }
         }
         if (has_any_ssbo) {
-            ssbo_back_cache.cbufs.clear();
-            for (u32 sm = ssbo_stages_mask; sm != 0; sm &= sm - 1) {
-                const size_t stage = static_cast<size_t>(std::countr_zero(sm));
-                constexpr u32 max_slots = Tegra::Engines::Maxwell3D::Regs::MaxConstBuffers;
-                const u32 mask = ssbo_only_cbufs[stage] & ((1U << max_slots) - 1);
-                const auto& cbufs = maxwell3d->state.shader_stages[stage].const_buffers;
-                for (u32 bits = mask; bits != 0; bits &= bits - 1) {
-                    const u32 slot = static_cast<u32>(std::countr_zero(bits));
-                    const auto& cbuf = cbufs[slot];
-                    const u32 csize = cbuf.enabled ? cbuf.size : 0;
-                    const GPUVAddr caddr = cbuf.enabled ? cbuf.address : 0;
-                    bool single_page = false;
-                    DAddr dev_addr = 0;
-                    u32 watch_size = csize;
-                    if (csize != 0) {
-                        const auto [r_begin, r_end] = ssbo_only_cbuf_ranges[stage][slot];
-                        const u32 w_begin = (r_begin < r_end && r_begin < csize) ? r_begin : 0;
-                        const u32 w_end = (r_begin < r_end) ? (std::min)(r_end, csize) : csize;
-                        watch_size = w_end > w_begin ? (w_end - w_begin) : 0;
-                        const GPUVAddr w_addr = caddr + w_begin;
-                        if (watch_size == 0) {
-                            single_page = true;
-                        } else if (watch_size <=
-                                   Core::DEVICE_PAGESIZE - (w_addr & Core::DEVICE_PAGEMASK)) {
-                            if (const auto dev_page = buffer_cache.LookupGpuPageDeviceFast(
-                                    w_addr & ~GPUVAddr{0xfff}, map_serial)) {
-                                single_page = true;
-                                dev_addr = *dev_page + (w_addr & Core::DEVICE_PAGEMASK);
-                            }
-                        }
-                    }
-                    ssbo_back_cache.cbufs.push_back(BackCacheCbuf{
-                        .stage = static_cast<u8>(stage),
-                        .slot = static_cast<u8>(slot),
-                        .single_page = single_page,
-                        .gpu_addr = caddr,
-                        .dev_addr = dev_addr,
-                        .size = csize,
-                        .watch_size = watch_size,
-                    });
-                }
-            }
             ssbo_back_cache.engine = maxwell3d;
             ssbo_back_cache.memory = gpu_memory;
             ssbo_back_cache.channel_id = channel_id;
@@ -1402,24 +1435,26 @@ void GraphicsPipeline::ConfigureBack(bool is_indexed, BackHalf& half,
             ssbo_back_cache.draw_generation = draw_gen;
             ssbo_back_cache.cb_write_serial = cb_write_serial;
             ssbo_back_cache.root_tables_serial = root_tables_serial;
+            ssbo_back_cache.uncache_gen = uncache_gen;
             ssbo_back_cache.valid = true;
         }
     }
     bool cache_hit = false;
     if (num_image_elements != 0 && back_cache.valid && back_cache.engine == maxwell3d &&
         back_cache.memory == gpu_memory && back_cache.channel_id == channel_id &&
-        back_cache.host_serial == host_serial && back_cache.map_serial == map_serial &&
+        back_cache.host_serial == remap_host_serial && back_cache.map_serial == remap_serial &&
         back_cache.deletions == deletions && back_cache.ext_cpu_serial == ext_cpu_serial &&
-        back_cache.sync_serial == sync_serial &&
+        (!back_has_indirect_reads || back_cache.sync_serial == sync_serial) &&
         back_cache.root_tables_serial == root_tables_serial &&
         (!back_has_indirect_reads || !buffer_cache.Nx2HasOwed())) {
         const bool gpu_changed = back_cache.gpu_serial != gpu_serial;
+        const bool sync_changed = back_cache.sync_serial != sync_serial;
         const bool can_check_indirect =
             !back_has_indirect_reads || (!gpu_changed && same_ssbo_pipeline);
         if (can_check_indirect &&
             cbufs_unchanged(back_cache.cbufs, back_cache.gpu_serial,
                             back_cache.tracked_write_serial, back_cache.cb_write_serial,
-                            back_cache.draw_generation)) {
+                            back_cache.draw_generation, back_cache.uncache_gen, sync_changed)) {
             cache_hit = true;
             if (back_has_indirect_reads &&
                 !buffer_cache.AllGraphicsStorageCleanSince(ext_cpu_serial,
@@ -1436,6 +1471,7 @@ void GraphicsPipeline::ConfigureBack(bool is_indexed, BackHalf& half,
                         num_image_elements * sizeof(u32));
         }
         back_cache.gpu_serial = gpu_serial;
+        back_cache.sync_serial = sync_serial;
         back_cache.draw_generation = draw_gen;
         back_cache.tracked_write_serial = tracked_write_serial;
         back_cache.cb_write_serial = cb_write_serial;
@@ -1491,7 +1527,7 @@ void GraphicsPipeline::ConfigureBack(bool is_indexed, BackHalf& half,
                         static_cast<u32>(slice_begin & Core::DEVICE_PAGEMASK);
                     if (watch_size <= Core::DEVICE_PAGESIZE - first_page_off) [[likely]] {
                         const auto dev_page = buffer_cache.LookupGpuPageDeviceFast(
-                            slice_begin & ~GPUVAddr{0xfff}, map_serial);
+                            slice_begin & ~GPUVAddr{0xfff}, remap_serial);
                         if (!dev_page) [[unlikely]] {
                             can_defer_handles = false;
                             break;
@@ -1533,7 +1569,7 @@ void GraphicsPipeline::ConfigureBack(bool is_indexed, BackHalf& half,
                             remaining, static_cast<u32>(Core::DEVICE_PAGESIZE - page_off));
                         const GPUVAddr page_addr = cur & ~GPUVAddr{0xfff};
                         const auto dev_page =
-                            buffer_cache.LookupGpuPageDeviceFast(page_addr, map_serial);
+                            buffer_cache.LookupGpuPageDeviceFast(page_addr, remap_serial);
                         if (!dev_page) {
                             can_defer_handles = false;
                             break;
@@ -1569,6 +1605,64 @@ void GraphicsPipeline::ConfigureBack(bool is_indexed, BackHalf& half,
             half.handles_deferred = true;
         } else {
         Profile::Scope scope{Profile::Zone::ReadHandles};
+        // Snapshot capture-time tracking state before reading any handle bytes so a later upload
+        // cannot make an untracked handle snapshot survive a sync_serial change.
+        back_cache.valid = false;
+        back_cache.cbufs.clear();
+        for (size_t stage = 0; stage < NUM_STAGES; ++stage) {
+            if (!stages_present[stage]) {
+                continue;
+            }
+            constexpr u32 max_slots = Tegra::Engines::Maxwell3D::Regs::MaxConstBuffers;
+            const u32 mask = handle_cbufs[stage] & ((1U << max_slots) - 1);
+            const auto& cbufs = maxwell3d->state.shader_stages[stage].const_buffers;
+            for (u32 bits = mask; bits != 0; bits &= bits - 1) {
+                const u32 slot = static_cast<u32>(std::countr_zero(bits));
+                const auto& cbuf = cbufs[slot];
+                const u32 csize = cbuf.enabled ? cbuf.size : 0;
+                const GPUVAddr caddr = cbuf.enabled ? cbuf.address : 0;
+                bool single_page = false;
+                bool tracked_at_capture = false;
+                bool cached_at_capture = false;
+                DAddr dev_addr = 0;
+                u32 watch_size = csize;
+                if (csize != 0) {
+                    const auto [r_begin, r_end] = handle_cbuf_ranges[stage][slot];
+                    const u32 w_begin = (r_begin < r_end && r_begin < csize) ? r_begin : 0;
+                    const u32 w_end = (r_begin < r_end) ? (std::min)(r_end, csize) : csize;
+                    watch_size = w_end > w_begin ? (w_end - w_begin) : 0;
+                    const GPUVAddr w_addr = caddr + w_begin;
+                    if (watch_size == 0) {
+                        single_page = true;
+                        tracked_at_capture = true;
+                        cached_at_capture = true;
+                    } else if (watch_size <=
+                               Core::DEVICE_PAGESIZE - (w_addr & Core::DEVICE_PAGEMASK)) {
+                        if (const auto dev_page = buffer_cache.LookupGpuPageDeviceFast(
+                                w_addr & ~GPUVAddr{0xfff}, remap_serial)) {
+                            single_page = true;
+                            dev_addr = *dev_page + (w_addr & Core::DEVICE_PAGEMASK);
+                            cached_at_capture =
+                                gpu_memory->IsDeviceRangeCached(dev_addr, watch_size);
+                            tracked_at_capture =
+                                cached_at_capture &&
+                                buffer_cache.IsRegionTrackedClean(dev_addr, watch_size);
+                        }
+                    }
+                }
+                back_cache.cbufs.push_back(BackCacheCbuf{
+                    .stage = static_cast<u8>(stage),
+                    .slot = static_cast<u8>(slot),
+                    .single_page = single_page,
+                    .tracked_at_capture = tracked_at_capture,
+                    .cached_at_capture = cached_at_capture,
+                    .gpu_addr = caddr,
+                    .dev_addr = dev_addr,
+                    .size = csize,
+                    .watch_size = watch_size,
+                });
+            }
+        }
         // CanUnlend() guarantees no texel buffers, so num_image_elements equals total
         // texture + image descriptor handles across all stages.
         half.handles.resize(num_image_elements, boost::container::default_init);
@@ -1698,50 +1792,6 @@ void GraphicsPipeline::ConfigureBack(bool is_indexed, BackHalf& half,
             }
         }
         DEBUG_ASSERT(handle_out == half.handles.data() + num_image_elements);
-        back_cache.cbufs.clear();
-        for (size_t stage = 0; stage < NUM_STAGES; ++stage) {
-            if (!stages_present[stage]) {
-                continue;
-            }
-            constexpr u32 max_slots = Tegra::Engines::Maxwell3D::Regs::MaxConstBuffers;
-            const u32 mask = handle_cbufs[stage] & ((1U << max_slots) - 1);
-            const auto& cbufs = maxwell3d->state.shader_stages[stage].const_buffers;
-            for (u32 bits = mask; bits != 0; bits &= bits - 1) {
-                const u32 slot = static_cast<u32>(std::countr_zero(bits));
-                const auto& cbuf = cbufs[slot];
-                const u32 csize = cbuf.enabled ? cbuf.size : 0;
-                const GPUVAddr caddr = cbuf.enabled ? cbuf.address : 0;
-                bool single_page = false;
-                DAddr dev_addr = 0;
-                u32 watch_size = csize;
-                if (csize != 0) {
-                    const auto [r_begin, r_end] = handle_cbuf_ranges[stage][slot];
-                    const u32 w_begin = (r_begin < r_end && r_begin < csize) ? r_begin : 0;
-                    const u32 w_end = (r_begin < r_end) ? (std::min)(r_end, csize) : csize;
-                    watch_size = w_end > w_begin ? (w_end - w_begin) : 0;
-                    const GPUVAddr w_addr = caddr + w_begin;
-                    if (watch_size == 0) {
-                        single_page = true;
-                    } else if (watch_size <=
-                               Core::DEVICE_PAGESIZE - (w_addr & Core::DEVICE_PAGEMASK)) {
-                        if (const auto dev_page =
-                                buffer_cache.LookupGpuPageDevice(w_addr & ~GPUVAddr{0xfff})) {
-                            single_page = true;
-                            dev_addr = *dev_page + (w_addr & Core::DEVICE_PAGEMASK);
-                        }
-                    }
-                }
-                back_cache.cbufs.push_back(BackCacheCbuf{
-                    .stage = static_cast<u8>(stage),
-                    .slot = static_cast<u8>(slot),
-                    .single_page = single_page,
-                    .gpu_addr = caddr,
-                    .dev_addr = dev_addr,
-                    .size = csize,
-                    .watch_size = watch_size,
-                });
-            }
-        }
         back_cache.handles.resize(num_image_elements, boost::container::default_init);
         if (num_image_elements != 0) {
             std::memcpy(back_cache.handles.data(), half.handles.data(),
@@ -1750,8 +1800,8 @@ void GraphicsPipeline::ConfigureBack(bool is_indexed, BackHalf& half,
         back_cache.engine = maxwell3d;
         back_cache.memory = gpu_memory;
         back_cache.channel_id = channel_id;
-        back_cache.host_serial = host_serial;
-        back_cache.map_serial = map_serial;
+        back_cache.host_serial = remap_host_serial;
+        back_cache.map_serial = remap_serial;
         back_cache.deletions = deletions;
         back_cache.ext_cpu_serial = ext_cpu_serial;
         back_cache.tracked_write_serial = tracked_write_serial;
@@ -1760,6 +1810,7 @@ void GraphicsPipeline::ConfigureBack(bool is_indexed, BackHalf& half,
         back_cache.draw_generation = draw_gen;
         back_cache.cb_write_serial = cb_write_serial;
         back_cache.root_tables_serial = root_tables_serial;
+        back_cache.uncache_gen = uncache_gen;
         back_cache.valid = true;
         }
     }
@@ -1836,7 +1887,7 @@ bool GraphicsPipeline::ConfigureRender(BackHalf& half,
         resolve_tick = scheduler.CurrentTick();
         if (!half.stream_uniforms.empty()) {
             buffer_cache.runtime.ResolveDeferredUniforms(
-                half.channel_id, half.stream_uniforms, half.entries, uses_descriptor_buffer,
+                half.channel_id, half.stream_uniforms.Span(), half.entries, uses_descriptor_buffer,
                 buffer_cache.DeviceMemory(), buffer_cache.runtime.RenderInlineSpan());
         }
     };

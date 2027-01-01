@@ -315,7 +315,7 @@ public:
         /// Buffer descriptor entries, stage by stage.
         boost::container::small_vector<DescriptorUpdateEntry, 24> entries;
         /// Clean small uniform binds deferred from GPUBack to GPURender (zero payload copy).
-        boost::container::small_vector<VideoCommon::DeferredStreamUniform, 16> stream_uniforms;
+        VideoCommon::DeferredUniformList stream_uniforms;
         /// Snapshotted slices of hot stream-written handle cbufs & small UBOs in the SPSC ring.
         struct InlineCbufSlice {
             GPUVAddr gpu_begin;
@@ -680,6 +680,8 @@ private:
         u8 stage{};
         u8 slot{};
         bool single_page{};
+        bool tracked_at_capture{};
+        bool cached_at_capture{};
         GPUVAddr gpu_addr{};
         DAddr dev_addr{};
         u32 size{};
@@ -699,6 +701,7 @@ private:
         u64 draw_generation{};
         u64 cb_write_serial{};
         u64 root_tables_serial{};
+        u64 uncache_gen{};
         boost::container::small_vector<BackCacheCbuf, 4> cbufs;
         bool valid{};
     };
@@ -717,6 +720,7 @@ private:
         u64 draw_generation{};
         u64 cb_write_serial{};
         u64 root_tables_serial{};
+        u64 uncache_gen{};
         boost::container::small_vector<BackCacheCbuf, 8> cbufs;
         boost::container::small_vector<u32, 24> handles;
         bool valid{};

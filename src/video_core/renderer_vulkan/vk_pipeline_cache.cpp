@@ -1608,6 +1608,9 @@ ComputePipeline* PipelineCache::UnlentComputePipeline(u64& native_key) {
     if (!shader) {
         return nullptr;
     }
+    if (!TrySkipKnownComputeShader(shader.get())) {
+        return nullptr;
+    }
     const auto& qmd{kepler_compute->launch_description};
     const ComputePipelineCacheKey key{
         .unique_hash = shader->unique_hash,
@@ -4970,7 +4973,6 @@ PipelineCache::AsyncSubmitResult PipelineCache::StartAsyncGraphicsPipeline(
         return AsyncSubmitResult::DeferredQueueFull;
     }
     const auto& tex_header = maxwell3d->regs.tex_header;
-    const u64 incoming_pool_bytes = VideoCommon::TexturePoolBytes(tex_header.limit);
     const std::optional<u64> pool_last =
         VideoCommon::TexturePoolLastAddress(tex_header.Address(), tex_header.limit);
     if (!VideoCommon::CanFlushTexturePool(tex_header.limit) || !pool_last ||
