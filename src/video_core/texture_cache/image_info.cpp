@@ -87,6 +87,16 @@ bool IsMaxwellGobUpload(const ImageInfo& info, const TICEntry& config, bool any_
     return IsBlockCompressed(info.format) || info.format == PixelFormat::R8_UNORM;
 }
 
+namespace {
+/// Without a stride, a target's layers follow each other. One layer keeps none: it fits any array.
+void SetMissingLayerStride(ImageInfo& info) {
+    if (info.resources.layers > 1 && info.layer_stride == 0) {
+        info.layer_stride = CalculateLayerStride(info);
+        info.maybe_unaligned_layer_stride = CalculateLayerSize(info);
+    }
+}
+} // Anonymous namespace
+
 ImageInfo::ImageInfo(const TICEntry& config) noexcept {
     forced_flushed = config.IsPitchLinear() && !Settings::ReactiveFlushing();
     dma_downloaded = forced_flushed;
@@ -251,6 +261,7 @@ ImageInfo::ImageInfo(const Maxwell3D::Regs::RenderTargetConfig& ct,
         downscaleable = size.height > DownscaleHeightThreshold;
         type = ImageType::e2D;
         resources.layers = ct.depth;
+        SetMissingLayerStride(*this);
     }
 }
 
@@ -289,6 +300,7 @@ ImageInfo::ImageInfo(const Maxwell3D::Regs::Zeta& zt, const Maxwell3D::Regs::Zet
         switch (zt_size.dim_control) {
         case Maxwell3D::Regs::ZetaSize::DimensionControl::DefineArraySize:
             resources.layers = zt_size.depth;
+            SetMissingLayerStride(*this);
             break;
         case Maxwell3D::Regs::ZetaSize::DimensionControl::ArraySizeIsOne:
             resources.layers = 1;

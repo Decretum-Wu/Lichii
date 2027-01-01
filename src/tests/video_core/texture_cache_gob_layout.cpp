@@ -6293,6 +6293,264 @@ TEST_CASE("Render targets stay at one scale when a target's alias gets no memory
     }
 }
 
+TEST_CASE("One level of a mipmapped array drawn as a layered target keeps the array's layers",
+          "[video_core][texture_cache][array_level_target]") {
+    using namespace VideoCommon;
+    constexpr GPUVAddr array_gpu = 0x4000000;
+    constexpr DAddr array_cpu = 0x10000;
+    constexpr u32 mapped = 0xA0000;
+    constexpr s32 layers = 6;
+    struct Case {
+        s32 levels;
+        s32 level;
+    };
+    // The first one has no other levels between its layers.
+    const Case shape = GENERATE(Case{1, 0}, Case{8, 0}, Case{8, 1});
+    CAPTURE(shape.levels, shape.level);
+
+    ImageInfo array = MakeInfo();
+    array.size = {128, 128, 1};
+    array.block = {0, 4, 0};
+    array.resources = {shape.levels, layers};
+    const u32 stride = CalculateLayerStride(array);
+    const u32 level_offset = CalculateMipLevelOffsets(array)[shape.level];
+    const u32 extent = array.size.width >> shape.level;
+    const u32 level_size = extent * extent * 4;
+    REQUIRE(level_offset + u64{stride} * layers <= mapped);
+
+    Fixture f{mapped};
+    f.memory->Map(array_gpu, array_cpu, mapped, Tegra::PTEKind::PITCH, true);
+    auto& cache = *f.cache;
+    f.runtime.allow_cpu_uploads = true;
+    f.runtime.allow_finish = true;
+    f.runtime.immediate_downloads = true;
+
+    // Each layer's level has a value of its own, and everything else is 0xEE.
+    constexpr u8 other = 0xEE;
+    const auto layer_begin = [&](s32 layer) { return level_offset + size_t{stride} * layer; };
+    const auto expected = [&](u8 first_value) {
+        std::vector<u8> bytes(mapped, other);
+        for (s32 layer = 0; layer < layers; ++layer) {
+            std::fill_n(bytes.begin() + layer_begin(layer), level_size,
+                        static_cast<u8>(first_value + layer));
+        }
+        return bytes;
+    };
+    std::ranges::copy(expected(0x10), f.bytes);
+
+    std::vector<u8> loaded;
+    f.runtime.inspect_upload = [&](std::span<const u8> data, std::span<const BufferImageCopy>) {
+        loaded.assign(data.begin(), data.end());
+    };
+
+    // What a driver sets to draw to all the layers of one level: that level's address, size and
+    // block height, and the distance between two layers of the whole array.
+    auto& regs = Access::Regs(cache);
+    regs.rt_control.count.Assign(1);
+    regs.rt_control.target0.Assign(0);
+    regs.rt[0].address_low = static_cast<u32>(array_gpu + level_offset);
+    regs.rt[0].format = Tegra::RenderTargetFormat::A8B8G8R8_UNORM;
+    regs.rt[0].width = extent;
+    regs.rt[0].height = extent;
+    regs.rt[0].tile_mode.block_height.Assign(4 - shape.level);
+    regs.rt[0].depth.Assign(layers);
+    regs.rt[0].array_pitch = stride / 4;
+    regs.surface_clip.width.Assign(extent);
+    regs.surface_clip.height.Assign(extent);
+    Access::Draw(cache);
+    const auto view = Access::Targets(cache).color_buffer_ids[0];
+    REQUIRE(view);
+    const ImageId target = cache.GetImageView(view).image_id;
+    auto& image = Access::Image(cache, target);
+    REQUIRE(image.gpu_addr == array_gpu + level_offset);
+    REQUIRE(image.info.resources == SubresourceExtent{.levels = 1, .layers = layers});
+    REQUIRE(image.info.layer_stride == stride);
+
+    const auto drawn = [&](u8 first_value) {
+        std::vector<u8> bytes;
+        for (s32 layer = 0; layer < layers; ++layer) {
+            bytes.insert(bytes.end(), level_size, static_cast<u8>(first_value + layer));
+        }
+        return bytes;
+    };
+    SECTION("The target loads its own layers") {
+        CHECK((loaded == drawn(0x10)));
+    }
+    SECTION("A CPU read finds each layer in its place and nothing else changed") {
+        image.gpu_bytes = drawn(0xA0);
+        cache.DownloadMemory(array_cpu + level_offset, level_size);
+        REQUIRE(f.runtime.downloads == 1);
+        const std::vector<u8> wanted = expected(0xA0);
+        for (s32 layer = 0; layer < layers; ++layer) {
+            CAPTURE(layer);
+            const auto begin = f.bytes + layer_begin(layer);
+            CHECK(std::all_of(begin, begin + level_size,
+                              [&](u8 byte) { return byte == static_cast<u8>(0xA0 + layer); }));
+        }
+        CHECK(std::equal(wanted.begin(), wanted.end(), f.bytes));
+    }
+}
+
+TEST_CASE("A lone layer's target that joins an array takes the array's stride",
+          "[video_core][texture_cache][join_layer_pitch]") {
+    using namespace VideoCommon;
+    constexpr GPUVAddr gpu_addr = 0x100000;
+    constexpr DAddr cpu_addr = 0x10000;
+    const u32 layer = GENERATE(0U, 2U);
+    CAPTURE(layer);
+    ImageInfo array = MakeInfo();
+    array.size = {128, 128, 1};
+    array.block = {0, 4, 0};
+    array.resources = {8, 6};
+    array.layer_stride = CalculateLayerStride(array);
+    array.maybe_unaligned_layer_stride = CalculateLayerSize(array);
+    REQUIRE(array.maybe_unaligned_layer_stride < array.layer_stride);
+
+    Fixture f{0xA0000};
+    f.runtime.image_copies.emplace();
+    const ImageId id = Access::Insert(*f.cache, array, gpu_addr, cpu_addr);
+    Access::RegisterAllocation(*f.cache, id);
+    Access::WriteGpu(*f.cache, id, {});
+
+    // With one layer, nothing asks the game to align the distance to the next one.
+    Tegra::Engines::Maxwell3D::Regs::RenderTargetConfig rt{};
+    rt.width = array.size.width;
+    rt.height = array.size.height;
+    rt.format = Tegra::RenderTargetFormat::A8B8G8R8_UNORM;
+    rt.tile_mode.block_height.Assign(array.block.height);
+    rt.depth.Assign(1);
+    rt.array_pitch = array.maybe_unaligned_layer_stride / 4;
+    const ImageInfo target{rt, Tegra::Texture::MsaaMode::Msaa1x1};
+    const u32 offset = layer * array.layer_stride;
+    const ImageId joined = Access::Join(*f.cache, target, gpu_addr + offset, cpu_addr + offset);
+    const auto& image = Access::Image(*f.cache, joined);
+    CHECK(image.gpu_addr == gpu_addr);
+    CHECK(image.info.resources == array.resources);
+    CHECK(image.info.layer_stride == array.layer_stride);
+    CHECK(image.guest_size_bytes == CalculateGuestSizeInBytes(array));
+}
+
+TEST_CASE("A partial load of one level of a mipmapped array finds each layer",
+          "[video_core][texture_cache][array_level_target]") {
+    using namespace VideoCommon;
+    constexpr GPUVAddr array_gpu = 0x4000000;
+    const s32 level = GENERATE(0, 1);
+    CAPTURE(level);
+    ImageInfo array = MakeInfo();
+    array.size = {128, 128, 1};
+    array.block = {0, 4, 0};
+    array.resources = {8, 6};
+    const u32 stride = CalculateLayerStride(array);
+    const GPUVAddr level_gpu = array_gpu + CalculateMipLevelOffsets(array)[level];
+    ImageInfo target = array;
+    target.size = {128U >> level, 128U >> level, 1};
+    target.block.height -= level;
+    target.resources.levels = 1;
+    target.layer_stride = target.maybe_unaligned_layer_stride = stride;
+
+    const std::array dirty{std::pair<u64, u64>{0, CalculateGuestSizeInBytes(target)}};
+    const UnswizzlePlan plan = PlanUnswizzleImageRows(level_gpu, target, dirty);
+    REQUIRE(plan.layout_valid);
+    REQUIRE(plan.runs.size() == plan.copies.size());
+    std::array<GPUVAddr, 6> first{};
+    std::array<u64, 6> bytes{};
+    for (size_t i = 0; i < plan.runs.size(); ++i) {
+        const s32 layer = plan.copies[i].image_subresource.base_layer;
+        if (bytes[layer] == 0) {
+            first[layer] = plan.runs[i].src_addr;
+        }
+        bytes[layer] += plan.runs[i].guest_bytes;
+    }
+    for (u32 layer = 0; layer < 6; ++layer) {
+        CAPTURE(layer);
+        CHECK(first[layer] == level_gpu + u64{layer} * stride);
+        CHECK(bytes[layer] == target.size.width * target.size.height * 4);
+    }
+}
+
+TEST_CASE("A layer stride smaller than the layer stays inside the image's bytes",
+          "[video_core][texture_cache][array_level_target]") {
+    using namespace VideoCommon;
+    constexpr GPUVAddr gpu_addr = 0x100000;
+    constexpr s32 layers = 3;
+    // Zero stands for the stride of layers that follow each other.
+    const u32 stride = GENERATE(0U, 0x200U, 0x4000U);
+    CAPTURE(stride);
+    ImageInfo info = MakeInfo();
+    info.resources.layers = layers;
+    info.layer_stride = info.maybe_unaligned_layer_stride = stride;
+    const u32 layer_size = CalculateLayerSize(info);
+    REQUIRE(layer_size == 0x4000);
+    const u32 distance = stride != 0 ? stride : layer_size;
+    const u64 end = u64{distance} * (layers - 1) + layer_size;
+    REQUIRE(CalculateGuestSizeInBytes(info) >= end);
+
+    Fixture f;
+    std::vector<u8> guest(CalculateGuestSizeInBytes(info));
+    for (size_t i = 0; i < guest.size(); ++i) {
+        guest[i] = static_cast<u8>(i ^ (i >> 8) ^ (i >> 16));
+    }
+    std::vector<u8> loaded(CalculateUnswizzledSizeBytes(info));
+    static_cast<void>(UnswizzleImage(*f.memory, gpu_addr, info, guest, loaded));
+    ImageInfo lone = info;
+    lone.resources.layers = 1;
+    for (s32 layer = 0; layer < layers; ++layer) {
+        CAPTURE(layer);
+        std::vector<u8> expected(layer_size);
+        static_cast<void>(UnswizzleImage(
+            *f.memory, gpu_addr, lone,
+            std::span<const u8>{guest}.subspan(size_t{distance} * layer, layer_size), expected));
+        CHECK(std::equal(expected.begin(), expected.end(), loaded.begin() + layer_size * layer));
+    }
+
+    std::fill_n(f.bytes, end + 0x1000, u8{0xEE});
+    std::ranges::fill(loaded, u8{0x55});
+    Common::ScratchBuffer<u8> scratch;
+    SwizzleImage(*f.memory, gpu_addr, info, FullDownloadCopies(info), loaded, scratch);
+    CHECK(std::all_of(f.bytes, f.bytes + end, [](u8 byte) { return byte == 0x55; }));
+    CHECK(std::all_of(f.bytes + end, f.bytes + end + 0x1000, [](u8 byte) { return byte == 0xEE; }));
+}
+
+TEST_CASE("A target of several layers without a stride has them one after the other",
+          "[video_core][texture_cache][array_level_target]") {
+    using namespace VideoCommon;
+    using Tegra::Engines::Maxwell3D;
+    constexpr s32 layers = 3;
+    const bool depth = GENERATE(false, true);
+    CAPTURE(depth);
+    const auto info = [&](u32 count) {
+        if (depth) {
+            Maxwell3D::Regs::Zeta zeta{};
+            zeta.format = Tegra::DepthFormat::Z32_FLOAT;
+            zeta.tile_mode.block_height.Assign(3);
+            Maxwell3D::Regs::ZetaSize size{};
+            size.width = 128;
+            size.height = 128;
+            size.depth.Assign(count);
+            return ImageInfo{zeta, size, Tegra::Texture::MsaaMode::Msaa1x1};
+        }
+        Maxwell3D::Regs::RenderTargetConfig target{};
+        target.format = Tegra::RenderTargetFormat::A8B8G8R8_UNORM;
+        target.width = 128;
+        target.height = 128;
+        target.depth.Assign(count);
+        target.tile_mode.block_height.Assign(3);
+        return ImageInfo{target, Tegra::Texture::MsaaMode::Msaa1x1};
+    };
+    const ImageInfo target = info(layers);
+    REQUIRE(target.resources == SubresourceExtent{.levels = 1, .layers = layers});
+    CHECK(target.layer_stride == 128 * 128 * 4);
+    CHECK(target.maybe_unaligned_layer_stride == 128 * 128 * 4);
+    CHECK(CalculateGuestSizeInBytes(target) == layers * 128 * 128 * 4);
+    const ImageBase image{target, 0x100000, 0x10000};
+    for (s32 layer = 0; layer < layers; ++layer) {
+        CHECK(image.TryFindBase(0x100000 + layer * 128 * 128 * 4) ==
+              SubresourceBase{.level = 0, .layer = layer});
+    }
+    // One layer has none to tell, and it still fits any array.
+    CHECK(info(1).layer_stride == 0);
+}
+
 TEST_CASE("A texture of a multisampled target's samples gets what each frame drew",
           "[video_core][texture_cache][msaa_alias]") {
     using namespace VideoCommon;
