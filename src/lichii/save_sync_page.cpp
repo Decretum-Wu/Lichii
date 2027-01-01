@@ -49,6 +49,10 @@ QString ProfileName(const std::string& owner) {
     return {};
 }
 
+QString ThisPcName() {
+    return QSysInfo::machineHostName().section(QLatin1Char('.'), 0, 0);
+}
+
 QWidget* MakePoints(const QString& title, const QString& icon, const QColor& tint,
                     const QStringList& points, qreal scale) {
     const auto px = [scale](int size) { return qRound(size * scale); };
@@ -284,6 +288,8 @@ void SaveSyncPage::BuildOn() {
                "connected, connect it. If you deleted the folder, send your saves again.")
                 .arg(QString::fromLatin1(Sync::RemoteFolderName)),
             scale, again));
+        // What the last look found says nothing about a new folder.
+        return;
     }
     const auto owner = CurrentSaveOwner();
     if (!owner.empty() && !settings.players.contains(owner)) {
@@ -389,6 +395,12 @@ QWidget* SaveSyncPage::MakeRow(const Sync::Item& item, bool first) {
     line->addWidget(MakeIcon(look.icon, px(17), look.tint));
     line->addLayout(words(look.title, look.detail), 5);
 
+    // As wide in every row, so that the states stay below each other.
+    auto* const action = Plain(new QWidget);
+    action->setMinimumWidth(px(92));
+    auto* const action_line = new QHBoxLayout(action);
+    action_line->setContentsMargins(0, 0, 0, 0);
+    action_line->addStretch(1);
     const bool usable = !SaveSyncManager::Instance()->IsSyncing() &&
                         !SaveManager::Instance()->IsPlaying(item.save.key.title_id);
     if (item.state == State::TwoVersions && usable) {
@@ -403,14 +415,15 @@ QWidget* SaveSyncPage::MakeRow(const Sync::Item& item, bool first) {
                 }
             });
         });
-        line->addWidget(compare);
+        action_line->addWidget(compare);
     } else if (item.state == State::Newer && usable) {
         auto* const get = MakeButton(tr("Get it"), {}, PillButton::Kind::Control, 34, scale);
         get->setAccessibleName(tr("Get the save of %1").arg(game.name));
         get->setProperty("focusKey", QString(QStringLiteral("save-") + id));
         connect(get, &QAbstractButton::clicked, this, [this, item] { Get(item); });
-        line->addWidget(get);
+        action_line->addWidget(get);
     }
+    line->addWidget(action);
     auto* const toggle = new Spotlight::ToggleSwitch;
     toggle->setChecked(item.state != State::Off);
     toggle->setAccessibleName(tr("Sync %1").arg(game.name));
@@ -558,7 +571,7 @@ void SaveSyncPage::Confirm(Sync::Settings next, const Sync::Preview& preview, st
     QLineEdit* pc_name = nullptr;
     if (!added) {
         label(tr("The name of this PC"));
-        pc_name = new QLineEdit(next.pc_name.empty() ? QSysInfo::machineHostName()
+        pc_name = new QLineEdit(next.pc_name.empty() ? ThisPcName()
                                                      : QString::fromStdString(next.pc_name));
         pc_name->setMaxLength(40);
         pc_name->setFont(Spotlight::Font(14, 500));
@@ -580,7 +593,7 @@ void SaveSyncPage::Confirm(Sync::Settings next, const Sync::Preview& preview, st
         {.icon = QStringLiteral("folder-open"),
          .tint = Color::Accent(),
          .title = added ? tr("Sync the saves of %1 too?").arg(profile)
-                        : tr("Start to sync your saves?"),
+                        : tr("Start syncing your saves?"),
          .text = saves == 0
                      ? tr("This PC has no saves yet. They go to %1 after you play.").arg(folder)
                      : tr("%n save(s), %1 in all, go to %2. So do new ones after you play.", nullptr,
@@ -598,7 +611,7 @@ void SaveSyncPage::Confirm(Sync::Settings next, const Sync::Preview& preview, st
     if (const auto name = name_now.trimmed(); !name.isEmpty()) {
         next.pc_name = name.toStdString();
     } else if (next.pc_name.empty()) {
-        next.pc_name = QSysInfo::machineHostName().toStdString();
+        next.pc_name = ThisPcName().toStdString();
     }
     const auto index = static_cast<std::size_t>(player);
     if (index < preview.players.size()) {

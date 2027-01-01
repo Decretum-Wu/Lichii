@@ -127,6 +127,17 @@
     </message>
 </context>
 <context>
+    <name>SaveSyncPage</name>
+    <message numerus="yes">
+        <location filename="../../src/lichii/save_sync_page.cpp"/>
+        <source>%n save(s), %1 in all, go to %2. So do new ones after you play.</source>
+        <translation>
+            <numerusform>%n save, %1 in all, goes to %2. So do new ones after you play.</numerusform>
+            <numerusform>%n saves, %1 in all, go to %2. So do new ones after you play.</numerusform>
+        </translation>
+    </message>
+</context>
+<context>
     <name>SavesList</name>
     <message numerus="yes">
         <location filename="../../src/lichii/saves_page.cpp"/>
