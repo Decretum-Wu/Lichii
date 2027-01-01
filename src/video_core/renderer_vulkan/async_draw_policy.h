@@ -10,12 +10,12 @@
 
 namespace Vulkan {
 
-/// Whether skipping a pending draw would lose persistent data rather than one frame's color.
-/// Z-pass sample counting is not included: the native pending policy already bounds its waits,
-/// and Ocarina of Time enables the counter for every draw.
-constexpr bool DrawHasPersistentSideEffects(bool rasterize_enabled, bool transform_feedback,
-                                            bool writes_storage) {
-    return !rasterize_enabled || transform_feedback || writes_storage;
+/// Whether a draw exists for the data it writes: without a rasterizer it makes no pixels, and
+/// transform feedback fills a buffer. Other draws that also write storage or images stay under the
+/// policy below, as they may be ordinary draws of a game that does so all the time. So do draws
+/// that count samples: Ocarina of Time has the counter on for every draw.
+constexpr bool DrawExistsForItsData(bool rasterize_enabled, bool transform_feedback) {
+    return !rasterize_enabled || transform_feedback;
 }
 
 /// Whether a draw whose graphics pipeline is still building may be skipped (asynchronous
@@ -27,14 +27,13 @@ constexpr bool DrawHasPersistentSideEffects(bool rasterize_enabled, bool transfo
 /// @param index_count    Index count of the draw.
 /// @param vertex_count   Vertex count of the draw.
 /// @param discard_native Allow skipping depth-tested native draws (EDEN_NX2_ASYNC_DISCARD=1).
-/// @param side_effects   The draw writes storage, images or transform feedback, or disables
-///                       rasterization, so skipping it loses persistent data rather than one
+/// @param data_draw      DrawExistsForItsData: skipping it loses data for the session, not one
 ///                       frame's color.
 /// @return True when the draw may be skipped.
 constexpr bool CanDiscardPendingDraw(bool native, bool depth_enabled, u32 index_count,
                                     u32 vertex_count, bool discard_native = false,
-                                    bool side_effects = false) {
-    if (side_effects) {
+                                    bool data_draw = false) {
+    if (data_draw) {
         return false;
     }
     // Native draws can produce persistent resources, even with depth enabled. They are only
