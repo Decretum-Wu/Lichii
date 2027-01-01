@@ -123,7 +123,7 @@ private:
     /// Until Lichii's settings close.
     SaveSyncPage::Server server;
     /// Holds the backup that came from the server while it is brought in.
-    std::unique_ptr<QTemporaryDir> received;
+    std::shared_ptr<QTemporaryDir> received;
     /// Stops what waits for the server.
     std::stop_source online{std::nostopstate};
     /// The save that was opened with the keyboard, to go back to.

@@ -514,11 +514,12 @@ QWidget* SaveSyncPage::MakeRow(const Sync::Item& item, bool first) {
         compare->setAccessibleName(tr("Compare the saves of %1").arg(game.name));
         compare->setProperty("focusKey", QString(QStringLiteral("save-") + id));
         connect(compare, &QAbstractButton::clicked, this, [this, item] {
-            SaveSyncManager::Instance()->AskWhichSave(this, item, false, [](bool chosen) {
-                if (chosen) {
-                    SaveSyncManager::Instance()->Sync(Sync::Direction::Up);
-                }
-            });
+            SaveSyncManager::Instance()->AskWhichSave(
+                this, item, false, [](const std::optional<Sync::Error>& error) {
+                    if (error && !*error) {
+                        SaveSyncManager::Instance()->Sync(Sync::Direction::Up);
+                    }
+                });
         });
         action_line->addWidget(compare);
     } else if (item.state == State::Newer && usable) {

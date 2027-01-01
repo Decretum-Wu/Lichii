@@ -1249,7 +1249,7 @@ void SavesList::ChooseBackupThere(const std::string& folder, const QString& game
 }
 
 void SavesList::GetBackup(const std::string& path, s64 saved) {
-    received = std::make_unique<QTemporaryDir>();
+    received = std::make_shared<QTemporaryDir>();
     const auto parts = QString::fromStdString(path).split(QLatin1Char('/'));
     const auto game = parts[parts.size() - 2];
     // Names on the server can have characters that a file here can't.
@@ -1262,7 +1262,7 @@ void SavesList::GetBackup(const std::string& path, s64 saved) {
     const auto found = std::make_shared<Console::Found>();
     WorkOnline(
         tr("Getting the backup…"),
-        [=, login = server](std::stop_token stop) {
+        [=, login = server, holder = received](std::stop_token stop) {
             *error = OpenServer(login)->Get(path, file, stop);
             if (*error) {
                 return;
@@ -1274,6 +1274,9 @@ void SavesList::GetBackup(const std::string& path, s64 saved) {
             *found = Console::Find(file).front();
             found->tool = Console::Tool::Jksv;
             found->game_folder = game.toStdString();
+            if (!found->title_id) {
+                found->title_id = Console::ParseTitle(found->game_folder);
+            }
         },
         [=, this] {
             if (*error) {
@@ -1470,7 +1473,8 @@ void SavesList::Replace(const Incoming& backup, const SaveState& now) {
     const auto outcome = std::make_shared<Backups::Outcome>();
     Work(
         tr("Bringing it in…"),
-        [=, folders = SaveManager::Folders(), keep = SaveManager::VersionsToKeep()] {
+        [=, holder = received, folders = SaveManager::Folders(),
+         keep = SaveManager::VersionsToKeep()] {
             *outcome = Console::Import(folders, now.save, *backup, keep);
             // Also when the page is closed by then.
             QMetaObject::invokeMethod(SaveManager::Instance(), &SaveManager::Changed,

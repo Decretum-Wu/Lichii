@@ -62,9 +62,10 @@ public:
     /// Looks for a newer save, for a few seconds at most. Returns false if the player doesn't want
     /// to play after all.
     bool BeforePlay(QWidget* parent, u64 title_id);
-    /// Shows the versions and carries out the choice. `done` gets whether one was chosen.
+    /// Shows the versions and carries out the choice. `done` gets how that went, or nothing if the
+    /// player decides later. Before a game, the caller shows what went wrong.
     void AskWhichSave(QWidget* parent, const Item& item, bool before_play,
-                      std::function<void(bool)> done);
+                      std::function<void(std::optional<QtCommon::SaveSync::Error>)> done);
 
     /// For the server of this place, until Lichii closes.
     void UsePassword(const Settings& place, const QString& password);
@@ -128,6 +129,8 @@ private:
     s64 last_time = 0;
     QString progress;
     bool syncing = false;
+    /// How often the settings changed.
+    u64 changes = 0;
     /// Stops the saves that the player picked, by item.
     std::multimap<std::string, std::stop_source> choosing;
     /// The player chose not to sign in until Lichii starts again.

@@ -1154,7 +1154,8 @@ Error Choose(const Context& context, const Item& chosen_from, const std::string&
             return {Problem::Outdated};
         }
         const auto same = [](const Side& a, const Side& b) { return a.contents == b.contents; };
-        if (item.here.contents != chosen_from.here.contents ||
+        if (item.state != chosen_from.state ||
+            item.here.contents != chosen_from.here.contents ||
             !std::ranges::is_permutation(item.there, chosen_from.there, same)) {
             return {Problem::Outdated};
         }

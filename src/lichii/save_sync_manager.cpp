@@ -48,6 +48,12 @@ namespace {
 constexpr int LookLimitMs = 8'000;
 constexpr int ShowProgressAfterMs = 400;
 
+void ShowSoon(QProgressDialog& dialog) {
+    dialog.setMinimumDuration(ShowProgressAfterMs);
+    // Without a value, Qt keeps to the 4 seconds that it starts with.
+    dialog.setValue(0);
+}
+
 SaveSyncManager* instance = nullptr;
 
 std::string MachineId() {
@@ -352,6 +358,7 @@ bool SaveSyncManager::ChangeSettings(const Settings& changed) {
         sync_stop.request_stop();
     }
     settings = changed;
+    ++changes;
     emit Changed();
     return true;
 }
@@ -445,8 +452,13 @@ void SaveSyncManager::Refresh() {
             context.stop = std::move(stop);
             found->first = QtCommon::SaveSync::Check(context, found->second);
         },
-        [this, found] {
+        [this, found, started = changes] {
             if (!settings.on || syncing) {
+                return;
+            }
+            if (started != changes) {
+                // It looked at the place from before.
+                Refresh();
                 return;
             }
             last_error = found->first;
@@ -476,19 +488,20 @@ void SaveSyncManager::KeepPassword(const Settings& place,
     Do(
         [result, known = secret, account = AccountOf(place),
          in_file = place.password_in_file](std::stop_token) {
-            QString password;
-            {
-                std::scoped_lock lock{known->mutex};
-                if (known->account != account || !known->password) {
-                    return;
+            std::unique_lock lock{known->mutex};
+            if (known->account != account || !known->password) {
+                return;
+            }
+            const QString password = *known->password;
+            if (in_file) {
+                // Still locked, so that ForgetPassword removes the file after this or stops it.
+                if (WritePasswordFile(account, password)) {
+                    *result = PasswordStore::Result::Done;
                 }
-                password = *known->password;
+                return;
             }
-            if (!in_file) {
-                *result = PasswordStore::Save(account, password);
-            } else if (WritePasswordFile(account, password)) {
-                *result = PasswordStore::Result::Done;
-            }
+            lock.unlock();
+            *result = PasswordStore::Save(account, password);
         },
         [result, done = std::move(done)] { done(*result); });
 }
@@ -638,6 +651,32 @@ bool SaveSyncManager::BeforePlay(QWidget* parent, u64 title_id) {
     };
     const auto found = std::make_shared<Found>();
     bool typed = false;
+    // Set once a save that the player picked didn't come.
+    bool missed = false;
+    bool none_here = false;
+    /// Whether to play, or nothing to look again.
+    const auto ask_again = [&](const Error& error, const QString& title,
+                               const QString& safe) -> std::optional<bool> {
+        missed = true;
+        const int next_step =
+            Ask(parent, {.icon = QStringLiteral("warning-circle"),
+                         .tint = Color::Warning(),
+                         .title = title,
+                         .text = Explain(error),
+                         .safe = safe,
+                         .choices = {tr("Try again"),
+                                     none_here ? tr("Play without a save")
+                                               : tr("Play with this PC's save")},
+                         .width = 480});
+        if (next_step == 0) {
+            return std::nullopt;
+        }
+        if (next_step < 0) {
+            Sync(Direction::Up);
+        }
+        return next_step == 1;
+    };
+    const auto no_save_lost = tr("No save is lost. Lichii looks at them again the next time.");
     int limit = std::max(LookLimitMs - static_cast<int>(waited.elapsed()), 0);
     for (;; limit = LookLimitMs) {
         *found = {};
@@ -645,7 +684,7 @@ bool SaveSyncManager::BeforePlay(QWidget* parent, u64 title_id) {
         QProgressDialog dialog(tr("Looking for a newer save…"), tr("Start without it"), 0, 0,
                                parent);
         dialog.setWindowModality(Qt::ApplicationModal);
-        dialog.setMinimumDuration(ShowProgressAfterMs);
+        ShowSoon(dialog);
         QTimer::singleShot(limit, &loop, &QEventLoop::quit);
         connect(&dialog, &QProgressDialog::canceled, &loop, &QEventLoop::quit);
         const auto result = std::make_shared<Found>();
@@ -661,6 +700,7 @@ bool SaveSyncManager::BeforePlay(QWidget* parent, u64 title_id) {
                 }
             });
         loop.exec();
+        const bool skipped = dialog.wasCanceled();
         dialog.reset();
         stop.request_stop();
         if (found->error.problem == Problem::SignIn && !playing_signed_out &&
@@ -672,10 +712,18 @@ bool SaveSyncManager::BeforePlay(QWidget* parent, u64 title_id) {
             playing_signed_out = true;
         }
         if (found->error) {
-            LOG_WARNING(Frontend, "Starting without a look for a newer save: problem={} '{}'",
+            LOG_WARNING(Frontend, "Save sync could not look for a newer save: problem={} '{}'",
                         static_cast<int>(found->error.problem), found->error.detail);
-            return true;
+            if (!missed || skipped) {
+                return true;
+            }
+            if (const auto play =
+                    ask_again(found->error, tr("That didn't work yet"), no_save_lost)) {
+                return *play;
+            }
+            continue;
         }
+        missed = false;
         const auto owner = CurrentSaveOwner();
         const auto item = std::ranges::find_if(found->items, [&](const Item& each) {
             return !each.error && (each.state == State::Newer || each.state == State::TwoVersions) &&
@@ -684,6 +732,7 @@ bool SaveSyncManager::BeforePlay(QWidget* parent, u64 title_id) {
         if (item == found->items.end()) {
             return true;
         }
+        none_here = item->here.contents.empty();
         const auto game = SaveManager::Instance()->FindGame(title_id);
         const auto play_on = [&] {
             // Another save of this game can have a question of its own.
@@ -693,23 +742,32 @@ bool SaveSyncManager::BeforePlay(QWidget* parent, u64 title_id) {
             });
         };
         if (item->state == State::TwoVersions) {
-            std::optional<bool> chosen;
+            bool answered = false;
+            std::optional<Error> outcome;
             QEventLoop asking;
-            AskWhichSave(parent, *item, true, [&](bool picked) {
-                chosen = picked;
+            AskWhichSave(parent, *item, true, [&](std::optional<Error> error) {
+                answered = true;
+                outcome = std::move(error);
                 asking.quit();
             });
-            if (!chosen) {
+            if (!answered) {
                 asking.exec();
             }
-            if (!*chosen || play_on()) {
+            if (!outcome) {
+                return true;
+            }
+            if (*outcome) {
+                if (const auto play =
+                        ask_again(*outcome, tr("That didn't work yet"), no_save_lost)) {
+                    return *play;
+                }
+            } else if (play_on()) {
                 return true;
             }
             continue;
         }
 
         const auto& there = item->there.front();
-        const bool none_here = item->here.contents.empty();
         const int picked = Ask(
             parent,
             {.picture = game.icon,
@@ -740,7 +798,7 @@ bool SaveSyncManager::BeforePlay(QWidget* parent, u64 title_id) {
             QProgressDialog wait(tr("Getting the save from %1…").arg(PcName(there)), tr("Stop"), 0,
                                  0, parent);
             wait.setWindowModality(Qt::ApplicationModal);
-            wait.setMinimumDuration(ShowProgressAfterMs);
+            ShowSoon(wait);
             auto getting_it = Choose(*item, there.contents, [&](const Error& result_error) {
                 error = result_error;
                 getting.quit();
@@ -756,27 +814,16 @@ bool SaveSyncManager::BeforePlay(QWidget* parent, u64 title_id) {
             }
             continue;
         }
-        const int next_step =
-            Ask(parent, {.icon = QStringLiteral("warning-circle"),
-                         .tint = Color::Warning(),
-                         .title = tr("The newer save isn't here"),
-                         .text = Explain(error),
-                         .safe = none_here ? QString{} : tr("This PC's save wasn't touched."),
-                         .choices = {tr("Try again"),
-                                     none_here ? tr("Play without a save")
-                                               : tr("Play with this PC's save")},
-                         .width = 480});
-        if (next_step < 0) {
-            Sync(Direction::Up);
-        }
-        if (next_step != 0) {
-            return next_step == 1;
+        if (const auto play =
+                ask_again(error, tr("The newer save isn't here"),
+                          none_here ? QString{} : tr("This PC's save wasn't touched."))) {
+            return *play;
         }
     }
 }
 
 void SaveSyncManager::AskWhichSave(QWidget* parent, const Item& item, bool before_play,
-                                   std::function<void(bool)> done) {
+                                   std::function<void(std::optional<Error>)> done) {
     const auto game = SaveManager::Instance()->FindGame(item.save.key.title_id);
     const bool has_here = !item.here.contents.empty();
     auto* const content = Plain(new QWidget);
@@ -824,24 +871,24 @@ void SaveSyncManager::AskWhichSave(QWidget* parent, const Item& item, bool befor
          .note = later,
          .width = item.there.size() + has_here > 2 ? 820 : 620});
     if (picked.empty()) {
-        done(false);
+        done(std::nullopt);
         return;
     }
     // Goes away with the settings if the player closes them meanwhile.
     const QPointer wait{new QProgressDialog(tr("Keeping a backup and changing the save…"),
                                             tr("Stop"), 0, 0, parent)};
     wait->setWindowModality(Qt::ApplicationModal);
-    wait->setMinimumDuration(ShowProgressAfterMs);
+    ShowSoon(*wait);
     auto stop = Choose(
         item, picked,
-        [this, wait, parent = QPointer<QWidget>{parent}, done = std::move(done)](
+        [this, wait, before_play, parent = QPointer<QWidget>{parent}, done = std::move(done)](
             const Error& error) {
             if (wait) {
                 wait->reset();
                 wait->deleteLater();
             }
             // The choice holds even if it can only go up later.
-            if (error && parent) {
+            if (error && parent && !before_play) {
                 Ask(parent, {.icon = QStringLiteral("warning-circle"),
                              .tint = Color::Warning(),
                              .title = tr("That didn't work yet"),
@@ -851,7 +898,7 @@ void SaveSyncManager::AskWhichSave(QWidget* parent, const Item& item, bool befor
                              .choices = {tr("OK")}});
             }
             Refresh();
-            done(!error);
+            done(error);
         });
     connect(wait, &QProgressDialog::canceled, this,
             [stop = std::move(stop)]() mutable { stop.request_stop(); });

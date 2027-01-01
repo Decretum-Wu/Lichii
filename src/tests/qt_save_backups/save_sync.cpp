@@ -257,6 +257,32 @@ private slots:
         QCOMPARE(b.Live(), std::string{"laptop 2"});
     }
 
+    void anotherPcAnswersTheQuestionFirst() {
+        const Folder folder;
+        auto a = folder.Make("Desktop");
+        auto b = folder.Make("Laptop");
+        a.Play("desktop");
+        b.Play("laptop");
+        QVERIFY(!a.Connect());
+        QVERIFY(!b.Connect());
+        // Neither sees the other's yet, so both go up.
+        b.flaky->fail_put = "pcs/";
+        QVERIFY(b.Run());
+        QVERIFY(!a.Run());
+        b.flaky->fail_put.reset();
+        QVERIFY(!b.Run());
+        QVERIFY(!a.Check());
+        QVERIFY(!b.Check());
+        QVERIFY(a.Is(State::TwoVersions));
+        QVERIFY(b.Is(State::TwoVersions));
+        QVERIFY(!a.ChooseHere());
+        // The same two saves, but the other PC's is the newer one by now.
+        QCOMPARE(b.ChooseHere().problem, Problem::Outdated);
+        QCOMPARE(b.Live(), std::string{"laptop"});
+        QVERIFY(!b.Check());
+        QVERIFY(b.Is(State::Newer));
+    }
+
     void threePcs() {
         const Folder folder;
         auto a = folder.Make("Desktop");

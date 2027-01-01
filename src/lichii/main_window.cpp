@@ -3837,6 +3837,7 @@ void MainWindow::BootGame(const QString& filename, Service::AM::FrontendAppletPa
                                                                 : std::string{});
     }
     if (!save_sync->BeforePlay(this, title_id) || close_pending) {
+        bug_reporter->ClearGame();
         return;
     }
     save_warning.clear();

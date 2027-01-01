@@ -34,6 +34,13 @@ using SaveBackups::AddToZip;
 using SaveBackups::PathText;
 using SaveBackups::Text;
 
+std::optional<u64> ParseTitle(std::string_view hex) {
+    u64 title{};
+    const auto [end, error] = std::from_chars(hex.data(), hex.data() + hex.size(), title, 16);
+    return hex.size() == 16 && error == std::errc{} && end == hex.data() + 16 ? std::optional{title}
+                                                                              : std::nullopt;
+}
+
 namespace {
 
 /// More than a console gives to any save. A damaged or hostile file can claim anything.
@@ -115,13 +122,6 @@ std::vector<fs::path> Children(const fs::path& folder) {
         }
     }
     return children;
-}
-
-std::optional<u64> ParseTitle(std::string_view hex) {
-    u64 title{};
-    const auto [end, error] = std::from_chars(hex.data(), hex.data() + hex.size(), title, 16);
-    return hex.size() == 16 && error == std::errc{} && end == hex.data() + 16 ? std::optional{title}
-                                                                              : std::nullopt;
 }
 
 /// Checkpoint names the folder of a game "0x0100F2C0115B6000 Its name".
