@@ -978,10 +978,10 @@ void LobbyDialog::ClearRoom() {
     emit PresenceChanged({}, {}, {}, 0);
 }
 
-void LobbyDialog::UpdateRoom(const FriendPlay::Membership& data) {
-    const auto& lobby = data.lobby;
+void LobbyDialog::UpdateRoom(const FriendPlay::Membership& snapshot) {
+    const auto& lobby = snapshot.lobby;
     const bool entering = stack->currentWidget() != room;
-    membership = data;
+    membership = snapshot;
     std::set<std::string> ids;
     std::erase_if(membership.members,
                   [&](const auto& member) { return !ids.insert(member.member_id).second; });
@@ -1001,12 +1001,13 @@ void LobbyDialog::UpdateRoom(const FriendPlay::Membership& data) {
         SetPlaying(false);
     }
     const int scroll = members->verticalScrollBar()->value();
-    const bool host = std::ranges::any_of(
-        membership.members, [&](const auto& m) { return m.host && m.member_id == data.member_id; });
+    const bool host = std::ranges::any_of(membership.members, [&](const auto& m) {
+        return m.host && m.member_id == snapshot.member_id;
+    });
     player_count->setText(tr("%1 / %2").arg(membership.members.size()).arg(lobby.capacity));
     for (int i = 0; i < member_labels.size(); ++i) {
         const auto& member = membership.members[i];
-        const bool self = member.member_id == data.member_id;
+        const bool self = member.member_id == snapshot.member_id;
         const auto& name = member_labels.at(i);
         auto* row = members->topLevelItem(i);
         if (!row || row->data(0, Qt::UserRole).toString() != Text(member.member_id)) {

@@ -319,7 +319,7 @@ QWidget* LobbyDialog::CreatePresence(bool in_game) {
     connect(button->panel->open, &QPushButton::clicked, this, &LobbyDialog::OpenRequested);
     connect(this, &LobbyDialog::PresenceChanged, button,
             [this, button, container](const QString& lobby, const QString& game, const QIcon& art,
-                                      int capacity) {
+                                      int player_limit) {
                 const auto n = members->topLevelItemCount();
                 button->RosterChanged();
                 button->setText(tr("%1 in lobby").arg(n));
@@ -328,7 +328,7 @@ QWidget* LobbyDialog::CreatePresence(bool in_game) {
                 button->updateGeometry();
                 button->update();
                 container->setVisible(n > 0);
-                button->panel->Refresh(lobby, game, art, capacity);
+                button->panel->Refresh(lobby, game, art, player_limit);
             });
     return container;
 }
