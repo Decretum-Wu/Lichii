@@ -37,7 +37,7 @@ struct Folders {
     std::filesystem::path backups;
 };
 
-enum class Kind { BeforePlay, AfterPlay, Manual, BeforeRestore, BeforeDelete };
+enum class Kind { BeforePlay, AfterPlay, Manual, BeforeRestore, BeforeDelete, Synced };
 
 struct Version {
     /// The file name without its extension. A later version has a higher number in front.
@@ -87,9 +87,20 @@ bool IsBackedUp(const Folders& folders, const Save& save, const Tree& tree);
 /// A version that the player makes. It stays until the player deletes it.
 Outcome BackUp(const Folders& folders, const Save& save, const std::string& name);
 /// A version for "Back up all". Makes none if the last one is the same.
-Outcome BackUpChanged(const Folders& folders, const Save& save, std::size_t keep);
+Outcome BackUpChanged(const Folders& folders, const Save& save, std::size_t keep,
+                      Kind kind = Kind::Manual);
 /// Backs up the current save, checks that backup and the version, and only then replaces the save.
-Outcome Restore(const Folders& folders, const Save& save, const std::string& id, std::size_t keep);
+/// With `replaces`, only if the save still has these contents. They are empty for no save.
+Outcome Restore(const Folders& folders, const Save& save, const std::string& id, std::size_t keep,
+                const std::optional<std::string>& replaces = {});
+/// Adds the version that another PC made of its save of this title, once all of it is read and has
+/// these contents. Returns the one that is here already, if there is one.
+Outcome Receive(const Folders& folders, const Save& save, u64 title_id,
+                const std::filesystem::path& archive, const std::string& contents,
+                const std::string& name);
+/// Copies a version to a file outside the backup folder and reads the copy back.
+Error CopyOut(const Folders& folders, const SaveKey& key, const std::string& id,
+              const std::filesystem::path& to);
 /// Backs up the save, checks that backup, and only then deletes the save.
 Outcome Delete(const Folders& folders, const Save& save, std::size_t keep);
 

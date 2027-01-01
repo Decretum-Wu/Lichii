@@ -14,6 +14,22 @@ target_link_libraries(save_backups_tests PRIVATE
 )
 add_test(NAME save_backups COMMAND save_backups_tests)
 
+add_executable(save_sync_tests
+    save_sync.cpp
+    sync_world.h
+    ../../frontend_common/save_files.cpp
+    ../../qt_common/util/save_backups.cpp
+    ../../qt_common/util/save_remote.cpp
+    ../../qt_common/util/save_sync.cpp
+)
+target_include_directories(save_sync_tests PRIVATE ../..)
+target_link_libraries(save_sync_tests PRIVATE
+    common QuaZip::QuaZip ZLIB::ZLIB OpenSSL::Crypto
+    Qt6::Core Qt6::Test
+    ${PLATFORM_LIBRARIES}
+)
+add_test(NAME save_sync COMMAND save_sync_tests)
+
 add_executable(save_manager_tests
     save_manager.cpp
     ../../lichii/save_manager.cpp

@@ -432,6 +432,8 @@ QString KindName(const Backups::Version& version) {
         return SaveDetails::tr("Before you restored");
     case Kind::BeforeDelete:
         return SaveDetails::tr("Before you deleted the save");
+    case Kind::Synced:
+        return SaveDetails::tr("Synced with another PC");
     case Kind::Manual:
         break;
     }

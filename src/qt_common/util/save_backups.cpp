@@ -50,6 +50,7 @@ constexpr std::array KindNames{
     std::pair{Kind::Manual, std::string_view{"manual"}},
     std::pair{Kind::BeforeRestore, std::string_view{"before-restore"}},
     std::pair{Kind::BeforeDelete, std::string_view{"before-delete"}},
+    std::pair{Kind::Synced, std::string_view{"synced"}},
 };
 
 std::string_view NameOf(Kind kind) {
@@ -210,6 +211,7 @@ void ReadNote(const fs::path& path, Version& version) {
     }
 }
 
+/// A key without an owner also takes the save of a profile on another PC.
 bool ReadList(QuaZip& zip, const SaveKey& key, Stored& out) {
     QuaZipFile file(&zip);
     if (!zip.goToFirstFile() || zip.getCurrentFileName() != ListName ||
@@ -224,7 +226,7 @@ bool ReadList(QuaZip& zip, const SaveKey& key, Stored& out) {
     const auto json = nlohmann::json::parse(data.begin(), data.end(), nullptr, false);
     try {
         if (json.at("format") != 1 || json.at("title") != fmt::format("{:016X}", key.title_id) ||
-            json.at("owner") != key.owner) {
+            (!key.owner.empty() && json.at("owner") != key.owner)) {
             return false;
         }
         auto& version = out.version;
@@ -1009,15 +1011,16 @@ Outcome BackUp(const Folders& folders, const Save& save, const std::string& name
     });
 }
 
-Outcome BackUpChanged(const Folders& folders, const Save& save, std::size_t keep) {
+Outcome BackUpChanged(const Folders& folders, const Save& save, std::size_t keep, Kind kind) {
     return WithSave(folders, save, [&] {
         ChangedBackup backup{folders, save, nullptr};
         backup.TakeCopy();
-        return backup.Finish(Kind::Manual, keep);
+        return backup.Finish(kind, keep);
     });
 }
 
-Outcome Restore(const Folders& folders, const Save& save, const std::string& id, std::size_t keep) {
+Outcome Restore(const Folders& folders, const Save& save, const std::string& id, std::size_t keep,
+                const std::optional<std::string>& replaces) {
     return WithSave(folders, save, [&]() -> Outcome {
         const auto archive = ArchiveOf(folders, save.key, id);
         if (!Exists(archive)) {
@@ -1044,6 +1047,9 @@ Outcome Restore(const Folders& folders, const Save& save, const std::string& id,
                     return safety;
                 }
             }
+        }
+        if (replaces && *replaces != (safety.version ? safety.version->contents : std::string{})) {
+            return {Error{ErrorCode::SaveChanged, save.path}, {}};
         }
 
         Files::Replacement replacement;
@@ -1074,6 +1080,74 @@ Outcome Restore(const Folders& folders, const Save& save, const std::string& id,
         }
         return safety;
     });
+}
+
+Outcome Receive(const Folders& folders, const Save& save, u64 title_id, const fs::path& archive,
+                const std::string& contents, const std::string& name) {
+    return WithSave(folders, save, [&]() -> Outcome {
+        Files::FileLock lock;
+        for (const auto& id : Ids(folders, save.key)) {
+            if (ReadStored(folders, save.key, id).version.contents != contents) {
+                continue;
+            }
+            if (const auto error = LockVersions(folders, save.key, lock)) {
+                return {error, {}};
+            }
+            if (IsWhole(folders, save.key, id)) {
+                return {{}, ReadStored(folders, save.key, id).version};
+            }
+            lock.Unlock();
+        }
+        Stored stored;
+        {
+            QuaZip zip(PathText(archive));
+            if (!zip.open(QuaZip::mdUnzip) || !ReadList(zip, {title_id, {}}, stored) ||
+                stored.version.contents != contents) {
+                return {Error{ErrorCode::Damaged, archive}, {}};
+            }
+        }
+        if (const auto error =
+                CheckRoom(folders.backups, stored.contents.tree.size * 2 + SpareRoom)) {
+            return {error, {}};
+        }
+        Copy copy;
+        copy.number = NextNumber(folders, save.key);
+        if (const auto error =
+                copy.folder.Make(folders, fmt::format("{}{}", WorkName(save.key), copy.number))) {
+            return {error, {}};
+        }
+        std::error_code ec;
+        fs::create_directory(NativePath(copy.Files()), ec);
+        if (const auto error = ReadArchive(archive, stored.contents, copy.Files(), nullptr)) {
+            return {error, {}};
+        }
+        copy.contents = std::move(stored.contents);
+        return MakeVersion(folders, save.key, copy, Kind::Synced, name, false, nullptr, lock);
+    });
+}
+
+Error CopyOut(const Folders& folders, const SaveKey& key, const std::string& id,
+              const fs::path& to) {
+    Files::FileLock folder;
+    if (const auto error = LockFolder(folders, false, folder)) {
+        return error;
+    }
+    Files::FileLock lock;
+    if (const auto error = LockVersions(folders, key, lock)) {
+        return error;
+    }
+    const auto archive = ArchiveOf(folders, key, id);
+    if (!Exists(archive)) {
+        return {ErrorCode::NoSuchVersion, archive};
+    }
+    const auto stored = ReadStored(folders, key, id);
+    std::error_code ec;
+    fs::copy_file(NativePath(archive), NativePath(to), fs::copy_options::overwrite_existing, ec);
+    if (ec) {
+        return WriteError(to, stored.version.archive_size);
+    }
+    return stored.version.damaged ? Error{ErrorCode::Damaged, archive}
+                                  : ReadArchive(to, stored.contents, {}, nullptr);
 }
 
 Outcome Delete(const Folders& folders, const Save& save, std::size_t keep) {
