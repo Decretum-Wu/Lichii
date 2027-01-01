@@ -5,9 +5,11 @@
 #include <memory>
 
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 
 #include "common/literals.h"
 #include "common/scope_exit.h"
+#include "common/scratch_buffer.h"
 #include "common/settings.h"
 #include "core/core.h"
 #include "core/frontend/emu_window.h"
@@ -16,9 +18,11 @@
 #include "core/hle/kernel/k_thread.h"
 #include "core/hle/service/nvdrv/devices/nx2_stub_device.h"
 #include "core/hle/service/nvdrv/nvdrv.h"
+#include "core/memory.h"
 #include "tests/core/switch2_metadata.h"
 #include "tests/core/system_test_context.h"
 #include "tests/video_core/null_rasterizer.h"
+#include "video_core/buffer_cache/memory_tracker_base.h"
 #include "video_core/gpu.h"
 #include "video_core/host1x/host1x.h"
 #include "video_core/renderer_base.h"
@@ -69,6 +73,38 @@ public:
 
 private:
     UnmapCounter& rasterizer;
+};
+
+/// Stops watching pages on an unmap as RasterizerVulkan's buffer cache does.
+class TrackingRenderer final : public VideoCore::RendererBase {
+public:
+    using Tracker = VideoCommon::MemoryTrackerBase<Tegra::MaxwellDeviceMemoryManager>;
+
+    TrackingRenderer(Core::Frontend::EmuWindow& window, Tracker& tracker)
+        : RendererBase{window, window.CreateSharedContext()}, rasterizer{tracker} {}
+
+    void Composite(std::span<const Tegra::FramebufferConfig>) override {}
+    std::vector<u8> GetAppletCaptureBuffer() override {
+        return {};
+    }
+    VideoCore::RasterizerInterface* ReadRasterizer() override {
+        return &rasterizer;
+    }
+    [[nodiscard]] std::string GetDeviceVendor() const override {
+        return "Test";
+    }
+
+private:
+    class Rasterizer final : public NullRasterizer {
+    public:
+        explicit Rasterizer(Tracker& tracker_) : tracker{tracker_} {}
+        void UntrackBufferPages(DAddr addr, u64 size) override {
+            tracker.MarkRegionAsCpuModified(addr, size);
+        }
+
+    private:
+        Tracker& tracker;
+    } rasterizer;
 };
 
 } // namespace
@@ -156,4 +192,152 @@ TEST_CASE("A Switch 2 memory release nobody ran unmaps before the renderer is de
     close_game();
     CHECK(unmaps.while_alive == 1);
     CHECK(unmaps.after_renderer == 0);
+}
+
+// The game exits with unmaps still queued, and the next process maps the same guest addresses. The
+// late unmaps stop watching the pages of the process they were mapped for, not the next one's.
+TEST_CASE("Queued Switch 2 unmaps leave the pages of the process that comes next watched",
+          "[core][nvdrv][nx2_queued_release]") {
+    using namespace Common::Literals;
+    using namespace Service::Nvidia;
+    using Devices::Nx2GpuMemoryRegistry;
+    ScopedSystemTestContext environment;
+    const auto backend = Settings::values.renderer_backend.GetValue();
+    SCOPE_EXIT { Settings::values.renderer_backend.SetValue(backend); };
+    Settings::values.renderer_backend.SetValue(Settings::RendererBackend::Null);
+
+    TeardownWindow window;
+    Core::System system;
+    REQUIRE(system.Initialize());
+    auto& kernel = system.Kernel();
+    Kernel::KThread bootstrap{kernel};
+    REQUIRE(Kernel::KThread::InitializeDummyThread(system, &bootstrap, nullptr).IsSuccess());
+    kernel.SetCurrentEmuThread(&bootstrap);
+    REQUIRE(system.InitializeForGpuReplay(window, 0) == Core::SystemResultStatus::Success);
+    auto& gpu = system.GPU();
+    auto& smmu = system.Host1x().MemoryManager();
+    TrackingRenderer::Tracker tracker{smmu};
+    SCOPE_EXIT {
+        system.ShutdownMainProcess();
+        kernel.SetCurrentEmuThread(nullptr);
+        kernel.UnregisterKernelObject(&bootstrap);
+    };
+    gpu.BindRenderer(std::make_unique<TrackingRenderer>(window, tracker));
+
+    // The driver maps a heap this big through one area, a smaller one range by range.
+    const u64 heap_size = GENERATE(32_MiB, 2_MiB);
+    CAPTURE(heap_size);
+    constexpr u64 size = 0x4000;
+    struct Program {
+        Kernel::KProcess* process{};
+        u64 heap{};
+    };
+    const auto start = [&] {
+        Program program{.process = Kernel::KProcess::Create(kernel)};
+        REQUIRE(program.process);
+        REQUIRE(program.process->LoadFromMetadata(kernel, Switch2Metadata(), 0x1000, {}, 0)
+                    .IsSuccess());
+        Kernel::KProcess::Register(kernel, program.process);
+        auto& table = program.process->GetPageTable();
+        Kernel::KProcessAddress heap{};
+        REQUIRE(table.SetMaxHeapSize(heap_size).IsSuccess());
+        REQUIRE(table.SetHeapSize(&heap, heap_size).IsSuccess());
+        program.heap = GetInteger(heap);
+        return program;
+    };
+    const Program game = start();
+    const Program next = start();
+    SCOPE_EXIT {
+        game.process->Close(kernel);
+        next.process->Close(kernel);
+    };
+    REQUIRE(game.heap == next.heap);
+
+    auto module = std::make_unique<Module>(system);
+    Devices::g_nx2_driver = true;
+    auto& registry = Nx2GpuMemoryRegistry::Get();
+    SCOPE_EXIT {
+        gpu.NotifyShutdown();
+        module.reset();
+        Devices::g_nx2_driver = false;
+        registry.Reset();
+    };
+    auto& container = module->GetContainer();
+    const auto open = [&](const Program& program) {
+        const auto session = container.OpenSession(program.process);
+        const DeviceFD fd = module->Open("/dev/nvhost-as-gpu", session);
+        Ioctl alloc_as_ex{};
+        alloc_as_ex.group.Assign('A');
+        alloc_as_ex.cmd.Assign(9);
+        std::array<u8, 40> params{};
+        REQUIRE(module->Ioctl1(fd, alloc_as_ex, params, params) == NvResult::Success);
+        return session;
+    };
+    // Has the caches track the heap's first page, wherever the driver mapped it for the GPU.
+    const auto upload = [&](const Program& program) {
+        Common::ScratchBuffer<u32> scratch;
+        smmu.ApplyOpOnPointer(program.process->GetMemory().GetPointer(program.heap), scratch,
+                              [&](DAddr address) {
+                                  REQUIRE(address != 0);
+                                  tracker.UnmarkRegionAsCpuModified(address, size);
+                              });
+    };
+    const auto watched = [](const Program& program) {
+        return program.process->GetPageTable()
+                   .GetImpl()
+                   .entries.GetOrDefault(program.heap >> Core::Memory::LICHII_PAGEBITS)
+                   .Type() == Common::PageType::RasterizerCachedMemory;
+    };
+
+    const auto game_session = open(game);
+    const size_t game_asid = container.GetSession(game_session)->asid.id;
+    REQUIRE(container.GetSession(game_session)->has_preallocated_area == (heap_size == 32_MiB));
+
+    // The GPU thread hasn't started, so the unmaps are still queued when the session closes.
+    constexpr u64 sparse = 0x2100000000;
+    constexpr u64 sparse_size = 0x20000;
+    SECTION("released memory") {
+        registry.Register(game.heap, size);
+        upload(game);
+        REQUIRE(watched(game));
+        registry.Unmap(game.heap, size);
+        registry.ReleaseBacking(game.heap, size);
+    }
+    SECTION("a destroyed sparse region") {
+        registry.CreateSparse(sparse, sparse_size);
+        registry.BackSparse(sparse, game.heap, size);
+        upload(game);
+        REQUIRE(watched(game));
+        registry.DestroySparse(sparse, sparse_size);
+    }
+    SECTION("an unmapped tile of a sparse region") {
+        registry.CreateSparse(sparse, sparse_size);
+        registry.BackSparse(sparse, game.heap, size);
+        upload(game);
+        REQUIRE(watched(game));
+        registry.MapSparseTile(sparse, 0, size);
+    }
+    container.CloseSession(game_session);
+    // The queued work keeps the process too: a game that exits loses the reference the test has.
+    CHECK(game.process->GetReferenceCount() > 1);
+
+    const auto next_session = open(next);
+    registry.Register(next.heap, size);
+    upload(next);
+    REQUIRE(watched(next));
+
+    gpu.Start();
+    REQUIRE(gpu.WaitForIdle());
+    CHECK(watched(next));
+    CHECK_FALSE(watched(game));
+
+    // The unmaps have run and let go of the game's process and ASID.
+    CHECK(game.process->GetReferenceCount() == 1);
+    container.CloseSession(next_session);
+    const auto first = container.OpenSession(game.process);
+    const auto second = container.OpenSession(next.process);
+    CHECK((container.GetSession(first)->asid.id == game_asid ||
+           container.GetSession(second)->asid.id == game_asid));
+    container.CloseSession(second);
+    container.CloseSession(first);
 }

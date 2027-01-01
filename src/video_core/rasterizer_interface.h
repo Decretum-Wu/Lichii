@@ -240,6 +240,10 @@ public:
     virtual void InvalidateRegion(DAddr addr, u64 size,
                                   VideoCommon::CacheType which = VideoCommon::CacheType::All) = 0;
 
+    /// Called when device memory is unmapped, after InvalidateRegion: stop tracking guest writes to
+    /// the region for the buffer cache. Only needed where InvalidateRegion keeps its pages tracked.
+    virtual void UntrackBufferPages([[maybe_unused]] DAddr addr, [[maybe_unused]] u64 size) {}
+
     /// Called before guest memory in the region is overwritten, ahead of InvalidateRegion
     virtual void PrepareRegionWrite([[maybe_unused]] DAddr addr, [[maybe_unused]] u64 size,
                                     [[maybe_unused]] VideoCommon::CacheType which) {}

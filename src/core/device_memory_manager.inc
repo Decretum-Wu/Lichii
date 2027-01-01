@@ -399,6 +399,9 @@ void DeviceMemoryManager<Traits>::Unmap(DAddr address, size_t size) {
     size_t start_page_d = address >> Memory::LICHII_PAGEBITS;
     size_t num_pages = Common::AlignUp(size, Memory::LICHII_PAGESIZE) >> Memory::LICHII_PAGEBITS;
     device_inter->InvalidateRegion(address, size);
+    // InvalidateRegion may leave the buffer cache's pages tracked. Untrack them: the next mapping
+    // here is write protected only when its pages start being tracked.
+    device_inter->UntrackBufferPages(address, size);
     while (deferred_cached_updates.load(std::memory_order_acquire) != 0) {
         std::this_thread::yield();
     }

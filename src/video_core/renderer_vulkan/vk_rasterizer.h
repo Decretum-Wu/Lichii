@@ -165,6 +165,7 @@ public:
     bool MayHoldImagesOrReports(DAddr addr, u64 size) override;
     void InvalidateRegion(DAddr addr, u64 size,
                           VideoCommon::CacheType which = VideoCommon::CacheType::All) override;
+    void UntrackBufferPages(DAddr addr, u64 size) override;
     void PrepareRegionWrite(DAddr addr, u64 size, VideoCommon::CacheType which) override;
     void InnerInvalidation(std::span<const std::pair<DAddr, std::size_t>> sequences) override;
     void InvalidateInlineData(std::span<const std::pair<DAddr, std::size_t>> sequences) override;
