@@ -1022,6 +1022,10 @@ extern "C" SDL_AppResult SDL_AppIterate(void *appstate) {
         std::fputs("Stopping emulation: GPU sync request failed; see the Lichii log\n", stderr);
         return SDL_APP_FAILURE;
     }
+    if (state->system.IsMemoryRefused()) {
+        std::fputs("Stopping emulation: Windows is out of memory\n", stderr);
+        return SDL_APP_FAILURE;
+    }
     if (join_failure.stop_requested()) {
         return SDL_APP_FAILURE;
     }

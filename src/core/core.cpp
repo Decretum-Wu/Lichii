@@ -473,7 +473,7 @@ struct System::Impl {
 #ifdef _WIN32
     /// Windows commits a game's large allocations as they are used, and can refuse one that is in
     /// use already. The game then goes on with the reserve until its save is whole, and is ended.
-    static void EndGameOnRefusedTouch(System& system, std::stop_token stop) {
+    void EndGameOnRefusedTouch(System& system, std::stop_token stop) {
         Common::SetCurrentThreadName("RefusedTouch");
         const std::optional<u64> refused = Common::HostMemory::WaitForRefusedTouch(stop);
         if (!refused) {
@@ -492,6 +492,7 @@ struct System::Impl {
             LOG_CRITICAL(Core, "The game did not finish its save in time: it may be damaged");
         }
         if (!stop.stop_requested()) {
+            memory_refused = true;
             system.Exit();
         }
     }
@@ -618,8 +619,9 @@ struct System::Impl {
 #ifdef _WIN32
         Common::HostMemory::HoldCommitReserve();
         Service::FileSystem::SaveWrites::Reopen();
+        memory_refused = false;
         refused_touch_watch = std::jthread{
-            [&system](std::stop_token stop) { EndGameOnRefusedTouch(system, stop); }};
+            [this, &system](std::stop_token stop) { EndGameOnRefusedTouch(system, stop); }};
 #endif
 
         audio_core.emplace(system);
@@ -1091,6 +1093,7 @@ struct System::Impl {
 #ifdef _WIN32
     std::jthread refused_touch_watch;
 #endif
+    std::atomic<bool> memory_refused{};
     bool guest_memory_released{};
     bool kernel_stayed_up{};
     bool shutdown_failed{}; ///< It threw partway. Only a restart of Lichii helps.
@@ -1678,6 +1681,10 @@ void System::Exit() {
     } else {
         LOG_CRITICAL(Core, "exit_callback must be initialized by the frontend");
     }
+}
+
+bool System::IsMemoryRefused() const {
+    return impl->memory_refused;
 }
 
 void System::RegisterApplicationChangedCallback(ApplicationChangedCallback&& callback) {

@@ -522,6 +522,9 @@ public:
     /// Instructs the frontend to exit the application.
     void Exit();
 
+    /// Windows refused memory the game is using, and the game has to end.
+    [[nodiscard]] bool IsMemoryRefused() const;
+
     using ApplicationChangedCallback = std::function<void(u64 program_id)>;
     void RegisterApplicationChangedCallback(ApplicationChangedCallback&& callback);
     void NotifyApplicationChanged(u64 program_id);
