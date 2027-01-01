@@ -1719,7 +1719,9 @@ void SaveDetails::RestoreNow(const Version& version, bool undo) {
             if (undo) {
                 return;
             }
-            const bool can_play = SaveManager::Instance()->FindGame(key.title_id).in_library &&
+            // The game starts with the current profile, which must be the one of this save.
+            const bool can_play = (key.IsShared() || key.owner == CurrentSaveOwner()) &&
+                                  SaveManager::Instance()->FindGame(key.title_id).in_library &&
                                   !SaveManager::Instance()->IsPlaying();
             QStringList choices{can_play ? tr("Play") : tr("Done")};
             QString text;

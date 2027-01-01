@@ -65,6 +65,7 @@
 #include "lichii/sent_reports.h"
 #include "lichii/util/controller_navigation.h"
 #include "lichii/configuration/configure_audio.h"
+#include "lichii/configuration/configure_filesystem.h"
 #include "lichii/configuration/configure_input_advanced.h"
 #include "lichii/configuration/configure_input_player.h"
 #include "lichii/configuration/configure_touch_from_button.h"
@@ -1560,6 +1561,59 @@ private slots:
             QtConfig config{"qt-config", Config::ConfigType::GlobalConfig};
             QVERIFY(Config::MissingSaveDirectory().empty());
         }
+    }
+
+    void TypedSaveFolder() {
+        using Common::FS::EdenPath;
+        using Common::FS::GetEdenPath;
+        using Common::FS::SetEdenPath;
+        QTemporaryDir temp;
+        QVERIFY(temp.isValid());
+        const std::filesystem::path root{temp.path().toStdU16String()};
+        const auto save_dir = GetEdenPath(EdenPath::SaveDir);
+        const auto eden_dir = GetEdenPath(EdenPath::EdenDir);
+        const auto config_dir = GetEdenPath(EdenPath::ConfigDir);
+        const auto nand = GetEdenPath(EdenPath::NANDDir);
+        SCOPE_EXIT {
+            Config::SetSaveDirectory(Common::FS::PathToUTF8String(save_dir));
+            SetEdenPath(EdenPath::EdenDir, eden_dir);
+            SetEdenPath(EdenPath::ConfigDir, config_dir);
+            SetEdenPath(EdenPath::NANDDir, nand);
+        };
+        for (const auto* const folder : {"config", "drive", "nand", "typed"}) {
+            QVERIFY(std::filesystem::create_directories(root / folder));
+        }
+        SetEdenPath(EdenPath::EdenDir, root);
+        SetEdenPath(EdenPath::ConfigDir, root / "config");
+        SetEdenPath(EdenPath::NANDDir, root / "nand");
+        Common::FS::ProfileMigration::MarkFresh(FrontendCommon::ProfileImportStateDirectory());
+        const auto drive = temp.path().toStdString() + "/drive";
+        {
+            QtConfig config{"qt-config", Config::ConfigType::GlobalConfig};
+            Config::SetSaveDirectory(drive);
+            QVERIFY(config.SaveFolders());
+        }
+        std::filesystem::remove(root / "drive");
+        QtConfig config{"qt-config", Config::ConfigType::GlobalConfig};
+        QCOMPARE(Config::MissingSaveDirectory(), drive);
+
+        ConfigureFilesystem page;
+        QSignalSpy changed(&page, &ConfigureFilesystem::SaveDirectoryChanged);
+        auto* const edit = page.findChild<QLineEdit*>(QStringLiteral("save_directory_edit"));
+        QVERIFY(edit);
+        // Other changes, or a folder that isn't there, don't forget the player's choice.
+        page.ApplyConfiguration();
+        edit->setText(temp.path() + QStringLiteral("/nowhere"));
+        page.ApplyConfiguration();
+        QCOMPARE(Config::MissingSaveDirectory(), drive);
+        QCOMPARE(changed.size(), 0);
+
+        edit->setText(temp.path() + QStringLiteral("/typed"));
+        page.ApplyConfiguration();
+        page.ApplyConfiguration();
+        QVERIFY(Config::MissingSaveDirectory().empty());
+        QVERIFY(GetEdenPath(EdenPath::SaveDir) == root / "typed");
+        QCOMPARE(changed.size(), 1);
     }
 
     void ShowConsoleBadgesPersistence() {
