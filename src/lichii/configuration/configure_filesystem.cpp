@@ -84,8 +84,6 @@ void ConfigureFilesystem::ApplyConfiguration() {
                             ui->nand_directory_edit->text().toStdString());
     Common::FS::SetEdenPath(Common::FS::EdenPath::SDMCDir,
                             ui->sdmc_directory_edit->text().toStdString());
-    Common::FS::SetEdenPath(Common::FS::EdenPath::SaveDir,
-                            ui->save_directory_edit->text().toStdString());
     Common::FS::SetEdenPath(Common::FS::EdenPath::DumpDir,
                             ui->dump_path_edit->text().toStdString());
     Common::FS::SetEdenPath(Common::FS::EdenPath::LoadDir,
@@ -97,6 +95,15 @@ void ConfigureFilesystem::ApplyConfiguration() {
     Settings::values.dump_nso = ui->dump_nso->isChecked();
 
     UISettings::values.cache_game_list = ui->cache_game_list->isChecked();
+
+    // A folder that was typed counts as chosen, also while the one from before is missing.
+    const auto save_directory = ui->save_directory_edit->text().toStdString();
+    if (Common::FS::IsDir(save_directory) &&
+        std::filesystem::path{Common::FS::ToU8String(save_directory)} !=
+            Common::FS::GetEdenPath(Common::FS::EdenPath::SaveDir)) {
+        Config::SetSaveDirectory(save_directory);
+        emit SaveDirectoryChanged();
+    }
 }
 
 void ConfigureFilesystem::SetDirectory(DirectoryTarget target, QLineEdit* edit) {
