@@ -63,8 +63,10 @@ add_executable(tests
     video_core/wait_stall.cpp
     video_core/present_recovery.cpp
     video_core/present_submitted.cpp
+    video_core/refused_submit.cpp
     core/mii_database.cpp
     core/mii_model.cpp
+    core/ng_word.cpp
     core/news_msgpack.cpp
     core/mii_ver3_tables.cpp
     core/address_space.cpp
