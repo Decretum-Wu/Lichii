@@ -411,15 +411,15 @@ bool SaveSyncManager::BeforePlay(QWidget* parent, u64 title_id) {
         std::vector<Item> items;
     };
     const auto found = std::make_shared<Found>();
-    for (;;) {
+    int limit = std::max(LookLimitMs - static_cast<int>(waited.elapsed()), 0);
+    for (;; limit = LookLimitMs) {
         *found = {};
         QEventLoop loop;
         QProgressDialog dialog(tr("Looking for a newer save…"), tr("Start without it"), 0, 0,
                                parent);
         dialog.setWindowModality(Qt::ApplicationModal);
         dialog.setMinimumDuration(ShowProgressAfterMs);
-        QTimer::singleShot(std::max(LookLimitMs - static_cast<int>(waited.elapsed()), 0), &loop,
-                           &QEventLoop::quit);
+        QTimer::singleShot(limit, &loop, &QEventLoop::quit);
         connect(&dialog, &QProgressDialog::canceled, &loop, &QEventLoop::quit);
         const auto result = std::make_shared<Found>();
         auto stop = Do(
