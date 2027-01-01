@@ -24,6 +24,10 @@ namespace Kernel {
 class KEvent;
 } // namespace Kernel
 
+namespace Service::Set {
+class ISystemSettingsServer;
+}
+
 namespace Service::HID {
 class AppletResource;
 class TouchSharedMemoryManager;
@@ -32,7 +36,9 @@ struct HandheldConfig;
 
 class TouchResource {
 public:
-    TouchResource(Core::System& system_);
+    /// ActivateTouch needs set_sys; a test that only uses gestures can leave it out.
+    explicit TouchResource(Core::System& system_,
+                           std::shared_ptr<Service::Set::ISystemSettingsServer> set_sys = nullptr);
     ~TouchResource();
 
     Result ActivateTouch();
@@ -115,6 +121,7 @@ private:
         Core::HID::TouchScreenModeForNx::Finger};
 
     Core::System& system;
+    std::shared_ptr<Service::Set::ISystemSettingsServer> m_set_sys;
 };
 
 } // namespace Service::HID

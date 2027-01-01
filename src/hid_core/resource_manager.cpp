@@ -271,7 +271,9 @@ void ResourceManager::InitializeHidCommonSampler() {
 
 void ResourceManager::InitializeTouchScreenSampler() {
     // This is nn.hid.TouchScreenSampler
-    touch_resource = std::make_shared<TouchResource>(system);
+    touch_resource = std::make_shared<TouchResource>(
+        system,
+        system.ServiceManager().GetService<Service::Set::ISystemSettingsServer>("set:sys"));
     touch_driver = std::make_shared<TouchDriver>(system.HIDCore());
     touch_screen = std::make_shared<TouchScreen>(touch_resource);
     gesture = std::make_shared<Gesture>(touch_resource);
