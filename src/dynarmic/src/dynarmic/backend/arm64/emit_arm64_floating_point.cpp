@@ -97,6 +97,8 @@ static void EmitScalarFallbackUnary(oaknut::CodeGenerator& code, EmitContext& ct
     code.ADD(X2, Xstate, ctx.conf.state_fpsr_offset);
     code.MOV(Xscratch0, std::bit_cast<u64>(fn));
     code.BLR(Xscratch0);
+    // The call may leave anything above the 16 bits it returns.
+    code.UXTH(W0, W0);
     ctx.reg_alloc.DefineAsRegister(inst, W0);
 }
 
@@ -108,6 +110,7 @@ static void EmitScalarFallbackBinary(oaknut::CodeGenerator& code, EmitContext& c
     code.ADD(X3, Xstate, ctx.conf.state_fpsr_offset);
     code.MOV(Xscratch0, std::bit_cast<u64>(fn));
     code.BLR(Xscratch0);
+    code.UXTH(W0, W0);
     ctx.reg_alloc.DefineAsRegister(inst, W0);
 }
 
@@ -119,6 +122,7 @@ static void EmitScalarFallbackTernary(oaknut::CodeGenerator& code, EmitContext& 
     code.ADD(X4, Xstate, ctx.conf.state_fpsr_offset);
     code.MOV(Xscratch0, std::bit_cast<u64>(fn));
     code.BLR(Xscratch0);
+    code.UXTH(W0, W0);
     ctx.reg_alloc.DefineAsRegister(inst, W0);
 }
 
