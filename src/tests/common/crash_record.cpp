@@ -6,6 +6,8 @@
 #include <fstream>
 #include <iterator>
 #include <string>
+#include <string_view>
+#include <tuple>
 
 #include <catch2/catch_test_macros.hpp>
 #include <fmt/format.h>
@@ -56,6 +58,17 @@ TEST_CASE("A crash leaves a whole record", "[common][crash_record]") {
                                           std::tuple{"abort", "kind crash\n", Abort},
                                           std::tuple{"throw", "kind crash\n", Abort},
                                           std::tuple{"recovered", "kind crash\n", Abort},
+                                          std::tuple{"bad_alloc_recovered", "kind crash\n", Abort},
+                                          std::tuple{"bad_alloc_recovered_terminate", "kind crash\n", Abort},
+                                          std::tuple{"bad_alloc_rethrow", "kind out_of_memory\n", Abort},
+                                          std::tuple{"bad_alloc_nested_rethrow", "kind out_of_memory\n", Abort},
+                                          std::tuple{"runtime_error_recovered_rethrow", "kind crash\n", Abort},
+                                          std::tuple{"bad_alloc_rethrow_exception", "kind out_of_memory\n", Abort},
+                                          std::tuple{"runtime_error_rethrow_exception", "kind crash\n", Abort},
+                                          std::tuple{"bad_alloc_in_catch_terminate", "kind crash\n", Abort},
+                                          std::tuple{"bad_alloc_in_catch_abort", "kind crash\n", Abort},
+                                          std::tuple{"bad_alloc", "kind out_of_memory\n", Abort},
+                                          std::tuple{"host_memory", "kind out_of_memory\n", Abort},
                                           std::tuple{"memory", "kind out_of_memory\n", Abort}}) {
         const std::string record = RecordOf(how);
         INFO(how << ":\n" << record);
@@ -68,6 +81,46 @@ TEST_CASE("A crash leaves a whole record", "[common][crash_record]") {
         CHECK(record.find("Name in an exception") == std::string::npos);
         // Only a file's name, never its folder
         CHECK(record.find_first_of("/\\") == std::string::npos);
+    }
+}
+
+TEST_CASE("An uncaught bad_alloc on an unnamed thread is out of memory",
+          "[common][crash_record]") {
+    const std::string record = RecordOf("bad_alloc_unnamed");
+    INFO(record);
+    CHECK(Has(record, "kind out_of_memory\n"));
+#ifdef _WIN32
+    CHECK(Has(record, "code abort()\n"));
+#else
+    CHECK(Has(record, "code SIGABRT\n"));
+#endif
+    CHECK(record.ends_with("\nend\n"));
+}
+
+TEST_CASE("A crash record has the memory numbers", "[common][crash_record]") {
+    for (const auto& [how, refused] :
+         {std::tuple{"abort", ""}, std::tuple{"recovered", ""},
+          std::tuple{"memory", "memory refused_graphics 0x4000000\n"},
+          std::tuple{"host_memory", "memory refused_pc 0x30000\n"},
+          std::tuple{"guest_memory", "memory refused_pc 0x30000\n"},
+          std::tuple{"bad_alloc", ""},
+          std::tuple{"bad_alloc_recovered", ""},
+          std::tuple{"bad_alloc_recovered_terminate", ""},
+#ifdef __linux__
+          std::tuple{"bad_alloc_nothing_left", ""},
+          std::tuple{"nothing_left", ""},
+#endif
+         }) {
+        const std::string record = RecordOf(how);
+        INFO(how << ":\n" << record);
+        CHECK(Has(record, "memory pc_limit 0x"));
+        CHECK(Has(record, "memory pc_left 0x"));
+        CHECK(Has(record, "memory pc_lichii 0x"));
+        CHECK(Has(record, refused));
+        CHECK(Has(record, "memory refused_") == !std::string_view{refused}.empty());
+        // No graphics device is open.
+        CHECK_FALSE(Has(record, "memory graphics_"));
+        CHECK(record.ends_with("\nend\n"));
     }
 }
 

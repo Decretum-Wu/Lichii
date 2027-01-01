@@ -1,6 +1,10 @@
+// SPDX-FileCopyrightText: Copyright 2026 Eglantine Emulator Project
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 // SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+// SPDX-FileCopyrightText: Copyright 2018 yuzu Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #pragma once
@@ -12,6 +16,7 @@
 #include "common/dynamic_library.h"
 #include "video_core/host1x/gpu_device_memory_manager.h"
 #include "video_core/renderer_base.h"
+#include "video_core/renderer_vulkan/present/filters.h"
 #ifdef HAS_LSFG
 #include "video_core/renderer_vulkan/present/frame_gen.h"
 #endif
@@ -37,6 +42,12 @@ namespace Tegra {
 class GPU;
 }
 
+#ifdef LICHII_ENABLE_VTX_HLE
+namespace Vulkan::Nvn {
+class Context;
+}
+#endif
+
 namespace Vulkan {
 
 /// Returns the device the settings choose, or the first one if the saved index is out of range.
@@ -56,6 +67,10 @@ public:
     void Composite(std::span<const Tegra::FramebufferConfig> framebuffers) override;
 
     std::vector<u8> GetAppletCaptureBuffer() override;
+
+#ifdef LICHII_ENABLE_VTX_HLE
+    [[nodiscard]] VideoCommon::Nvn::Sink* NvnSink() override;
+#endif
 
     VideoCore::RasterizerInterface* ReadRasterizer() override {
         return &rasterizer;
@@ -148,6 +163,10 @@ private:
     Scheduler scheduler;
     Swapchain swapchain;
     PresentManager present_manager;
+    // Shared by the swapchain and capture blit screens; the applet keeps its own because it is
+    // always Bilinear and must not clear a display refusal.
+    ScalingFilterFallback display_filter_fallback{};
+    ScalingFilterFallback applet_filter_fallback{};
     BlitScreen blit_swapchain;
     BlitScreen blit_capture;
     BlitScreen blit_applet;
@@ -156,6 +175,9 @@ private:
     FrameGen frame_gen;
 #endif
     std::optional<TurboMode> turbo_mode;
+#ifdef LICHII_ENABLE_VTX_HLE
+    std::unique_ptr<Nvn::Context> nvn_context;
+#endif
 
     Frame applet_frame;
 

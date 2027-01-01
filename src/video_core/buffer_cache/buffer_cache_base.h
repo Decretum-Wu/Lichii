@@ -33,7 +33,6 @@
 #include "common/lru_cache.h"
 #include "common/range_sets.h"
 #include "common/scope_exit.h"
-#include "common/settings.h"
 #include "common/slot_vector.h"
 #include "shader_recompiler/shader_info.h"
 #include "video_core/buffer_cache/buffer_base.h"
@@ -192,6 +191,9 @@ struct MultiRangeSegment {
 
 struct TextureBufferBinding : Binding {
     PixelFormat format;
+    /// For a range in several pieces, the bytes from gpu_addr to the end of the last one.
+    /// device_addr and size then cover only the piece at gpu_addr.
+    u32 split_size{};
 };
 
 static constexpr Binding NULL_BINDING{
@@ -438,7 +440,7 @@ public:
         if (!gpu_memory) {
             return std::nullopt;
         }
-        return LookupGpuPageDeviceFast(gpu_page, gpu_memory->MapSerial());
+        return LookupGpuPageDeviceFast(gpu_page, gpu_memory->RemapSerial());
     }
 
     [[nodiscard]] const u8* GetDevicePointer(DAddr device_addr) const noexcept {
@@ -552,6 +554,10 @@ public:
     [[nodiscard]] bool CleanSince(u64 saved_ext_serial, u64 saved_tracked_serial, DAddr addr,
                                   u64 size) const noexcept {
         return memory_tracker.CleanSince(saved_ext_serial, saved_tracked_serial, addr, size);
+    }
+
+    [[nodiscard]] bool IsRegionTrackedClean(DAddr device_addr, u64 size) const noexcept {
+        return memory_tracker.IsRegionTrackedClean(device_addr, size);
     }
 
     [[nodiscard]] u64 GpuDirtySerial() const noexcept {
@@ -669,8 +675,7 @@ public:
         return {b.device_addr, b.size};
     }
 
-    void SetDeferredUniformsOut(boost::container::small_vector<DeferredStreamUniform, 16>* out,
-                                bool allow_inline = false) noexcept {
+    void SetDeferredUniformsOut(DeferredUniformList* out, bool allow_inline = false) noexcept {
         deferred_uniforms_out = out;
         deferred_uniforms_allow_inline = allow_inline;
     }
@@ -694,6 +699,10 @@ public:
 
     template <typename Func>
     void ForEachWrittenComputeStorageBuffer(Func&& func) const;
+
+    /// Calls func(device_addr, size) for each range of stray_writes, and empties it.
+    template <typename Func>
+    void TakeStrayWrites(Func&& func);
 
     void UnbindComputeTextureBuffers();
 
@@ -748,7 +757,10 @@ public:
                  boost::container::small_vector<std::pair<DAddr, size_t>, 4>* gpu_written_dest =
                      nullptr);
 
-    bool DMAClear(GPUVAddr src_address, u64 amount, u32 value);
+    /// Fills `amount` words with `value` in the buffers over them. `dst_address` must be a multiple
+    /// of four. Returns false if there are none, the words are too many for the host, or the range
+    /// leaves the GPU's address space, which guest memory writes refuse too.
+    bool DMAClear(GPUVAddr dst_address, u64 amount, u32 value);
 
     /// Switch 2 GPU-written command lists (nx2.h, g_nx2_command_list_pages). While collecting (a
     /// compute dispatch or a DMA copy being recorded), writes to command list pages are noted;
@@ -1013,6 +1025,9 @@ public:
         u64 size{};
         u64 hash{};
         u64 creation_id{};
+        u64 ext_cpu_serial{};
+        u64 tracked_write_serial{};
+        bool verified_cached{};
     };
     Common::unordered_map<DAddr, NativeBankHash> native_indirect_hashes;
     u64 next_buffer_creation_id{1};
@@ -1113,6 +1128,10 @@ private:
     void UpdateComputeTextureBuffers();
 
     void MarkWrittenBuffer(BufferId buffer_id, DAddr device_addr, u32 size, bool needs_sync = false);
+
+    /// Notes the part of a GPU write that may miss its pages: it goes to one span of device memory
+    /// from device_addr, whether or not the pages at gpu_addr are together there.
+    void NoteStrayWrite(GPUVAddr gpu_addr, DAddr device_addr, u32 size);
 
     /// Counts a GPU write to the command list pages in the range (invalidating their copies) and,
     /// while collecting, asks for new copies.
@@ -1311,7 +1330,15 @@ private:
                            const Binding& binding);
 
     [[nodiscard]] TextureBufferBinding GetTextureBufferBinding(GPUVAddr gpu_addr, u32 size,
-                                                               PixelFormat format);
+                                                               PixelFormat format, bool is_written);
+
+    /// Finds the buffers of a texture buffer range in several pieces.
+    void ResolveSplitTextureBuffer(TextureBufferBinding& binding,
+                                   std::vector<MultiRangeSegment>& pool);
+
+    /// Binds the pieces as one range, with zeros in the holes. False if the binding has one piece.
+    bool BindSplitTextureBuffer(const TextureBufferBinding& binding, bool is_image,
+                                std::span<const MultiRangeSegment> pool);
 
     [[nodiscard]] std::span<const u8> ImmediateBufferWithData(DAddr device_addr, size_t size);
 
@@ -1383,7 +1410,7 @@ private:
         u64 tick{~u64{0}};
         bool valid{};
     } vertex_bind_fast_check{};
-    boost::container::small_vector<DeferredStreamUniform, 16>* deferred_uniforms_out{};
+    DeferredUniformList* deferred_uniforms_out{};
     bool deferred_uniforms_allow_inline{};
     std::array<std::array<TouchMemo, NUM_GRAPHICS_UNIFORM_BUFFERS>, NUM_STAGES> uniform_touches{};
     TouchMemo index_touch{};
@@ -1392,11 +1419,11 @@ private:
         u32 offset{};
         u32 size{};
         u64 deletions{};
-        u64 tick{~u64{0}};
+        u64 stamp{~u64{0}};
     };
     IndexUsageMemo index_usage_memo{};
     /// Per-slot cached bind memo (adapted from Eglantine c6d2acd37a): skips TouchBuffer,
-    /// SynchronizeBuffer, and MarkUsage when the same binding re-binds in the same tick/frame
+    /// SynchronizeBuffer, and MarkUsage when the same binding re-binds under the same stamp/frame
     /// with unchanged CPU/GPU dirty serials (surviving unrelated tracked cbuf writes and
     /// unrelated GPU writes on non-GPU-written pages) and no owed list words.
     struct BindMemo {
@@ -1410,7 +1437,7 @@ private:
         u64 gpu_serial{};
         u64 gpu_written_gen{};
         u64 frame{};
-        u64 tick{};
+        u64 stamp{};
         bool may_be_gpu_written{};
         bool valid{};
         bool usage_marked{};
@@ -1420,6 +1447,16 @@ private:
     std::array<std::array<BindMemo, NUM_STORAGE_BUFFERS>, NUM_STAGES> storage_bind_memo{};
     std::array<BindMemo, NUM_COMPUTE_UNIFORM_BUFFERS> compute_uniform_bind_memo{};
     std::array<BindMemo, NUM_STORAGE_BUFFERS> compute_storage_bind_memo{};
+    /// What MarkUsage marks a range with now. A mark answers only for its own stamp: a draw that
+    /// keeps a binding from an earlier one may go in a later submission, and an upload could be
+    /// moved ahead of it once the earlier draw's is done.
+    [[nodiscard]] u64 UsageStamp() const noexcept {
+        if constexpr (requires { runtime.UsageStamp(); }) {
+            return runtime.UsageStamp();
+        } else {
+            return runtime.CurrentTick();
+        }
+    }
     [[nodiscard]] bool BindMemoSyncHit(BindMemo& memo, BufferId buffer_id, DAddr device_addr,
                                        u32 size) const noexcept {
         if (!memo.valid || memo.channel != channel_state || memo.buffer_id != buffer_id ||
@@ -1466,7 +1503,7 @@ private:
             .gpu_serial = memory_tracker.GpuDirtySerial(),
             .gpu_written_gen = written_gen,
             .frame = frame_tick,
-            .tick = runtime.CurrentTick(),
+            .stamp = UsageStamp(),
             .may_be_gpu_written = may_gpu,
             .valid = true,
             .usage_marked = usage_marked,
@@ -1493,6 +1530,11 @@ private:
         u32 size{};
     };
     std::array<SingleRangeMemo, 1024> single_ranges{};
+    /// Texture buffer ranges found in one piece (GetTextureBufferBinding).
+    struct TextureRangeMemo : SingleRangeMemo {
+        DAddr device_addr{};
+    };
+    std::array<TextureRangeMemo, 1024> texture_ranges{};
     /// Ranges proven clean by UploadModifiedMemory at `(ext_cpu_serial, tracked_write_serial)`.
     struct CleanUploadMemo {
         u64 ext_cpu_serial{};
@@ -1500,6 +1542,7 @@ private:
         u64 creation_id{};
         DAddr device_addr{};
         u32 size{};
+        bool shader_read_marked{};
     };
     std::array<CleanUploadMemo, 1024> clean_upload_memos{};
     /// Small 8-slot GPU page -> (device page, host ptr) cache for SSBO descriptor reads.
@@ -1592,6 +1635,22 @@ private:
                 }
             }
             keep.clean[stage] = clean;
+            keep.deferred[stage] &= clean;
+            keep.tracked_at_save[stage] &= clean;
+            keep.verified_tracked[stage] &= clean;
+        }
+        if (u32 c_clean = compute_uniform_keep.clean; c_clean != 0) {
+            for (u32 mask = c_clean; mask != 0; mask &= mask - 1) {
+                const u32 index = static_cast<u32>(std::countr_zero(mask));
+                const auto [begin, kept_size] = compute_uniform_keep.ranges[index];
+                if (device_addr < begin + kept_size && begin < write_end) {
+                    c_clean &= ~(1u << index);
+                }
+            }
+            compute_uniform_keep.clean = c_clean;
+            compute_uniform_keep.deferred &= c_clean;
+            compute_uniform_keep.tracked_at_save &= c_clean;
+            compute_uniform_keep.verified_tracked &= c_clean;
         }
     }
     /// EDEN_NX2_UBO_KEEP_VERIFY=1: binds what a keep would skip the original way and logs where
@@ -1603,12 +1662,22 @@ private:
     struct UniformKeep {
         /// Slots whose last stream allocation still holds what guest memory has at `ranges`.
         std::array<u32, NUM_STAGES> clean{};
+        /// Subset of `clean` whose kept bytes live in GPURender's deferred RenderUniformReuse.
+        std::array<u32, NUM_STAGES> deferred{};
+        /// Subset of `clean` whose range was already tracked-clean and cached before bytes were
+        /// saved (required to survive a sync serial change).
+        std::array<u32, NUM_STAGES> tracked_at_save{};
+        /// Subset of `clean` proven tracked-clean and cached at `(verified_ext_cpu_serial,
+        /// verified_tracked_write_serial)`.
+        std::array<u32, NUM_STAGES> verified_tracked{};
         std::array<std::array<std::pair<DAddr, u32>, NUM_GRAPHICS_UNIFORM_BUFFERS>, NUM_STAGES>
             ranges{};
         u64 draw_deletions{}; ///< buffer_deletions when the previous draw began
         u64 sync_serial{};    ///< Nx2FastDraw::SyncSerial then
-        u64 host_serial{};    ///< MemoryManager::HostPointerSerial then
-        /// gpu_memory then: another one's HostPointerSerial can be the same number
+        u64 host_serial{};    ///< MemoryManager::RemapHostSerial then
+        u64 verified_ext_cpu_serial{};
+        u64 verified_tracked_write_serial{};
+        /// gpu_memory then: another one's RemapHostSerial can be the same number
         const Tegra::MemoryManager* gpu_memory{};
         size_t channel_id{~size_t{0}};
         u64 kept{};
@@ -1616,6 +1685,38 @@ private:
         u64 verified{};
         u64 mismatches{};
     } uniform_keep;
+    struct ComputeUniformKeep {
+        u32 clean{};
+        u32 deferred{};
+        u32 tracked_at_save{};
+        u32 verified_tracked{};
+        std::array<std::pair<DAddr, u32>, NUM_COMPUTE_UNIFORM_BUFFERS> ranges{};
+        u64 deletions{};
+        u64 sync_serial{};
+        u64 host_serial{};
+        u64 cb_write_serial{};
+        u64 verified_ext_cpu_serial{};
+        u64 verified_tracked_write_serial{};
+        const Tegra::MemoryManager* gpu_memory{};
+        size_t channel_id{~size_t{0}};
+    } compute_uniform_keep;
+    struct UboBindFastMemoSlot {
+        DAddr host_page{~DAddr{0}};
+        const u8* host_ptr{};
+        u64 host_serial{};
+        const Tegra::MemoryManager* host_mem{};
+        DAddr clean_gpu_page{~DAddr{0}};
+        u64 clean_gpu_gen{};
+        DAddr cached_page{~DAddr{0}};
+        u64 cached_uncache_gen{};
+    };
+    struct UboBindFastMemo {
+        static constexpr size_t Size = 64;
+        std::array<UboBindFastMemoSlot, Size> slots{};
+        UboBindFastMemoSlot& At(DAddr page) noexcept {
+            return slots[(page >> Core::DEVICE_PAGEBITS) & (Size - 1)];
+        }
+    } ubo_fast_memo;
 
     struct EmptyUniformReuse {
         void Reset() noexcept {}
@@ -1756,6 +1857,10 @@ private:
     Common::RangeSet<DAddr> cpu_read_ranges;
     std::atomic<bool> download_cpu_read_ranges{};
     Common::RangeSet<DAddr> gpu_modified_ranges;
+    /// Where buffers may have lost bytes to GPU writes meant for other pages (NoteStrayWrite),
+    /// since a dispatch, DMA fill or DMA copy last took them (TakeStrayWrites). Only those empty
+    /// it, but it merges ranges that touch: writing to the same pages again doesn't make it grow.
+    Common::RangeSet<DAddr> stray_writes;
     std::deque<Common::RangeSet<DAddr>> committed_gpu_modified_ranges;
 
     // Async Buffers
@@ -1960,10 +2065,13 @@ private:
     Common::LeastRecentlyUsedCache<LRUItemParams> lru_cache;
     VirtualRangeCache virtual_ranges;
     std::vector<MultiRangeSegment> graphics_segments;
+    std::vector<MultiRangeSegment> graphics_texture_segments;
     std::vector<MultiRangeSegment> compute_segments;
     u64 frame_tick = 0;
     /// Buffers created since the last TickFrame; ResolveOverlaps does not cut these
     std::vector<BufferId> frame_created_buffers;
+    /// Addresses survive further joins in the same frame; buffer IDs do not.
+    std::vector<DAddr> deferred_cuts;
     /// EDEN_NX2_TABLE_POINTER_TRACE: last table entry and size bound per table pointer slot.
     std::unordered_map<u64, std::pair<GPUVAddr, u32>> traced_table_pointers;
     u64 total_used_memory = 0;

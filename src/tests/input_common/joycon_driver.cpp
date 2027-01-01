@@ -27,6 +27,7 @@ struct SDL_hid_device {
     std::mutex mutex;
     std::optional<SubCommandResponse> reply;
     std::atomic<bool> plugged_in{true};
+    bool answer_subcommands{true};
     u8 color{};
 };
 
@@ -45,7 +46,7 @@ int SDL_hid_set_nonblocking(SDL_hid_device*, int) {
 int SDL_hid_write(SDL_hid_device* device, const unsigned char* data, size_t length) {
     SubCommandPacket packet{};
     std::memcpy(&packet, data, std::min(length, sizeof(packet)));
-    if (packet.output_report == OutputReport::RUMBLE_AND_SUBCMD) {
+    if (device->answer_subcommands && packet.output_report == OutputReport::RUMBLE_AND_SUBCMD) {
         SubCommandResponse reply{};
         reply.input_report.report_mode = ReportMode::SUBCMD_REPLY;
         reply.sub_command = packet.sub_command;
@@ -95,6 +96,7 @@ struct Received {
     std::atomic<int> sticks{};
     std::atomic<int> motions{};
     std::atomic<int> reports{};
+    std::atomic<int> disconnects{};
 
     JoyconCallbacks Callbacks() {
         return {
@@ -106,6 +108,7 @@ struct Received {
             .on_ring_data = [](f32) {},
             .on_amiibo_data = [](const TagInfo&) {},
             .on_camera_data = [](const std::vector<u8>&, IrsResolution) {},
+            .on_disconnect = [this] { ++disconnects; },
         };
     }
 };
@@ -125,6 +128,7 @@ bool WaitFor(Condition condition) {
 SDL_hid_device& PlugIn(const std::wstring& serial, u8 color) {
     auto& device = devices[serial];
     device.color = color;
+    device.answer_subcommands = true;
     device.plugged_in = true;
     return device;
 }
@@ -171,6 +175,7 @@ TEST_CASE("A reconnected controller reports to its new callbacks only", "[joycon
         CAPTURE(i);
         device.plugged_in = false;
         REQUIRE(WaitFor([&] { return !driver.IsConnected(); }));
+        CHECK(connections[i - 1].disconnects == 1);
         const int previous_reports = connections[i - 1].reports;
 
         PlugIn(L"reconnected-pad", 0x33);
@@ -178,6 +183,7 @@ TEST_CASE("A reconnected controller reports to its new callbacks only", "[joycon
         REQUIRE(WaitFor([&] { return connections[i].reports > 0; }));
         CHECK(connections[i].color == 0x333333);
         CHECK(connections[i - 1].reports == previous_reports);
+        CHECK(connections[i].disconnects == 0);
     }
 }
 
@@ -196,4 +202,26 @@ TEST_CASE("A second controller joins while the first one is read", "[joycon_driv
     REQUIRE(WaitFor([&] { return right.reports > 0 && left.reports > left_reports; }));
     CHECK(left.color == 0x444444);
     CHECK(right.color == 0x555555);
+}
+
+TEST_CASE("An input-only controller still reports buttons, sticks, and motion", "[joycon_driver]") {
+    const auto [product, expected_type, buttons, sticks, motions] =
+        GENERATE(Catch::Generators::table<u16, ControllerType, int, int, int>({
+            {LeftJoycon, ControllerType::Left, 11, 2, 1},
+            {RightJoycon, ControllerType::Right, 11, 2, 1},
+            {ProController, ControllerType::Pro, 18, 4, 2},
+        }));
+    CAPTURE(product);
+    auto& device = PlugIn(L"input-only", 0x66);
+    device.answer_subcommands = false;
+    Received received;
+    JoyconDriver driver{0};
+    Connect(driver, product, L"input-only", received);
+
+    REQUIRE(WaitFor([&] { return received.reports >= 3; }));
+    driver.Stop();
+    CHECK(driver.GetDeviceType() == expected_type);
+    CHECK(received.buttons == received.reports * buttons);
+    CHECK(received.sticks == received.reports * sticks);
+    CHECK(received.motions == received.reports * motions);
 }

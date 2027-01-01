@@ -21,6 +21,8 @@
 #include "video_core/renderer_vulkan/vk_state_tracker.h"
 
 #include "common/common_types.h"
+#include "common/crash_record.h"
+#include "common/memory_numbers.h"
 #include "tests/video_core/vulkan_test_device.h"
 #include "video_core/renderer_vulkan/vk_multi_range_buffer.h"
 #include "video_core/renderer_vulkan/vk_scheduler.h"
@@ -68,12 +70,61 @@ TEST_CASE("Vulkan buffers: TryCreateBuffer returns a null buffer when no heap ca
     REQUIRE_FALSE(allocator.TryCreateBuffer(too_large, Vulkan::MemoryUsage::Upload));
     REQUIRE_THROWS_AS(allocator.CreateBuffer(too_large, Vulkan::MemoryUsage::Upload),
                       Vulkan::vk::Exception);
+    auto refusal = Common::MemoryNumbers::LastRefusal();
+    REQUIRE(refusal);
+    CHECK(refusal->refused_pc == too_large.size);
+    CHECK_FALSE(refusal->refused_graphics);
+    REQUIRE_THROWS_AS(allocator.CreateBuffer(too_large, Vulkan::MemoryUsage::DeviceLocal),
+                      Vulkan::vk::Exception);
+    refusal = Common::MemoryNumbers::LastRefusal();
+    REQUIRE(refusal);
+    CHECK((test.device->IsIntegrated() ? refusal->refused_pc : refusal->refused_graphics) ==
+          too_large.size);
+    using enum Common::MemoryNumbers::Refused::Memory;
+    CHECK(allocator
+              .RefusedRequest(VK_ERROR_OUT_OF_HOST_MEMORY, 1, Vulkan::MemoryUsage::DeviceLocal)
+              .memory == (test.device->IsIntegrated() ? Pc : Unknown));
+    CHECK(refusal->graphics_available.has_value() == test.device->CanReportMemoryUsage());
+    Common::MemoryNumbers::ForgetRefused();
 
     VkBufferCreateInfo fits = too_large;
     fits.size = 64 * 1024;
     const Vulkan::vk::Buffer buffer = allocator.TryCreateBuffer(fits, Vulkan::MemoryUsage::Upload);
     REQUIRE(buffer);
     REQUIRE(buffer.IsHostVisible());
+}
+
+// An uncaught exception about memory tells the crash record why the thread ended, with the refused
+// request when the allocator knows it.
+TEST_CASE("Vulkan buffers: a host memory exception marks the thread out of memory",
+          "[vulkan_buffer_oom]") {
+    using enum Common::MemoryNumbers::Refused::Memory;
+    const auto take = [] { return Common::CrashRecord::SetOutOfMemory(std::nullopt); };
+    REQUIRE_FALSE(take());
+    {
+        const Vulkan::vk::Exception known{VK_ERROR_OUT_OF_HOST_MEMORY,
+                                          {.memory = Pc, .bytes = 0x4000000}};
+        const auto refused = take();
+        REQUIRE(refused);
+        CHECK(refused->memory == Pc);
+        CHECK(refused->bytes == 0x4000000);
+        Common::CrashRecord::SetOutOfMemory(refused);
+    }
+    CHECK_FALSE(take());
+    {
+        const Vulkan::vk::Exception unknown{VK_ERROR_OUT_OF_HOST_MEMORY};
+        const auto refused = take();
+        REQUIRE(refused);
+        CHECK(refused->memory == Unknown);
+        CHECK(refused->bytes == 0);
+        Common::CrashRecord::SetOutOfMemory(refused);
+    }
+    CHECK_FALSE(take());
+    {
+        const Vulkan::vk::Exception lost{VK_ERROR_DEVICE_LOST};
+        CHECK_FALSE(take());
+    }
+    Common::MemoryNumbers::ForgetRefused();
 }
 
 // The aligned overload (sparse-compatible buffer cache buffers) shares the plain one's
@@ -260,7 +311,8 @@ TEST_CASE("Vulkan buffers: two threads allocating at once get their own memory",
                 std::this_thread::yield();
             }
             for (int i = 0; i < Iterations; ++i) {
-                const VkDeviceSize size = (VkDeviceSize{1} << log2_size(rng)) + rng() % 256;
+                const VkDeviceSize base_size = VkDeviceSize{1} << log2_size(rng);
+                const VkDeviceSize size = base_size + rng() % 256;
                 const VkBufferCreateInfo ci{
                     .sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
                     .pNext = nullptr,

@@ -1,6 +1,10 @@
+// SPDX-FileCopyrightText: Copyright 2026 Eglantine Emulator Project
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 // SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+// SPDX-FileCopyrightText: Copyright 2020 yuzu Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include <algorithm>
@@ -119,6 +123,14 @@ void Load(VkDevice device, DeviceDispatch& dld) noexcept {
     X(vkCmdDrawIndirectCount);
     X(vkCmdDrawIndexedIndirectCount);
     X(vkCmdDrawIndirectByteCountEXT);
+#ifdef LICHII_ENABLE_VTX_HLE
+    X(vkCmdDrawMeshTasksIndirectEXT);
+    X(vkCmdDrawMeshTasksIndirectCountEXT);
+    X(vkCmdPushDescriptorSetKHR);
+    X(vkCmdSetPolygonModeEXT);
+    X(vkCmdSetProvokingVertexModeEXT);
+    X(vkResetDescriptorPool);
+#endif
     X(vkCmdDrawMeshTasksEXT);
     X(vkCmdEndConditionalRenderingEXT);
     X(vkCmdEndQuery);
@@ -149,6 +161,8 @@ void Load(VkDevice device, DeviceDispatch& dld) noexcept {
     X(vkCmdSetDepthTestEnableEXT);
     X(vkCmdSetDepthWriteEnableEXT);
     X(vkCmdSetPrimitiveRestartEnableEXT);
+    // Adapted from Eglantine src/video_core/vulkan_common/vulkan_wrapper.cpp at d8eb780f8a (kraibse).
+    X(vkCmdSetPrimitiveRestartIndexEXT);
     X(vkCmdSetRasterizerDiscardEnableEXT);
     X(vkCmdSetAlphaToCoverageEnableEXT);
     X(vkCmdSetAlphaToOneEnableEXT);
@@ -254,6 +268,11 @@ void Load(VkDevice device, DeviceDispatch& dld) noexcept {
     X(vkUpdateDescriptorSetWithTemplate);
     X(vkUpdateDescriptorSets);
     X(vkGetBufferDeviceAddress);
+#ifdef LICHII_ENABLE_VTX_HLE
+    if (!dld.vkGetBufferDeviceAddress) {
+        Proc(dld.vkGetBufferDeviceAddress, dld, "vkGetBufferDeviceAddressKHR", device);
+    }
+#endif
     X(vkGetDescriptorSetLayoutSizeEXT);
     X(vkGetDescriptorSetLayoutBindingOffsetEXT);
     X(vkGetDescriptorEXT);
@@ -353,21 +372,16 @@ bool Load(VkInstance instance, InstanceDispatch& dld) noexcept {
 #undef X
 }
 
-namespace {
-bool IsMemoryError(VkResult result) {
-    return result == VK_ERROR_OUT_OF_HOST_MEMORY || result == VK_ERROR_OUT_OF_DEVICE_MEMORY;
-}
-} // Anonymous namespace
-
-Exception::Exception(VkResult result_) : result{result_} {
+Exception::Exception(VkResult result_, Common::MemoryNumbers::Refused refused) : result{result_} {
     if (IsMemoryError(result)) {
-        Common::CrashRecord::SetOutOfMemory(true);
+        Common::CrashRecord::SetOutOfMemory(refused);
+        Common::MemoryNumbers::NoteRefused(refused);
     }
 }
 
 Exception::~Exception() {
     if (IsMemoryError(result)) {
-        Common::CrashRecord::SetOutOfMemory(false);
+        Common::CrashRecord::SetOutOfMemory(std::nullopt);
     }
 }
 
@@ -578,6 +592,15 @@ DebugReportCallback Instance::CreateDebugReportCallback(
     VkDebugReportCallbackEXT object;
     Check(dld->vkCreateDebugReportCallbackEXT(handle, &create_info, nullptr, &object));
     return DebugReportCallback(object, handle, *dld);
+}
+
+bool Image::IsDeviceLocal() const noexcept {
+    if (!handle || !allocation) {
+        return false;
+    }
+    VkMemoryPropertyFlags flags{};
+    vmaGetAllocationMemoryProperties(allocator, allocation, &flags);
+    return (flags & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT) != 0;
 }
 
 void Image::SetObjectNameEXT(const char* name) const {

@@ -157,7 +157,11 @@ AutomaticReportsQuestion::AutomaticReportsQuestion(QWidget* window)
              {u"game-controller", tr("The game and version")},
              {u"sliders-horizontal", tr("The Lichii settings that affect games")},
              {u"graphics-card",
-              tr("Your processor, memory size, graphics card, driver and system type")}}) {
+              tr("Your processor, memory size, graphics card, driver and system type")},
+             {u"memory", tr("How much PC and graphics memory was used and left, how much of it was "
+                            "the game's, and how much more was refused")},
+             {u"info", tr("If graphics can’t start: the error’s name and the number of graphics "
+                          "cards")}}) {
         auto* const row = new QHBoxLayout;
         row->setSpacing(px(10));
         auto* const picture = new QLabel;
@@ -226,6 +230,72 @@ void AutomaticReportsQuestion::paintEvent(QPaintEvent*) {
                      QStringLiteral("Lichii"));
 }
 
+AutomaticReportsNotice::AutomaticReportsNotice(QWidget* parent) : Spotlight::Dialog(parent) {
+    setAttribute(Qt::WA_DeleteOnClose);
+    setWindowModality(Qt::WindowModal);
+    setWindowTitle(Heading());
+    SetIcon(u"info", Color::Accent());
+    const Spotlight::ToolsDialogLayout look(this);
+    SetCardWidth(look.CardWidth(420, 780, 560));
+    if (look.tv) {
+        SetBigPictureCardWidth(look.Px(780, 0, 0));
+    }
+    const qreal scale = look.tv ? 1.4 * look.scale : 1.0;
+    const auto px = [scale](int size) { return qRound(size * scale); };
+    auto* const column = new QVBoxLayout(this);
+    column->setContentsMargins(0, 0, 0, 0);
+    column->setSpacing(px(16));
+    column->addWidget(MakeText(Body(), Spotlight::Font(px(15), 400), Color::TextSoft()));
+    auto* const actions = new QHBoxLayout;
+    actions->setSpacing(px(12));
+    const auto button = [&](const QString& label) {
+        auto* const made = new PillButton(label, {}, PillButton::Kind::Control, 40);
+        if (scale > 1.0) {
+            made->SetButtonHeight(px(40), px(14));
+        }
+        actions->addWidget(made);
+        connect(made, &QAbstractButton::clicked, this, &QDialog::accept);
+        return made;
+    };
+    auto* const ok = button(tr("OK"));
+    connect(button(SettingsLabel()), &QAbstractButton::clicked, this,
+            &AutomaticReportsNotice::SettingsRequested);
+    actions->addStretch();
+    column->addLayout(actions);
+    ok->setFocus(Qt::TabFocusReason);
+    connect(this, &QDialog::finished, this, &AutomaticReportsNotice::Read);
+}
+
+QString AutomaticReportsNotice::Heading() {
+    return tr("Automatic reports now say more");
+}
+
+QString AutomaticReportsNotice::Body() {
+    return tr("When something goes wrong, they now also say how much memory was used and left, how "
+              "much of it was the game’s, and the size of a request for more that was refused. If "
+              "graphics can’t start, they also say the name of the error and the number of graphics "
+              "cards. They are still anonymous.");
+}
+
+QString AutomaticReportsNotice::SettingsLabel() {
+    return tr("Change in Settings");
+}
+
+void AutomaticReportsNotice::showEvent(QShowEvent* event) {
+    Spotlight::Dialog::showEvent(event);
+    setAttribute(Qt::WA_KeyboardFocusChange);
+}
+
+QString AutomaticReportView::MemoryProblem(const nlohmann::json& report) {
+    const auto memory = report.find("memory");
+    const bool pc = memory != report.end() && memory->contains("refused_pc_kib");
+    const bool graphics = memory != report.end() && memory->contains("refused_graphics_kib");
+    if (pc == graphics) {
+        return tr("Memory request failed");
+    }
+    return pc ? tr("PC memory request failed") : tr("Graphics memory request failed");
+}
+
 AutomaticReportView::AutomaticReportView(const nlohmann::json& report, const QString& title,
                                          const QString& id, QWidget* parent)
     : Spotlight::Dialog(parent) {
@@ -262,10 +332,11 @@ AutomaticReportView::AutomaticReportView(const nlohmann::json& report, const QSt
     const QString kind = Text(report, "kind");
     const QString code = Text(failure, "code");
     const QString thread = Text(failure, "thread");
-    QString problem = kind == QStringLiteral("device_lost")
-                          ? tr("The graphics driver stopped working")
-                      : kind == QStringLiteral("out_of_memory")
-                          ? tr("The graphics driver ran out of memory")
+    const bool lost = kind == QStringLiteral("device_lost");
+    QString problem = lost && code == QStringLiteral("queries_missing")
+                          ? tr("Lichii timed out waiting for graphics query results")
+                      : lost ? tr("The graphics driver stopped working")
+                      : kind == QStringLiteral("out_of_memory") ? MemoryProblem(report)
                       : kind == QStringLiteral("launch_failed") ? tr("The game didn’t start (%1)").arg(code)
                                                                 : tr("Crash %1").arg(code);
     if (!thread.isEmpty()) {

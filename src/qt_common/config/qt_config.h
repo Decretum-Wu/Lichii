@@ -18,8 +18,12 @@ public:
     void ReloadAllValues() override;
     void SaveAllValues() override;
     void SaveLastSeenRelease(u32 build);
+    /// The answer to the full question.
     void SaveAutomaticReports(bool on);
+    void SaveAutomaticReportsNumbersTold();
     void SaveShowFullscreenHint(bool show);
+    /// Returns whether the settings were written.
+    bool SaveFolders();
     bool SetAddonEnabled(u64 title_id, const std::string& name, bool enabled);
     bool IsAutoGraphicsPreset();
     void SetAutoGraphicsPreset(bool enabled);

@@ -495,8 +495,12 @@ public:
             static_assert(sizeof(Buffer) == 0x20);
 
             struct Control {
-                u32 stream;
-                u32 varying_count;
+                union {
+                    BitField<0, 2, u32> stream;
+                };
+                union {
+                    BitField<0, 8, u32> varying_count;
+                };
                 u32 stride;
                 INSERT_PADDING_BYTES_NOINIT(0x4);
             };
@@ -3495,6 +3499,10 @@ private:
         DAddr device{}; ///< 0: the general path writes its data
         DAddr cached_page{~DAddr{0}};
         u8* cached_page_ptr{};
+        DAddr clean_gpu_page{~DAddr{0}};
+        u64 clean_gpu_gen{};
+        DAddr cached_dev_page{~DAddr{0}};
+        u64 cached_uncache_gen{};
         bool checked_headers{};
     };
     static constexpr size_t BoundConstBufferSlots = 4;

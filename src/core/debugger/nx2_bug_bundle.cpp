@@ -16,6 +16,7 @@
 
 #include "common/code_module.h"
 #include "common/cpu_features.h"
+#include "common/fs/host_path.h"
 #include "common/fs/path_util.h"
 #include "common/logging.h"
 #include "common/memory_detect.h"
@@ -31,6 +32,7 @@
 #include "core/debugger/nx2_report_parts.h"
 #include "core/debugger/nx2_report_text.h"
 #include "core/debugger/nx2_session_use.h"
+#include "core/debugger/nx2_stall_watch.h"
 #include "core/debugger/nx2_timed_part.h"
 #include "core/debugger/nx2_zip.h"
 #include "core/file_sys/control_metadata.h"
@@ -75,6 +77,7 @@ textures and shaders: keep it private to the maintainers.
 - threads-host.txt: every thread of Lichii with its call stack, looked at three times half a second
   apart. Frames are module+offset: resolve them with llvm-symbolizer and this build's symbols.
 - threads-guest.txt: every thread of the game with what it waits for and its call stack.
+- stalls.txt: both lists again, read during the last stalls of over a second (nightlies only).
 - activity.json: the last frame, the GPU queue, what is waiting on the driver now and for how long,
   pipeline builds, audio streams and video decoders. memory.json: RAM and GPU memory in use.
 - refused_shaders.json: the shaders Lichii could not translate since the game started, and why.
@@ -89,7 +92,8 @@ textures and shaders: keep it private to the maintainers.
 - frame/shaders/: shaders.jsonl lists each pipeline the frame used, with its key, SPIR-V and
   native programs (named as EDEN_NX2_SHADER_DUMP names them).
 - frame_times.json: guest present intervals over the last seconds, how long each frame waited for
-  the display, and how busy the graphics card was.
+  the display, and how busy the graphics card was. gpu_load.window says whether the GPU samples
+  are from before the report request or after the frame capture.
 - logs/: eden_log.txt and eden_log.txt.old. A trimmed one keeps the first warnings and errors of
   each kind from the part that was cut.
 
@@ -133,7 +137,7 @@ std::string BuildTag() {
 }
 
 std::vector<u8> ReadFile(const std::filesystem::path& path) {
-    std::ifstream file{path, std::ios::binary};
+    std::ifstream file{Common::FS::NativePath(path), std::ios::binary};
     return {std::istreambuf_iterator<char>{file}, std::istreambuf_iterator<char>{}};
 }
 
@@ -198,7 +202,7 @@ json GameReport(System& system, u64 program_id, const TimedPart<json>::Early& ea
 }
 
 std::string ReadText(const std::filesystem::path& path) {
-    std::ifstream file{path, std::ios::binary};
+    std::ifstream file{Common::FS::NativePath(path), std::ios::binary};
     return {std::istreambuf_iterator<char>{file}, std::istreambuf_iterator<char>{}};
 }
 
@@ -211,7 +215,9 @@ std::filesystem::path PreviousLogPath() {
 }
 
 std::filesystem::path CrashRecordDirectory() {
-    return Common::FS::GetEdenPath(Common::FS::EdenPath::LogDir) / "crash-records";
+    return Common::FS::NativePath(Common::FS::GetEdenPath(Common::FS::EdenPath::LogDir) /
+                                      "crash-records",
+                                  Common::FS::PathUsage::Tree);
 }
 
 /// The records' files, the newest first: their names are the crashes' times.
@@ -229,7 +235,7 @@ std::vector<std::filesystem::path> CrashRecords() {
 
 std::time_t FileTime(const std::filesystem::path& path) {
     std::error_code error;
-    const auto written = std::filesystem::last_write_time(path, error);
+    const auto written = std::filesystem::last_write_time(Common::FS::NativePath(path), error);
     if (error) {
         return 0;
     }
@@ -245,7 +251,7 @@ void KeepCrashRecord() {
     constexpr std::streamoff HeadBytes = 64 * 1024;
     constexpr std::streamoff TailBytes = 512 * 1024;
     try {
-        const auto path = PreviousLogPath();
+        const auto path = Common::FS::NativePath(PreviousLogPath());
         std::error_code error;
         const auto size = static_cast<std::streamoff>(std::filesystem::file_size(path, error));
         if (path.empty() || error) {
@@ -308,12 +314,13 @@ BugBundle::BugBundle(System& system_, Options options_)
     if (options.directory.empty()) {
         options.directory = DefaultDirectory();
     }
-    RemoveAbandonedWork(options.directory);
+    const auto directory = Common::FS::NativePath(options.directory, Common::FS::PathUsage::Tree);
+    RemoveAbandonedWork(directory);
     const std::time_t now = std::time(nullptr);
     const u64 program_id = system.GetApplicationProcessProgramID();
     file_name =
         fmt::format("lichii-bug-{}-{:016X}-{}.zip", BuildTag(), program_id, LocalStamp(now));
-    work = options.directory / fmt::format(".work-{}-{}", LocalStamp(now), captures.load() + 1);
+    work = directory / fmt::format(".work-{}-{}", LocalStamp(now), captures.load() + 1);
     const std::string platform{Common::g_build_release_platform};
     const auto program = Common::MainCodeModule();
     report = {
@@ -354,6 +361,7 @@ void BugBundle::Capture(const std::atomic<bool>& stop) {
         refused_shaders = RefusedShadersReport();
     }
     events = EventsReport(now_ns);
+    stalls = StallsReport(now_ns);
     frame_history = FrameHistory(
         Common::Nx2Activity::GuestPresentsSince(now_ns - FRAME_HISTORY_SECONDS * 1'000'000'000), now_ns);
     memory = HostMemoryReport();
@@ -393,7 +401,7 @@ void BugBundle::Capture(const std::atomic<bool>& stop) {
     Common::Log::Flush();
     std::string head(64 * 1024, '\0');
     {
-        std::ifstream log{Common::Log::FilePath(), std::ios::binary};
+        std::ifstream log{Common::FS::NativePath(Common::Log::FilePath()), std::ios::binary};
         log.read(head.data(), static_cast<std::streamsize>(head.size()));
         head.resize(static_cast<size_t>(log.gcount()));
     }
@@ -437,6 +445,9 @@ void BugBundle::Capture(const std::atomic<bool>& stop) {
 
     const bool vulkan =
         Settings::values.renderer_backend.GetValue() == Settings::RendererBackend::Vulkan;
+    auto& renderer = system.GPU().Renderer();
+    const auto& device = renderer.GetDeviceInfo();
+    report["gpu"] = GpuReport(device, vulkan, Settings::ResolveNvnHle(), VtxHleActive(renderer));
     const auto frames_shown = [] {
         return Common::Nx2Activity::g_gpu.presents.load(std::memory_order_relaxed) +
                g_nx2_present_count.load(std::memory_order_relaxed);
@@ -466,11 +477,6 @@ void BugBundle::Capture(const std::atomic<bool>& stop) {
         options.on_screenshot(screenshot);
     }
 
-    const auto& device = system.GPU().Renderer().GetDeviceInfo();
-    report["gpu"] = {{"renderer", vulkan ? "vulkan" : "other"},
-                     {"device", device.model},
-                     {"driver", device.driver},
-                     {"api", device.api_version.empty() ? device.api : device.api_version}};
     json features = json::object();
     for (const auto& [feature, supported] : device.features) {
         features[feature] = supported;
@@ -483,6 +489,14 @@ void BugBundle::Capture(const std::atomic<bool>& stop) {
     json game = {{"title", ""}, {"version", ""}, {"mods", json::array()}, {"mod_files", nullptr}};
     take("host threads", host_part, host_threads);
     take("guest threads", guest_part, guest_threads);
+    // The player may have asked during a stall: its next frame can come as late as the capture.
+    SCOPE_EXIT {
+        try {
+            stalls = StallsReport(now_ns);
+        } catch (const std::bad_alloc&) {
+            // Without memory for it, the ones read at the start stay.
+        }
+    };
     take("GPU memory", gpu_memory_part, memory["gpu"]);
     take("game, update, DLC and mods", game_part, game);
     mods = std::move(game["mods"]);
@@ -498,6 +512,11 @@ void BugBundle::Capture(const std::atomic<bool>& stop) {
     for (;;) {
         if (const auto finished = VideoCore::Nx2Debug::WaitCapture(id, 250ms)) {
             frame_error = finished->error;
+            if (options.trigger == "ui" && report["state"] == "running" &&
+                !frame_times["gpu_load"].is_object()) {
+                frame_times["gpu_load"] = SampleGpuLoadAfterReport(
+                    now_ns, stop, [&] { system.GPU().Renderer().RequestGpuBusySample(); });
+            }
             return;
         }
         const auto waited = std::chrono::steady_clock::now() - requested;
@@ -518,10 +537,11 @@ void BugBundle::Capture(const std::atomic<bool>& stop) {
 }
 
 BugBundle::Result BugBundle::Write(std::string_view description, std::optional<u64> size_limit) {
-    std::filesystem::create_directories(options.directory);
+    std::filesystem::create_directories(Common::FS::NativePath(options.directory));
     Result result{.path = options.directory / file_name};
     auto partial = result.path;
     partial += ".partial";
+    partial = Common::FS::NativePath(partial);
     SCOPE_EXIT {
         std::error_code error;
         std::filesystem::remove(partial, error);
@@ -594,7 +614,8 @@ BugBundle::Result BugBundle::Write(std::string_view description, std::optional<u
     }
     add("events.txt", Bytes(events), true);
     for (const auto& [name, text] : {std::pair{"threads-host.txt", &host_threads},
-                                     std::pair{"threads-guest.txt", &guest_threads}}) {
+                                     std::pair{"threads-guest.txt", &guest_threads},
+                                     std::pair{"stalls.txt", &stalls}}) {
         if (!text->empty()) {
             add(name, Bytes(Redact(*text)), true);
         }
@@ -667,7 +688,7 @@ BugBundle::Result BugBundle::Write(std::string_view description, std::optional<u
     const auto log_path = Common::Log::FilePath();
     const auto old_log_path = PreviousLogPath();
     const auto add_log = [&](const char* name, const std::filesystem::path& path) {
-        if (path.empty() || !std::filesystem::exists(path)) {
+        if (path.empty() || !std::filesystem::exists(Common::FS::NativePath(path))) {
             return;
         }
         std::string note;
@@ -728,6 +749,9 @@ BugBundle::Result BugBundle::Write(std::string_view description, std::optional<u
                              {"p99_ms", frame_times.value("p99_ms", 0.0)},
                              {"stutters", frame_times.value("stutters", 0)},
                              {"gpu_load_percent", load.is_object() ? load["percent"] : load}};
+    if (load.is_object()) {
+        report["frame_times"]["gpu_load_window"] = load["window"];
+    }
     report["size_limit"] = limit;
     report["incomplete"] = incomplete;
     report["dropped"] = std::move(dropped);
@@ -742,10 +766,11 @@ BugBundle::Result BugBundle::Write(std::string_view description, std::optional<u
     }
     zip.Add(ZipWriter::Prepare("bundle.json", Bytes(report.dump(2)), false));
     zip.Finish();
-    std::filesystem::rename(partial, result.path);
-    result.bytes = std::filesystem::file_size(result.path);
+    const auto destination = Common::FS::NativePath(result.path);
+    std::filesystem::rename(partial, destination);
+    result.bytes = std::filesystem::file_size(destination);
     result.manifest = report;
-    LOG_INFO(Debug, "Bug report written: {} ({:.1f} MiB){}", result.path.generic_string(),
+    LOG_INFO(Debug, "Bug report written: {} ({:.1f} MiB){}", Common::FS::PathToUTF8String(result.path),
              static_cast<double>(result.bytes) / MiB,
              result.frame_error.empty() ? "" : fmt::format(", no frame capture: {}", result.frame_error));
     return result;

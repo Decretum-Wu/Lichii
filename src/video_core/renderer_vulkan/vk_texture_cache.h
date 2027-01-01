@@ -121,6 +121,7 @@ public:
 
     /// Throws std::bad_alloc when the device has no memory for it.
     StagingBufferRef UploadStagingBuffer(size_t size, bool deferred = false);
+    std::optional<StagingBufferRef> TryUploadStagingBuffer(size_t size, bool deferred = false);
 
     /// Whether an upload threw for want of host or device memory.
     static bool IsOutOfMemory(const std::exception_ptr& error);
@@ -206,6 +207,7 @@ public:
 
     bool CanDownloadMsaa(const VideoCommon::ImageInfo& info) const;
 
+    /// Null when the device has no memory for it.
     [[nodiscard]] VkImage AcquireMsaaScratchImage(const VkImageCreateInfo& image_ci);
 
     void ReleaseMsaaScratchImage(VkImage image);
@@ -242,7 +244,9 @@ public:
 
     void ReinterpretImage(Image& dst, Image& src, std::span<const VideoCommon::ImageCopy> copies);
 
-    [[nodiscard]] ByteAddressedShadow CreateByteAddressedShadow(const ImageView& view);
+    /// Nothing when the device has no memory for the R32 image.
+    [[nodiscard]] std::optional<ByteAddressedShadow> CreateByteAddressedShadow(
+        const ImageView& view);
 
     void RetireByteAddressedShadow(const ByteAddressedShadow& shadow);
 
@@ -273,6 +277,9 @@ public:
     void AccelerateImageUploadLayers(Image&, const StagingBufferRef&,
                                      std::span<const VideoCommon::SwizzleParameters>,
                                      std::span<const u32> layers);
+
+    /// Whether the two copies below take `image`: ask before scaling it down for them.
+    [[nodiscard]] bool CanCopyComputeStorage(const Image& image) const;
 
     /// Copies an existing GPU-modified texture image into a compute storage buffer before a
     /// dispatch so untouched pixels are preserved when the dispatch performs partial or sparse
@@ -768,7 +775,7 @@ struct ImagePoolKey {
 class Image : public VideoCommon::ImageBase {
 public:
     explicit Image(TextureCacheRuntime&, const VideoCommon::ImageInfo& info, GPUVAddr gpu_addr,
-                   VAddr cpu_addr);
+                   VAddr cpu_addr, bool device_only = false);
     explicit Image(const VideoCommon::NullImageParams&);
 
     ~Image();
@@ -846,6 +853,18 @@ public:
         return original_image.GetMemoryBlock();
     }
 
+    [[nodiscard]] u64 ScaledAllocationBytes() const noexcept {
+        return scaled_image.GetMemoryBlock().size;
+    }
+
+    /// Whether the host image in use is in host memory, where a full device heap sends new ones.
+    [[nodiscard]] bool InHostMemory() const noexcept {
+        return InHostMemory(this->*current_image);
+    }
+
+    /// Remakes the host images in device memory. Returns the old ones, or the new ones if they went
+    /// to host memory too: the GPU may still use them.
+    [[nodiscard]] Image MoveToDeviceMemory();
     /// Returns true when the image is already initialized
     [[nodiscard]] bool IsInitialized() const noexcept {
         return initialized;
@@ -901,7 +920,7 @@ public:
 
     bool IsRescaled() const noexcept;
 
-    bool ScaleUp(bool ignore = false);
+    bool ScaleUp(bool ignore = false, bool device_only = false);
 
     bool ScaleDown(bool ignore = false);
 
@@ -910,6 +929,9 @@ public:
     friend class BlockLinearUnswizzle3DPass;
 
 private:
+    /// The reuse pools don't take such an image: it would keep the next one in host memory.
+    [[nodiscard]] bool InHostMemory(const vk::Image& image) const noexcept;
+
     [[nodiscard]] VkFormat PackedDepthStencilHostFormat() const;
 
     /// Whether the guest's texels are D32S8 ones of 8 bytes and the host's image is D32S8 too.
@@ -1036,6 +1058,8 @@ private:
     std::vector<vk::ImageView> storage_layer_views; ///< By host level * layers + layer
     VkImageAspectFlags aspect_mask = 0;
     bool initialized = false;
+    /// Whether scaled_image was given its layout for BlitScaleHelper.
+    bool scaled_has_layout = false;
 
     std::optional<Framebuffer> scale_framebuffer;
     std::optional<Framebuffer> normal_framebuffer;

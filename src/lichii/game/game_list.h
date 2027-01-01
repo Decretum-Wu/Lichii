@@ -20,6 +20,7 @@
 #include <QVBoxLayout>
 #include <QVector>
 #include <atomic>
+#include <functional>
 #include <memory>
 #include <vector>
 #include <QWidget>
@@ -102,6 +103,7 @@ public:
 
     void PopulateAsync(QVector<UISettings::GameDir>& game_dirs);
     void SetScanEnabled(bool enabled, bool stop_worker = true);
+    std::function<void()> PauseScanAndWait();
     bool IsScanEnabled() const;
     void SetReportableProgramId(u64 program_id);
     /// The File menu's NAND install action: while it is disabled an install is running.
@@ -195,6 +197,7 @@ signals:
                         const QtCommon::Game::ShortcutTarget target);
     void OpenPerGameGeneralRequested(u64 program_id, const std::string& file);
     void OpenGameModsRequested(u64 program_id, const std::string& file);
+    void OpenGameSavesRequested(u64 program_id, const std::string& file);
     void LinkToRyujinxRequested(const u64& program_id);
     void OpenDirectory(const QString& directory);
     void AddDirectory();
@@ -224,6 +227,7 @@ private:
 
     void PopupContextMenu(const QPoint& menu_location);
     void AddGamePopup(Spotlight::Menu& context_menu, u64 program_id, const std::string& path);
+    void CancelPendingContextMenu();
 
     void RetranslateUI();
 
@@ -257,6 +261,9 @@ private:
     QVariantAnimation* horizontal_scroll = nullptr;
     int vertical_scroll_target = 0;
     int horizontal_scroll_target = 0;
+    std::optional<QPoint> pending_context_menu;
+    QString pending_context_menu_path;
+    QMetaObject::Connection pending_context_menu_connection;
 
     const PlayTime::PlayTimeManager& play_time_manager;
     Core::System& system;

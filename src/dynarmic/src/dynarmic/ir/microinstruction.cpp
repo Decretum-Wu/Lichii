@@ -35,12 +35,6 @@ Inst* Inst::GetAssociatedPseudoOperation(Opcode opcode) {
     return nullptr;
 }
 
-Type Inst::GetType() const {
-    if (op == Opcode::Identity)
-        return args[0].GetType();
-    return GetTypeOf(op);
-}
-
 void Inst::SetArg(size_t index, Value value) noexcept {
     DEBUG_ASSERT(index < GetNumArgsOf(op));
     DEBUG_ASSERT(AreTypesCompatible(value.GetType(), GetArgTypeOf(op, index)));
@@ -65,6 +59,10 @@ void Inst::ClearArgs() {
 }
 
 void Inst::ReplaceUsesWith(Value replacement) {
+    // Point at the value itself. An Identity of an Identity adds a link for each guest instruction
+    // that copies a register, and whatever reads the last one walks them all.
+    replacement = replacement.ResolveIdentity();
+
     Invalidate();
 
     op = Opcode::Identity;

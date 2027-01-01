@@ -4,6 +4,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include <random>
+#include "common/nx2_activity.h"
 #include "common/scope_exit.h"
 #include "common/settings.h"
 #include "core/arm/dynarmic/arm_dynarmic.h"
@@ -127,6 +128,13 @@ void GenerateRandom(std::span<u64> out_random) {
 }
 
 } // namespace
+
+void KProcess::Destroy(KernelCore& kernel) {
+    if (!IsInitialized()) {
+        m_memory.Release();
+    }
+    KAutoObjectWithSlabHeapAndContainer::Destroy(kernel);
+}
 
 void KProcess::Finalize(KernelCore& kernel) {
     // Delete the process local region.
@@ -515,6 +523,7 @@ void KProcess::FinishTermination(KernelCore& kernel) {
             KScopedSchedulerLock sl(kernel);
             this->ChangeState(kernel, State::Terminated);
         }
+        Common::Nx2Activity::EndDebuggerWait(m_process_id);
 
         // Close.
         this->Close(kernel);
@@ -1040,6 +1049,7 @@ Result KProcess::Run(KernelCore& kernel, s32 priority, size_t stack_size) {
         LOG_INFO(Debug_GDBStub,
                  "GDB stub enabled; suspending guest process until a debugger continues execution on port {}",
                  Settings::GdbStubPort());
+        Common::Nx2Activity::BeginDebuggerWait(m_process_id);
         main_thread->RequestSuspend(kernel, SuspendType::Debug);
     }
 
@@ -1210,6 +1220,7 @@ Result KProcess::LoadFromMetadata(KernelCore& kernel, const FileSys::ProgramMeta
     const auto physical_memory_size = kernel.MemoryManager().GetSize(pool);
     auto* res_limit =
         Kernel::CreateResourceLimitForProcess(kernel.System(), physical_memory_size);
+    R_UNLESS(res_limit != nullptr, ResultOutOfResource);
 
     // Ensure we maintain a clean state on exit.
     SCOPE_EXIT {

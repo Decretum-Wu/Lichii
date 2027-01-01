@@ -200,6 +200,11 @@ public:
         return memory.IsRangeCached(device_addr, size);
     }
 
+    /// Bumped whenever any device page's cached count is decremented.
+    [[nodiscard]] u64 DeviceUncacheGeneration() const noexcept {
+        return memory.UncacheGeneration();
+    }
+
     /// Whether [gpu_addr, gpu_addr + size) maps only to unbacked-zero device pages or unmapped
     /// GMMU gaps (so reading the whole range is guaranteed to yield all zeros without faulting).
     [[nodiscard]] bool IsRangeUnbackedZero(GPUVAddr gpu_addr, std::size_t size) const;
@@ -258,6 +263,17 @@ public:
         return map_serial.load(std::memory_order_acquire);
     }
 
+    /// Changes only when an existing GPU mapping is unmapped, reserved, or overwritten (not when
+    /// fresh unmapped GPU virtual addresses are mapped for the first time).
+    [[nodiscard]] u64 RemapSerial() const {
+        return remap_serial.load(std::memory_order_acquire);
+    }
+
+    /// Changes whenever an existing GPU mapping is changed or host device memory translations move.
+    [[nodiscard]] u64 RemapHostSerial() const {
+        return RemapSerial() + memory.TranslationGeneration();
+    }
+
     /// Changes whenever this address space or the device memory behind it is mapped or unmapped:
     /// a host pointer GetPointer returned is only good while it stays the same.
     [[nodiscard]] u64 HostPointerSerial() const {
@@ -275,6 +291,13 @@ public:
 
     bool IsWithinGPUAddressRange(GPUVAddr gpu_addr) const {
         return gpu_addr < address_space_size;
+    }
+
+    /// True when `size` bytes starting at `gpu_addr` lie inside the GPU address space. Block
+    /// reads past it serve zeros, so callers sizing a buffer by a guest value can refuse the
+    /// read instead of allocating for data that cannot exist.
+    bool IsRangeWithinGPUAddressSpace(GPUVAddr gpu_addr, std::size_t size) const {
+        return IsWithinGPUAddressRange(gpu_addr) && size <= address_space_size - gpu_addr;
     }
 
     PTEKind GetPageKind(GPUVAddr gpu_addr) const;
@@ -383,7 +406,7 @@ private:
         Mapped = 2,
     };
 
-    std::vector<u64> entries;
+    Common::SparseLargeVector<u64> entries;
     std::vector<u64> big_entries;
 
     void NotifyMappingChanges(GPUVAddr gpu_addr, DAddr dev_addr, size_t size, EntryType entry_type,
@@ -395,13 +418,14 @@ private:
 
     inline EntryType GetEntry(size_t position, bool is_big_page) const;
     inline void SetEntry(size_t position, EntryType entry, bool is_big_page);
+    /// Whether any small page of the big page that holds gpu_addr is mapped.
+    inline bool HasMappedSmallPages(GPUVAddr gpu_addr) const;
 
     Common::MultiLevelPageTable<u32> page_table;
     Common::RangeMap<GPUVAddr, PTEKind> kind_map;
     Common::SparseLargeVector<u32> big_page_table_dev;
 
     std::vector<u64> big_page_continuous;
-    boost::container::small_vector<std::pair<DAddr, std::size_t>, 32> page_stash{};
     boost::container::small_vector<std::pair<DAddr, std::size_t>, 32> page_stash2{};
 
     bool native_tiling{};
@@ -411,6 +435,7 @@ private:
     mutable std::mutex guard;
     /// Bumped after each page table change; readers keep their MappingSnapshot until then.
     alignas(64) std::atomic<u64> map_serial{};
+    std::atomic<u64> remap_serial{};
 
     struct ContinuousRun {
         GPUVAddr end;

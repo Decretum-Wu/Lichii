@@ -601,6 +601,7 @@ public:
 
     static void PostDestroy(KernelCore& kernel, uintptr_t arg) {}
 
+    void Destroy(KernelCore& kernel) override;
     void Finalize(KernelCore& kernel) override;
 
     u64 GetIdImpl() const {

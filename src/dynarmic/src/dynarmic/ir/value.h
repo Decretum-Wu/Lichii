@@ -56,6 +56,7 @@ public:
     static Value EmptyNZCVImmediateMarker();
 
     bool IsIdentity() const noexcept;
+    Value ResolveIdentity() const noexcept;
     bool IsEmpty() const noexcept;
     bool IsImmediate() const noexcept;
     Type GetType() const noexcept;
@@ -173,3 +174,5 @@ using NZCV = TypedValue<Type::NZCVFlags>;
 using Table = TypedValue<Type::Table>;
 
 }  // namespace Dynarmic::IR
+
+#include "dynarmic/ir/microinstruction.h"

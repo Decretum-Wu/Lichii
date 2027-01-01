@@ -560,6 +560,20 @@ public:
     /// draws every frame, rather than one it fills once (Eglantine #874).
     [[nodiscard]] bool ColorTargetWrittenBeforeThisFrame(u32 index) noexcept;
 
+    /// Lock-free / zero-lend variant for GPUBack: queries the render-target history table
+    /// maintained by GPURender without parking GPURender via LendRender.
+    [[nodiscard]] bool ColorTargetWrittenBeforeThisFrameFromRegs(
+        const Tegra::Engines::Maxwell3D::Regs& regs, u32 index) const noexcept;
+
+    /// Whether the bound depth target was first written in an earlier frame, so skipping a
+    /// depth-only draw (shadow map / Z-prepass) leaves last frame's depth rather than baking
+    /// into an unwritten target.
+    [[nodiscard]] bool DepthTargetWrittenBeforeThisFrame() noexcept;
+
+    /// Zero-lend variant of DepthTargetWrittenBeforeThisFrame for GPUBack.
+    [[nodiscard]] bool DepthTargetWrittenBeforeThisFrameFromRegs(
+        const Tegra::Engines::Maxwell3D::Regs& regs) const noexcept;
+
     [[nodiscard]] const RenderTargets& GetRenderTargets() const noexcept {
         return render_targets;
     }
@@ -595,9 +609,19 @@ public:
     void WriteDmaCopy(GPUVAddr src_addr, GPUVAddr dest_addr, size_t size,
                       std::span<const std::pair<DAddr, size_t>> gpu_written_dest);
 
-    /// Copies any existing GPU-modified cached images covered by a compute shader's storage-buffer
-    /// write range into the GPU buffer before the dispatch, preserving untouched pixels on partial
-    /// or sparse writes. Returns true if any GPU work was recorded.
+    /// After a DMA fill or copy of [gpu_addr, +size), which the buffer cache's buffer has or will
+    /// take from guest memory: a dispatch needs nothing from the images it covers.
+    void NoteBufferReplaced(GPUVAddr gpu_addr, size_t size);
+
+    /// After [device_addr, +size) in the buffers may have lost what the images there hold: the
+    /// next dispatch over one takes it from the image again.
+    void ForgetBufferContents(DAddr device_addr, size_t size);
+
+    /// Copies the cached images covered by a compute shader's storage-buffer write range that the
+    /// GPU wrote since the buffer last had their contents into the GPU buffer before the dispatch,
+    /// preserving untouched pixels on partial or sparse writes. Returns true if a copy to the
+    /// buffer was recorded. Copies between aliased images don't count: the callers only reset the
+    /// state they track, and those copies either bind nothing or reset it themselves.
     bool PrepareComputeStorageWrite(BufferType dst_buffer, u64 dst_offset, DAddr device_addr,
                                     GPUVAddr gpu_addr, u32 write_size, bool exact_size);
 
@@ -612,7 +636,7 @@ public:
     std::optional<VideoCore::RasterizerDownloadArea> GetFlushArea(DAddr cpu_addr, u64 size);
 
     /// Remove images in a region
-    void UnmapMemory(DAddr cpu_addr, size_t size);
+    void UnmapMemory(Tegra::GPU& gpu, DAddr cpu_addr, size_t size);
 
     /// Remove images in a region
     void UnmapGPUMemory(Tegra::GPU& gpu, size_t as_id, GPUVAddr gpu_addr, size_t size);
@@ -676,6 +700,10 @@ public:
                                  GPUVAddr address = 0, size_t size = 0,
                                  std::optional<bool> stencil_low_override = std::nullopt);
 
+    /// Logs, at most every ten seconds, that a multisampled image had no device memory for the
+    /// image it is copied through, so that `operation` left it as it was.
+    void NoteRefusedHelper(std::string_view operation, const ImageBase& image);
+
     /// Return true when a CPU region is modified from the GPU
     [[nodiscard]] bool IsRegionGpuModified(DAddr addr, size_t size);
 
@@ -686,6 +714,10 @@ public:
 
     /// Mark `[gpu_addr, gpu_addr + size)` as holding native-order bytes after a software DMA write.
     void MarkNativeOrderAt(GPUVAddr gpu_addr, size_t size);
+
+    /// Whether the running program uses hinted Maxwell GOB layout tracking (safe to call on any
+    /// thread without lending to GPURender).
+    [[nodiscard]] static bool UsesHintedMaxwellGobForCurrentProgram();
 
     [[nodiscard]] bool IsRescaling() const noexcept;
 
@@ -767,11 +799,23 @@ private:
 
     /// Refresh the contents (pixel data) of an image
     [[nodiscard]] bool IsDownloadable(const ImageBase& image) const noexcept;
+    /// False, leaving the images alone, when only the scheduler's owner may remove them
+    [[nodiscard]] bool TryUnmapMemory(DAddr cpu_addr, size_t size, bool owns_scheduler);
+    /// Runs func on the thread that owns the scheduler and waits for it
+    template <typename Func>
+    void RunOnSchedulerOwner(Tegra::GPU& gpu, Func func);
     [[nodiscard]] bool TryUnmapGPUMemory(size_t as_id, GPUVAddr gpu_addr, size_t size,
                                          bool can_download);
     void LandPendingDownloads(WritebackRanges::TickedRanges& landed);
+    /// Images without memory for their helper image, and those written after them, stay marked as
+    /// GPU modified for a later read.
     void DownloadImages(std::span<ImageId> images,
                         std::span<const WritebackRanges::TickedRange> landed);
+    /// Records the image's download. False when it is multisampled and the image it is copied
+    /// through has no memory; nothing was recorded or changed then.
+    template <typename Map>
+    [[nodiscard]] bool DownloadUnlessRefused(Image& image, Map& map,
+                                             std::span<const BufferImageCopy> copies);
 
     void RefreshContents(Image& image, ImageId image_id);
     void NoteHostOutOfMemory(std::string_view operation, const ImageBase& image);
@@ -882,6 +926,15 @@ private:
     /// Delete image from the cache
     void DeleteImage(ImageId image, bool immediate_delete = false);
 
+    /// Erases the views of an image and everything that refers to them
+    void EraseImageViews(ImageBase& image, bool immediate_delete);
+
+    /// Remembers an image whose host image was placed in host memory (device heap over budget)
+    void NoteHostPlacement(ImageId image_id);
+
+    /// Moves those the frame used to device memory, once it has room
+    void MoveHostPlacedImages();
+
     /// Remove image views references from the cache
     void RemoveImageViewReferences(std::span<const ImageViewId> removed_views);
     [[nodiscard]] bool HasFullNativeProvenance(GPUVAddr gpu_addr, size_t size);
@@ -968,8 +1021,22 @@ private:
 
     bool ImageCanRescale(ImageBase& image);
     void InvalidateScale(Image& image);
-    bool ScaleUp(Image& image);
+    bool ScaleUp(ImageId image_id);
     bool ScaleDown(Image& image);
+    /// Refuses the scale of every image that reaches a refused one through aliases. One that is
+    /// scaled already would otherwise keep taking its aliases back up.
+    void RefuseScaleOfAliases() noexcept;
+    struct MarkedRefusals {
+        size_t images = 0;
+        bool any_scaled = false;
+    };
+    /// Marks those images. Returns how many weren't marked, and whether one of them is scaled.
+    MarkedRefusals SpreadScaleRefusals() noexcept;
+    /// Has the next draw look at the bound targets again, a fast one too.
+    void LookAtTargetsAgain() noexcept;
+    /// Lets the images scale again that only a deleted one kept at their own size. Once a frame,
+    /// since it looks at every image, and one frame can delete many.
+    void LiftAliasRefusals() noexcept;
     u64 GetScaledImageSizeBytes(const ImageBase& image);
 
     /// The device memory an image counts for in total_used_memory between two driver readings:
@@ -978,6 +1045,9 @@ private:
     u64 ImageMemoryBytes(const Image& image) const;
     /// The image's allocation size where the runtime reports one, else ImageMemoryBytes.
     u64 ImageAllocationBytes(const Image& image) const;
+
+    template <typename Func>
+    void ForEachTracedImage(Func&& func);
 
     void QueueAsyncDecode(Image& image, ImageId image_id);
     void ScheduleAsyncDecode(AsyncDecodeContext* decode, size_t out_size,
@@ -1000,9 +1070,17 @@ private:
     std::array<ImageId, 8> rt_image_id{};
     ImageId rt_depth_image_id{};
     bool has_failed_render_target = false;
-    /// SynchronizeAliases took an image back to its own size because an alias's scaled copy got no
-    /// memory. If it is a render target, the others have to follow (UpdateRenderTargets).
+    /// SynchronizeAliases took an image back to its own size because the scaled copy of an
+    /// image it reaches through aliases got no memory. If it is a render target, the others have
+    /// to follow (UpdateRenderTargets).
     bool alias_refused_scale = false;
+    /// The next draw or clear has to look at the bound targets' scale again (LookAtTargetsAgain).
+    /// Not a dirty flag of the engine: with the render thread on, the end of a frame and posted
+    /// dispatches run there while another thread writes the engine's registers and flags. Only the
+    /// owner of the texture cache uses this one.
+    bool look_at_targets_again = false;
+    /// An image that refused its aliases' scale, or passed that on, was deleted this frame.
+    bool alias_refusals_stale = false;
     Churn churn;
     u64 image_view_removal_serial = 0;
     u64 image_structure_serial = 0;
@@ -1108,6 +1186,10 @@ private:
     [[nodiscard]] static bool OverlapWritebacksEnabled();
     u64 join_writeback_reuses{};
     void WriteBackBadOverlaps(ImageId new_image_id);
+    /// The components the bound pixel shader outputs, four bits per color output.
+    [[nodiscard]] u32 PixelShaderOutputs() const;
+    /// Whether `old` is a render target that `made`, being bound as one, is again at another size.
+    [[nodiscard]] bool ReplacesResizedTarget(const ImageBase& made, const ImageBase& old) const;
     [[nodiscard]] bool GobViewBytesReady(DAddr cpu_addr, size_t size, bool native_piece = false);
     /// Collector write-backs waiting for the GPU: written to guest
     /// memory once their command buffer is done, except bytes the guest writes first; dropped if
@@ -1134,6 +1216,10 @@ private:
     std::deque<AsyncOverlapDownload> async_overlap_downloads;
     /// Images with refused_layers.
     std::vector<ImageId> refused_layer_images;
+    /// Images placed in host memory (NoteHostPlacement).
+    std::vector<ImageId> host_placed_images;
+    /// Frame tick before which MoveHostPlacedImages backs off after a device-local allocation miss.
+    u64 host_move_retry_tick{};
     /// The GPU memory of an address space the cache has seen, or null.
     [[nodiscard]] std::shared_ptr<Tegra::MemoryManager> AddressSpaceMemory(size_t as_id);
     void FinishAsyncOverlapDownloads(bool wait_all);
@@ -1226,6 +1312,20 @@ private:
     /// True while a draw binds its render targets (UpdateRenderTargets(false)): only these writes
     /// set first_written_frame, not blits, copies or DMA.
     bool drawing_render_targets = false;
+
+    struct RtHistoryEntry {
+        ImageId image_id;
+        GPUVAddr gpu_addr;
+        PixelFormat format;
+        u32 width;
+        u32 height;
+        u64 first_written_frame;
+    };
+    void RecordRtHistory(ImageId image_id, ImageBase& image) noexcept;
+    void ClearRtHistory(ImageId image_id, ImageBase& image) noexcept;
+    mutable std::mutex rt_history_mutex;
+    std::vector<RtHistoryEntry> rt_history;
+    std::atomic<u64> rt_history_frame_tick{0};
     bool is_rescaling = false;
     /// The bound depth target is wider than tall by padding only (see FindDepthBuffer).
     bool depth_target_padded = false;
@@ -1322,6 +1422,12 @@ private:
     Common::ScratchBuffer<u8> unswizzle_data_buffer;
     u64 host_oom_retry_frame{};
     u64 download_oom_retry_frame{};
+    /// Guest memory of images a read couldn't download. The read disarmed its traps, and they are
+    /// armed again at the frame below: at once, the read would trap forever.
+    KeepRanges refused_read_ranges;
+    u64 refused_read_retry_frame{};
+    u64 refused_helpers{};
+    std::chrono::steady_clock::time_point refused_helper_log_time{};
     u64 host_oom_failures{};
     std::chrono::steady_clock::time_point host_oom_log_time{};
     /// What the last CPU upload spent touching, reading and untiling guest memory, for

@@ -193,6 +193,39 @@ struct QueryCacheBase<Traits>::QueryCacheBaseImpl {
         return streamer->GetQuery(location.query_id.Value());
     }
 
+    struct ReportOp {
+        QueryBase* query;
+        u64 timestamp;
+        GPUVAddr addr;
+        QueryCacheBase<Traits>::QueryLocation location;
+        u32 asid;
+        u8 counter_type;
+        bool mirrored;
+        bool wide;
+        bool noted;
+        bool timestamp_captured;
+    };
+
+    u64 AllocReportOp(const ReportOp& op) {
+        std::scoped_lock lk{report_ops_mutex};
+        if (!free_report_ops.empty()) {
+            const u64 idx = free_report_ops.back();
+            free_report_ops.pop_back();
+            report_ops[idx] = op;
+            return idx;
+        }
+        const u64 idx = report_ops.size();
+        report_ops.push_back(op);
+        return idx;
+    }
+
+    ReportOp TakeReportOp(u64 idx) {
+        std::scoped_lock lk{report_ops_mutex};
+        const ReportOp op = report_ops[idx];
+        free_report_ops.push_back(idx);
+        return op;
+    }
+
     QueryCacheBase<Traits>* owner;
     VideoCore::RasterizerInterface& rasterizer;
     Tegra::MaxwellDeviceMemoryManager& device_memory;
@@ -201,6 +234,9 @@ struct QueryCacheBase<Traits>::QueryCacheBaseImpl {
     std::array<StreamerInterface*, static_cast<size_t>(QueryType::MaxQueryTypes)> streamers;
     u64 streamer_mask;
     std::mutex flush_guard;
+    std::mutex report_ops_mutex;
+    std::vector<ReportOp> report_ops;
+    std::vector<u64> free_report_ops;
     std::deque<u64> flushes_pending;
     std::vector<QueryCacheBase<Traits>::QueryLocation> pending_unregister;
     /// UnregisterPending's ids to free, by streamer, kept with their capacity.
@@ -208,6 +244,7 @@ struct QueryCacheBase<Traits>::QueryCacheBaseImpl {
         unregister_scratch;
     GPUVAddr sem_watch{};
     bool query_trace{};
+    bool warned_unmapped_write{};
 };
 
 template <typename Traits>
@@ -350,22 +387,10 @@ void QueryCacheBase<Traits>::CounterReport(GPUVAddr addr, QueryType counter_type
     }
     const bool report_noted =
         posted ? posted->noted : impl->rasterizer.NoteReportPending(cpu_addr, report_size);
-    // What the operation needs, small enough for MSVC's std::function to hold without allocating:
-    // a report per draw (Ocarina of Time's occlusion counts) allocated one each. Host pointers are
-    // looked up when it runs.
-    struct ReportOp {
-        QueryBase* query;
-        u64 timestamp;
-        GPUVAddr addr;
-        QueryLocation location;
-        u32 asid;
-        u8 counter_type;
-        bool mirrored;
-        bool wide;
-        bool noted;
-        bool timestamp_captured;
-    };
-    const ReportOp report_op{
+    // Keep the std::function capture <= 16 bytes so libstdc++ (16-byte SBO) and MSVC both store
+    // the report callback inline without a heap allocation per occlusion query.
+    using ReportOp = typename QueryCacheBaseImpl::ReportOp;
+    const u64 op_id = impl->AllocReportOp(ReportOp{
         .query = query,
         .timestamp = report_timestamp,
         .addr = addr,
@@ -376,8 +401,9 @@ void QueryCacheBase<Traits>::CounterReport(GPUVAddr addr, QueryType counter_type
         .wide = has_timestamp,
         .noted = report_noted,
         .timestamp_captured = sync_timestamp,
-    };
-    const auto operation_body = [this, op = report_op] {
+    });
+    const auto operation_body = [this, op_id] {
+        const ReportOp op = impl->TakeReportOp(op_id);
         const DAddr op_cpu_addr = op.query->guest_address;
         const GPUVAddr op_addr = op.addr;
         const size_t asid = op.asid;
@@ -432,6 +458,8 @@ void QueryCacheBase<Traits>::CounterReport(GPUVAddr addr, QueryType counter_type
             impl->pending_unregister.push_back(op_location);
             return;
         }
+        Tegra::Nx2AcquiredWords::Get().OnGpuWrite(
+            op_cpu_addr, True(query_base->flags & QueryFlagBits::HasTimestamp) ? 16 : 4);
         if (op_pointer == nullptr) {
             // Unmapped since the report: nothing to write.
         } else if (True(query_base->flags & QueryFlagBits::HasTimestamp)) {
@@ -459,8 +487,8 @@ void QueryCacheBase<Traits>::CounterReport(GPUVAddr addr, QueryType counter_type
         }
         impl->pending_unregister.push_back(op_location);
     };
-    static_assert(sizeof(operation_body) <= 48,
-                  "the report operation must fit MSVC's std::function storage");
+    static_assert(sizeof(operation_body) <= 16,
+                  "the report operation must fit in libstdc++ and MSVC std::function SBO");
     std::function<void()> operation(operation_body);
     if (is_fence) {
         VideoCore::g_signaling_query_report_fence = true;
@@ -521,6 +549,7 @@ void QueryCacheBase<Traits>::WriteImmediate(GPUVAddr addr, DAddr cpu_addr, u32 p
         // The word got a direct release since the puller sent this one.
         return;
     }
+    Tegra::Nx2AcquiredWords::Get().OnGpuWrite(cpu_addr, has_timestamp ? 16 : 4);
     if (pointer == nullptr) {
         // Unmapped: nothing to write.
     } else if (has_timestamp) {
@@ -854,6 +883,13 @@ bool QueryCacheBase<Traits>::SemiFlushQueryDirty(QueryCacheBase<Traits>::QueryLo
         FinishReads(query_base->guest_address,
                     True(query_base->flags & QueryFlagBits::HasTimestamp) ? 8 : 4);
         auto* ptr = impl->device_memory.template GetPointer<u8>(query_base->guest_address);
+        if (ptr == nullptr) {
+            if (!std::exchange(impl->warned_unmapped_write, true)) {
+                LOG_WARNING(HW_GPU, "Skipping query write to unmapped device address {:#x}",
+                            query_base->guest_address);
+            }
+            return false;
+        }
         if (True(query_base->flags & QueryFlagBits::HasTimestamp)) {
             std::memcpy(ptr, &query_base->value, sizeof(query_base->value));
         } else {

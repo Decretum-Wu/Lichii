@@ -774,7 +774,22 @@ protected:
     }
 
 private:
+    friend class OverhangItem;
     bool back;
+};
+
+/// Lets a row stick out by its inset, so its text lines up with the rows above it.
+class OverhangItem final : public QWidgetItem {
+public:
+    explicit OverhangItem(PageButton* row_) : QWidgetItem(row_), row(row_) {}
+
+    void setGeometry(const QRect& rect) override {
+        const int inset = IsBigPictureActive() ? 0 : qRound(RowInset * row->scale);
+        QWidgetItem::setGeometry(rect.adjusted(-inset, 0, inset, 0));
+    }
+
+private:
+    PageButton* row;
 };
 
 class ChoiceSheet final : public QWidget {
@@ -1112,6 +1127,14 @@ InGameMenu::InGameMenu(const Actions& actions, QWidget* parent)
     row(tr("Console mode"), console_mode);
     connect(console_mode, &SegmentedControl::CurrentChanged, this,
             [this](int index) { emit DockedChanged(index == 0); });
+#ifdef LICHII_ENABLE_VTX_HLE
+    graphics_path = Label({}, Font(14, 600), Color::Text(), content);
+    graphics_path->setWordWrap(true);
+    QLabel* path_note;
+    row(tr("Graphics path"), graphics_path, &path_note);
+    path_note->setText(tr("Change before launch"));
+    path_note->setWordWrap(true);
+#endif
     volume = new VolumeControl(actions.controls.decrease_volume, actions.controls.increase_volume,
                                content);
     row(tr("Volume"), volume);
@@ -1121,7 +1144,7 @@ InGameMenu::InGameMenu(const Actions& actions, QWidget* parent)
     auto* more = new PageButton(tr("More controls"), false, content);
     more_entry = more;
     connect(more, &QAbstractButton::clicked, this, [this] { ShowMoreControls(true); });
-    layout->addWidget(more);
+    layout->addItem(new OverhangItem(more));
 
     auto* settings = new SettingsRow(actions.controls.settings, content);
     const auto sync_settings = [settings, action = actions.controls.settings] {
@@ -1238,6 +1261,13 @@ void InGameMenu::SetSummary(const InGameSummary& summary_) {
     preset_note->setText(summary.preset < 0 ? tr("%1 · Custom").arg(scope) : scope);
     const QSignalBlocker blocker(preset);
     preset->SetCurrentIndex(summary.preset);
+}
+
+void InGameMenu::SetGraphicsPath(const QString& name, const QString& tooltip) {
+    if (graphics_path) {
+        graphics_path->setText(name);
+        graphics_path->setToolTip(tooltip);
+    }
 }
 
 void InGameMenu::SetConsoleMode(bool docked) {

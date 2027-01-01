@@ -67,7 +67,9 @@ struct GPU::Impl {
         , use_nvdec{use_nvdec_}
         , shader_notify()
         , is_async{is_async_}
-    {}
+    {
+        DmaPusher::ResetBadCommandsReport();
+    }
 
     ~Impl() {
         NotifyShutdown();
@@ -244,14 +246,16 @@ struct GPU::Impl {
             return false;
         }
         std::unique_lock lck{sync_request_mutex};
-        if (CurrentSyncRequestFence() < fence && !sync_requests_dropped) {
+        const auto finished = [this, fence] {
+            return CurrentSyncRequestFence() >= fence ||
+                   (sync_requests_dropped && active_sync_fence != fence);
+        };
+        if (!finished()) {
             ++sync_request_waiters;
             SCOPE_EXIT {
                 --sync_request_waiters;
             };
-            sync_request_cv.wait(lck, [this, fence] {
-                return CurrentSyncRequestFence() >= fence || sync_requests_dropped;
-            });
+            sync_request_cv.wait(lck, finished);
         }
         return CurrentSyncRequestFence() >= fence;
     }
@@ -313,7 +317,17 @@ struct GPU::Impl {
         while (!sync_requests_dropped && !sync_requests.empty()) {
             auto request = std::move(sync_requests.front());
             sync_requests.pop_front();
+            active_sync_fence = CurrentSyncRequestFence() + 1;
             lck.unlock();
+            SCOPE_EXIT {
+                if (!lck.owns_lock()) {
+                    lck.lock();
+                }
+                active_sync_fence = 0;
+                if (sync_request_waiters != 0) {
+                    sync_request_cv.notify_all();
+                }
+            };
             try {
                 if (request.needs_render_sync) {
                     if (VideoCommon::GpuSplit::LendsToRender()) {
@@ -339,8 +353,11 @@ struct GPU::Impl {
                 FailSyncRequests("unknown exception");
                 return;
             }
-            current_sync_fence.fetch_add(1, std::memory_order_release);
             lck.lock();
+            if (sync_request_failed.load(std::memory_order_acquire)) {
+                return;
+            }
+            current_sync_fence.fetch_add(1, std::memory_order_release);
             if (sync_request_waiters != 0) {
                 sync_request_cv.notify_all();
             }
@@ -348,33 +365,44 @@ struct GPU::Impl {
     }
 
     [[nodiscard]] u64 GetTicks() const {
-        const bool ampere = g_nx2_ampere.load(std::memory_order_relaxed) && !LegacyTimestamps();
-        return ReadGpuTimestamp(system.CoreTiming(), ampere, Settings::values.gpu_clock.GetValue(),
-                                ampere_anchor.load(std::memory_order_relaxed));
+        const bool nx2 = g_nx2_ampere.load(std::memory_order_relaxed);
+        const auto kind = nx2 ? TitleTimestamps() : AmpereTimestamps::Ticks;
+        const auto clock = Settings::values.gpu_clock.GetValue();
+        if (kind == AmpereTimestamps::Calibrated) {
+            return ReadGpuTimestamp(system.CoreTiming(), true, clock,
+                                    ampere_anchor.load(std::memory_order_relaxed));
+        }
+        if (kind == AmpereTimestamps::Durations) {
+            return continuous_clock.Read(
+                clock,
+                [&] { return static_cast<u64>(system.CoreTiming().GetGlobalTimeNs().count()); },
+                [](u64 ns, Settings::GpuClock at) { return ns / AmpereClockDivisor(at); });
+        }
+        return continuous_clock.Read(
+            clock, [&] { return system.CoreTiming().GetGPUTicks(); }, ScaleGpuTicks);
     }
 
-    /// Whether the running title keeps GPU tick timestamps (UsesLegacyAmpereTimestamps). Known
-    /// once the application process exists; until then (program id 0) nanoseconds are used. An
-    /// application change (NotifyApplicationChanged) replaces the cached answer.
-    [[nodiscard]] bool LegacyTimestamps() const {
-        s8 known = legacy_timestamps.load(std::memory_order_relaxed);
-        if (known < 0) {
+    /// The running title's timestamps (AmpereTimestampsFor). Known once the application process
+    /// exists; until then (program id 0) calibrated nanoseconds are used. An application change
+    /// (NotifyApplicationChanged) replaces the cached answer.
+    [[nodiscard]] AmpereTimestamps TitleTimestamps() const {
+        auto known = title_timestamps.load(std::memory_order_relaxed);
+        if (known == AmpereTimestamps::Unknown) {
             const u64 program_id = system.GetApplicationProcessProgramID();
             if (program_id == 0) {
-                return false;
+                return AmpereTimestamps::Calibrated;
             }
-            const s8 found = UsesLegacyAmpereTimestamps(program_id) ? 1 : 0;
-            if (legacy_timestamps.compare_exchange_strong(known, found,
-                                                          std::memory_order_relaxed)) {
+            const auto found = AmpereTimestampsFor(program_id);
+            if (title_timestamps.compare_exchange_strong(known, found, std::memory_order_relaxed)) {
                 known = found;
             }
         }
-        return known != 0;
+        return known;
     }
 
     void NotifyApplicationChanged(u64 program_id) {
-        legacy_timestamps.store(UsesLegacyAmpereTimestamps(program_id) ? 1 : 0,
-                                std::memory_order_relaxed);
+        title_timestamps.store(AmpereTimestampsFor(program_id), std::memory_order_relaxed);
+        continuous_clock.Reset();
     }
 
     void RendererFrameEndNotify() {
@@ -648,7 +676,8 @@ struct GPU::Impl {
         if (shutting_down.load(std::memory_order_relaxed)) {
             return !sync_request_failed.load(std::memory_order_acquire);
         }
-        return WaitForSyncOperation(fence);
+        return WaitForSyncOperation(fence) &&
+               !sync_request_failed.load(std::memory_order_acquire);
     }
 
     std::vector<u8> GetAppletCaptureBuffer() {
@@ -693,13 +722,16 @@ struct GPU::Impl {
     std::atomic<u64> current_sync_fence{};
     std::atomic<u64> requested_sync_fence{}; ///< last_sync_fence, for TickWork without the mutex
     std::atomic<AmpereAnchor> ampere_anchor{};
-    mutable std::atomic<s8> legacy_timestamps{-1};
+    mutable std::atomic<AmpereTimestamps> title_timestamps{AmpereTimestamps::Unknown};
+    mutable ContinuousGpuClock continuous_clock;
     u64 last_sync_fence{};
 
     VideoCommon::PendingMaps pending_maps;
     std::mutex sync_request_mutex;
     std::condition_variable sync_request_cv;
     u32 sync_request_waiters{};
+    /// The fence of the request TickWork is running, until its action returns.
+    u64 active_sync_fence{};
     /// The GPU threads stopped and the requests were dropped (NotifyShutdown, under the mutex).
     bool sync_requests_dropped{};
     std::atomic_bool sync_request_failed{};
@@ -721,7 +753,8 @@ struct GPU::Impl {
     std::deque<size_t> free_swap_counters;
     std::deque<size_t> request_swap_counters;
     std::mutex request_swap_mutex;
-    VideoCommon::DueComposites due_composites;
+    VideoCommon::DueComposites due_composites{
+        [this](std::string_view reason) { FailSyncRequests(reason); }};
     u64 pending_composite_fence{};
 };
 

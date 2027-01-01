@@ -99,11 +99,31 @@ void QtConfig::SaveLastSeenRelease(u32 build) {
 void QtConfig::SaveAutomaticReports(bool on) {
     UISettings::values.automatic_reports = on;
     UISettings::values.automatic_reports_asked = true;
+    UISettings::values.automatic_reports_numbers_told = true;
     BeginGroup(Settings::TranslateCategory(Settings::Category::Ui));
     WriteSettingGeneric(&UISettings::values.automatic_reports);
     WriteSettingGeneric(&UISettings::values.automatic_reports_asked);
+    WriteSettingGeneric(&UISettings::values.automatic_reports_numbers_told);
     EndGroup();
     WriteToIni();
+}
+
+void QtConfig::SaveAutomaticReportsNumbersTold() {
+    UISettings::values.automatic_reports_numbers_told = true;
+    BeginGroup(Settings::TranslateCategory(Settings::Category::Ui));
+    WriteSettingGeneric(&UISettings::values.automatic_reports_numbers_told);
+    EndGroup();
+    WriteToIni();
+}
+
+bool QtConfig::SaveFolders() {
+    BeginGroup(Settings::TranslateCategory(Settings::Category::Ui));
+    BeginGroup(Settings::TranslateCategory(Settings::Category::Paths));
+    WriteSettingGeneric(&UISettings::values.save_backup_folder);
+    EndGroup();
+    EndGroup();
+    SaveDataStorageValues();
+    return WriteToIni();
 }
 
 void QtConfig::SaveShowFullscreenHint(bool show) {

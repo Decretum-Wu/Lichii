@@ -43,7 +43,9 @@
 #endif
 #include "core/file_sys/patch_manager.h"
 #include "core/file_sys/registered_cache.h"
+#include "core/loader/loader.h"
 #include "frontend_common/content_manager.h"
+#include "lichii/configuration/per_game_artwork_policy.h"
 #include "lichii/game/artwork_image.h"
 #include "lichii/game/carousel.h"
 #include "lichii/game/console_badge.h"
@@ -70,6 +72,47 @@
 namespace {
 // A few at a time keeps SteamGridDB happy and the scan of a large library short.
 constexpr int MaxParallelLookups = 2;
+
+template <typename Fn>
+void ForEachProgramItem(QStandardItem* parent, u64 program_id, Fn&& fn) {
+    for (int row = 0; row < parent->rowCount(); ++row) {
+        QStandardItem* item = parent->child(row);
+        if (item->data(GameListItem::TypeRole).value<GameListItemType>() ==
+            GameListItemType::Game) {
+            if (item->data(GameListItemPath::ProgramIdRole).toULongLong() == program_id) {
+                fn(item);
+            }
+        } else {
+            ForEachProgramItem(item, program_id, fn);
+        }
+    }
+}
+
+std::vector<u8> ReadFallbackIcon(const FileSys::VirtualFilesystem& vfs, Core::System& system,
+                                 const QString& path, u64 program_id) {
+    std::vector<u8> icon;
+    if (path.isEmpty() || vfs == nullptr) {
+        return icon;
+    }
+    const auto game_file = Core::GetGameFileFromPath(vfs, path.toStdString());
+    const auto loader =
+        game_file != nullptr ? Loader::GetLoader(system, game_file, program_id) : nullptr;
+    if (loader == nullptr) {
+        return icon;
+    }
+    if (loader->ReadIcon(icon) != Loader::ResultStatus::Success) {
+        icon.clear();
+    }
+    if (icon.empty() &&
+        PerGameArtworkPolicy::ShouldUseControlMetadataFallbackIcon(loader->GetFileType())) {
+        const FileSys::PatchManager patch{program_id, system.GetFileSystemController(),
+                                          system.GetContentProvider()};
+        if (const auto [nacp, icon_file] = patch.GetControlMetadata(); icon_file != nullptr) {
+            icon = FileSys::ReadDeliveredBytes(*icon_file, icon_file->GetSize());
+        }
+    }
+    return icon;
+}
 } // namespace
 
 class GameListViewModel final : public QSortFilterProxyModel {
@@ -428,11 +471,30 @@ void GameList::PlaySingleResult() {
 }
 
 void GameList::ShowSelectedGameMenu(const QPoint& position) {
-    if (IsVerifyingVisibleRows()) {
-        return;
-    }
     const auto game = SelectedGame();
     if (!game.isValid()) {
+        return;
+    }
+    if (IsVerifyingVisibleRows()) {
+        pending_context_menu = position;
+        pending_context_menu_path = game.data(GameListItemPath::FullPathRole).toString();
+        if (!pending_context_menu_connection) {
+            pending_context_menu_connection =
+                connect(this, &GameList::PopulatingCompleted, this, [this] {
+                    if (!pending_context_menu) {
+                        return;
+                    }
+                    const QPoint pending_position = *pending_context_menu;
+                    pending_context_menu.reset();
+                    const QString pending_path = std::exchange(pending_context_menu_path, {});
+                    const auto current = SelectedGame();
+                    if (!current.isValid() ||
+                        current.data(GameListItemPath::FullPathRole).toString() != pending_path) {
+                        return;
+                    }
+                    ShowSelectedGameMenu(pending_position);
+                }, Qt::SingleShotConnection);
+        }
         return;
     }
     Spotlight::Menu menu(this);
@@ -493,7 +555,24 @@ bool GameList::IsScanEnabled() const {
 }
 
 void GameList::SetScanEnabled(bool enabled, bool stop_worker) {
+    if (!enabled) {
+        CancelPendingContextMenu();
+    }
     item_model->SetScanEnabled(enabled, stop_worker);
+}
+
+std::function<void()> GameList::PauseScanAndWait() {
+    CancelPendingContextMenu();
+    return item_model->PauseScanAndWait();
+}
+
+void GameList::CancelPendingContextMenu() {
+    pending_context_menu.reset();
+    pending_context_menu_path.clear();
+    if (pending_context_menu_connection) {
+        disconnect(pending_context_menu_connection);
+        pending_context_menu_connection = {};
+    }
 }
 
 void GameList::SaveInterfaceLayout() {
@@ -576,8 +655,8 @@ QRect GameList::ArtworkRect(const QModelIndex& game) const {
 }
 
 void GameList::SetBigPictureViewOverride(bool enabled) {
-    const auto next =
-        enabled ? std::optional{Settings::GameListMode::CarouselView} : std::nullopt;
+    const auto next = enabled ? std::optional{UISettings::values.big_picture_list_mode.GetValue()}
+                              : std::nullopt;
     if (big_picture_mode_override == next) {
         return;
     }
@@ -590,6 +669,7 @@ void GameList::SetBigPictureViewMode(Settings::GameListMode mode) {
         return;
     }
     big_picture_mode_override = mode;
+    UISettings::values.big_picture_list_mode = mode;
     ResetViewMode();
 }
 
@@ -942,20 +1022,8 @@ void GameList::ShowCustomArtwork(u64 program_id) {
     if (artwork.empty()) {
         return;
     }
-    const std::function<void(QStandardItem*)> visit = [&](QStandardItem* parent) {
-        for (int row = 0; row < parent->rowCount(); ++row) {
-            QStandardItem* item = parent->child(row);
-            if (item->data(GameListItem::TypeRole).value<GameListItemType>() ==
-                GameListItemType::Game) {
-                if (item->data(GameListItemPath::ProgramIdRole).toULongLong() == program_id) {
-                    GameListItemPath::SetPicture(item, artwork);
-                }
-            } else {
-                visit(item);
-            }
-        }
-    };
-    visit(item_model->invisibleRootItem());
+    ForEachProgramItem(item_model->invisibleRootItem(), program_id,
+                       [&](QStandardItem* item) { GameListItemPath::SetPicture(item, artwork); });
 }
 
 void GameList::SetGameTitle(u64 program_id, const QString& title) {
@@ -1030,15 +1098,34 @@ void GameList::SetGameTitle(u64 program_id, const QString& title) {
 }
 
 void GameList::OnCustomArtworkChanged(u64 program_id) {
+    if (program_id == 0) {
+        return;
+    }
     // Artwork the user removed is not looked up again on its own.
     std::error_code ec;
-    SteamGridDb::SetArtworkDeclined(
-        program_id, !std::filesystem::exists(QtCommon::Game::CustomArtworkPath(program_id), ec));
+    const bool has_artwork =
+        std::filesystem::exists(QtCommon::Game::CustomArtworkPath(program_id), ec);
+    SteamGridDb::SetArtworkDeclined(program_id, !has_artwork);
     // A running lookup's result is dropped and a waiting one is not started.
     artwork_newest.remove(program_id);
     artwork_forced.remove(program_id);
     artwork_queue.removeIf(
         [program_id](const ArtworkLookup& queued) { return queued.program_id == program_id; });
+    if (has_artwork) {
+        artwork_saved.insert(program_id);
+        ShowCustomArtwork(program_id);
+    } else {
+        artwork_saved.remove(program_id);
+        QHash<QString, std::vector<u8>> fallback_by_path;
+        ForEachProgramItem(item_model->invisibleRootItem(), program_id, [&](QStandardItem* item) {
+            const QString path = item->data(GameListItemPath::FullPathRole).toString();
+            auto it = fallback_by_path.find(path);
+            if (it == fallback_by_path.end()) {
+                it = fallback_by_path.insert(path, ReadFallbackIcon(vfs, system, path, program_id));
+            }
+            GameListItemPath::SetPicture(item, *it);
+        });
+    }
 }
 
 void GameList::RefreshPresentation() {
@@ -1157,13 +1244,16 @@ void GameList::AddGamePopup(Spotlight::Menu& context_menu, u64 program_id, const
     QAction* start_game_global = custom_setup->addAction(tr("Play with global settings"));
     context_menu.addSeparator();
     QAction* properties = add(context_menu, tr("Game settings\tCtrl+E"), u"gear-six");
+    QAction* saves = add(context_menu, tr("Saves"), u"floppy-disk");
+    saves->setVisible(program_id != 0);
+    connect(saves, &QAction::triggered, this,
+            [this, program_id, path] { emit OpenGameSavesRequested(program_id, path); });
     QAction* mods = add(context_menu, tr("Mods and cheats"), u"puzzle-piece");
     mods->setVisible(program_id != 0);
     connect(mods, &QAction::triggered, this,
             [this, program_id, path] { emit OpenGameModsRequested(program_id, path); });
     QMenu* open_folder = group(context_menu, tr("Open folder"), u"folder-open");
     open_folder->menuAction()->setVisible(program_id != 0);
-    QAction* open_save_location = open_folder->addAction(tr("Save data"));
     QAction* open_mod_location = open_folder->addAction(tr("Mods"));
     QAction* open_transferable_shader_cache =
         open_folder->addAction(tr("Transferable pipeline cache"));
@@ -1296,7 +1386,6 @@ void GameList::AddGamePopup(Spotlight::Menu& context_menu, u64 program_id, const
     favorite->setVisible(program_id != 0);
     favorite->setCheckable(true);
     favorite->setChecked(UISettings::values.favorited_ids.contains(program_id));
-    open_save_location->setVisible(program_id != 0);
     open_mod_location->setVisible(program_id != 0);
     open_transferable_shader_cache->setVisible(program_id != 0);
     prepare_shaders->setVisible(program_id != 0);
@@ -1308,9 +1397,6 @@ void GameList::AddGamePopup(Spotlight::Menu& context_menu, u64 program_id, const
 
     connect(favorite, &QAction::triggered, this,
             [this, program_id]() { ToggleFavorite(program_id); });
-    connect(open_save_location, &QAction::triggered, this, [this, program_id, path]() {
-        emit OpenFolderRequested(program_id, GameListOpenTarget::SaveData, path);
-    });
     connect(start_game, &QAction::triggered, this,
             [this, path]() { emit BootGame(QString::fromStdString(path), StartGameType::Normal); });
     connect(start_game_global, &QAction::triggered, this,

@@ -31,6 +31,27 @@ private:
     void Follow();
 };
 
+/// Tells a player who said yes earlier that reports now have memory and graphics numbers. For Big
+/// Picture, where a controller can't reach BugReportCard, which shows the same elsewhere.
+class AutomaticReportsNotice final : public Spotlight::Dialog {
+    Q_OBJECT
+
+public:
+    explicit AutomaticReportsNotice(QWidget* parent);
+
+    static QString Heading();
+    static QString Body();
+    static QString SettingsLabel();
+
+signals:
+    /// The player closed it, with any button.
+    void Read();
+    void SettingsRequested();
+
+protected:
+    void showEvent(QShowEvent* event) override;
+};
+
 /// Everything an automatic report holds (Paper: 10 · Lichii · After a crash, View report).
 class AutomaticReportView final : public Spotlight::Dialog {
     Q_OBJECT
@@ -39,6 +60,8 @@ public:
     /// The title is the game's name on this PC, and the ID is empty until the report is sent.
     AutomaticReportView(const nlohmann::json& report, const QString& title, const QString& id,
                         QWidget* parent);
+
+    static QString MemoryProblem(const nlohmann::json& report);
 
     /// Shows whether the server deleted the report.
     void SetDeleted(bool deleted);

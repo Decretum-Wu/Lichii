@@ -11,6 +11,7 @@ using Vulkan::MaxUnusedPrebuiltPipelines;
 using Vulkan::PipelinesToEvict;
 using Vulkan::PrebuildLimit;
 using Vulkan::PrebuildStartsWithBootBuilds;
+using Vulkan::RoomForUnusedPipeline;
 
 TEST_CASE("Nothing is evicted at or under the kept limit", "[video_core][pipeline_eviction]") {
     std::vector<u64> last_uses(1900);
@@ -78,4 +79,27 @@ TEST_CASE("The prebuild waits for the load's driver cache saves where reads race
     // reads it crashes the driver, so the save would have to be skipped
     REQUIRE_FALSE(PrebuildStartsWithBootBuilds(false, true));
     REQUIRE_FALSE(PrebuildStartsWithBootBuilds(true, true));
+}
+
+TEST_CASE("Unused pipelines leave the game's graphics their commit",
+          "[video_core][pipeline_eviction]") {
+    constexpr u64 MiB = u64{1} << 20;
+    constexpr u64 GiB = u64{1} << 30;
+    // The first frames of a PC with 32 GiB of RAM that later had 765 MiB left
+    REQUIRE_FALSE(RoomForUnusedPipeline(1548 * MiB, 5310 * MiB));
+    // One with 20 GiB to spare builds them all, whatever the card holds.
+    REQUIRE(RoomForUnusedPipeline(0, 20 * GiB));
+    // What the card already holds counts toward the graphics' share.
+    REQUIRE(RoomForUnusedPipeline(5 * GiB, 3 * GiB));
+    REQUIRE_FALSE(RoomForUnusedPipeline(5 * GiB, 3 * GiB - 1));
+    REQUIRE_FALSE(RoomForUnusedPipeline(0, 0));
+}
+
+TEST_CASE("Graphics usage cannot spend the host commit reserve on unused pipelines",
+          "[video_core][pipeline_eviction]") {
+    constexpr u64 GiB = u64{1} << 30;
+    CHECK_FALSE(RoomForUnusedPipeline(8 * GiB, 0));
+    CHECK_FALSE(RoomForUnusedPipeline(7 * GiB, 2 * GiB - 1));
+    CHECK(RoomForUnusedPipeline(7 * GiB, 2 * GiB));
+    CHECK_FALSE(RoomForUnusedPipeline(6 * GiB - 1, 2 * GiB));
 }

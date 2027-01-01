@@ -129,6 +129,10 @@ struct ImageBase {
         return has_scaled;
     }
 
+    [[nodiscard]] bool RefusesScale() const noexcept {
+        return scale_refused || alias_scale_refused;
+    }
+
     ImageInfo info;
 
     u64 guest_size_bytes = 0;
@@ -153,8 +157,12 @@ struct ImageBase {
     std::vector<std::pair<u64, u64>> cpu_replaced_ranges;
     u64 scale_tick = 0;
     bool has_scaled = false;
-    /// Its scaled copy got no memory: the image stays at its own size and never asks again.
+    /// Its scaled copy got no memory, or the host can't scale it: the image stays at its own size
+    /// and never asks again.
     bool scale_refused = false;
+    /// That happened to an image it reaches through aliases. It stays until the end of the frame
+    /// in which that one, or one between them, is deleted.
+    bool alias_scale_refused = false;
 
     /// The channel and GPU address space whose page table RegisterImage put the image in.
     size_t channel = 0;
@@ -180,9 +188,15 @@ struct ImageBase {
     /// after it are bytes it holds older copies of, unless it rendered over them itself (which the
     /// cache can't tell from a render elsewhere in it).
     u64 load_tick = 0;
+    /// The cache's modification counter when the buffer cache's buffer last held all the image
+    /// did (PrepareComputeStorageWrite, SyncComputeStorageWrite, NoteBufferReplaced). While the
+    /// image has no newer modification_tick, the buffer's bytes are the same or newer: writes that
+    /// only reach the buffer don't tell the image.
+    u64 buffer_tick = 0;
     /// frame_tick + 1 of the first frame a render pass other than a clear wrote it since the guest
     /// last did, or 0.
     u64 first_written_frame = 0;
+    bool in_rt_history = false;
     bool xenoblade_gob_view = false;
     /// The GPU wrote this image (MarkModification). Unlike GpuModified, a flush back to guest
     /// memory keeps it: those bytes stay in this image's GOB order.

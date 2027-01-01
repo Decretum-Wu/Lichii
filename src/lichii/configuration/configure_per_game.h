@@ -21,6 +21,7 @@
 #include <QPixmap>
 #include <QSet>
 #include <QSize>
+#include "common/settings.h"
 #include "configuration/shared_widget.h"
 #include "core/file_sys/vfs/vfs_types.h"
 #include "frontend_common/config.h"
@@ -41,6 +42,10 @@ namespace InputCommon {
 class InputSubsystem;
 }
 
+namespace Loader {
+class AppLoader;
+}
+
 class ConfigurePerGameAddons;
 class ConfigureAudio;
 class ConfigureCpu;
@@ -52,6 +57,7 @@ class ConfigureSystem;
 class ConfigureApplets;
 
 class QAbstractButton;
+class QCheckBox;
 class QLabel;
 class QStandardItem;
 class QStandardItemModel;
@@ -103,6 +109,8 @@ public:
         return std::exchange(archive_icon, std::nullopt);
     }
 
+    void ShowSaves();
+
     /// The user asked to edit the title and icon stored in the game file.
     bool ArchiveEditRequested() const {
         return archive_edit_requested;
@@ -112,6 +120,8 @@ signals:
     void GlobalSettingsRequested(bool profiles);
     void BrowseModsRequested();
     void OpenSaveDataRequested();
+    void SaveFoldersRequested();
+    void PlayRequested(quint64 title_id);
 
     /// The custom artwork was saved or removed.
     void CustomArtworkChanged(u64 program_id);
@@ -145,6 +155,8 @@ private:
     void LoadConfiguration();
     void UpdateIconPreview(const QPixmap& map);
     void StageCustomIcon(QImage icon);
+    bool ShouldWriteIconToArchive() const;
+    void UpdateIconDestinationText();
     void OnUploadNupIcon();
     void OnDetectNupIcon();
     void OnBrowseIiDB();
@@ -158,15 +170,20 @@ private:
         std::string error;
     };
 
+    Settings::ConfiguringGlobalScope configuring_global_scope{false};
     std::unique_ptr<Ui::ConfigurePerGame> ui;
     FileSys::VirtualFile file;
+    std::unique_ptr<Loader::AppLoader> loader;
     std::filesystem::path file_path;
     const u64 title_id;
     bool is_nup_file{false};
-    /// NUP and NX files take the icon inside them; other formats keep it for this PC only.
+    bool is_nx_file{false};
+    /// NUP and NX files take the icon inside them unless the user opts to keep it on this PC.
     bool icon_in_file{false};
+    QString file_type_label;
     std::optional<QByteArray> archive_icon;
     bool archive_edit_requested{false};
+    QCheckBox* save_icon_locally = nullptr;
     QLabel* icon_destination = nullptr;
     std::string original_title;
     std::string initial_title;
@@ -184,6 +201,7 @@ private:
     Spotlight::SettingsPage* settings_page = nullptr;
     QString game_title;
     int artwork_category = -1;
+    int saves_category = -1;
     QLabel* artwork_image = nullptr;
     static constexpr QSize BannerPreviewSize{372, 120};
     QLabel* banner_image = nullptr;

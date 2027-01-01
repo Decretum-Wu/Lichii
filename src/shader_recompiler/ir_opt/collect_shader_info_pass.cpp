@@ -1,6 +1,10 @@
+// SPDX-FileCopyrightText: Copyright 2026 Eglantine Emulator Project
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 // SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+// SPDX-FileCopyrightText: Copyright 2021 yuzu Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include "common/alignment.h"
@@ -8,6 +12,7 @@
 #include "shader_recompiler/frontend/ir/modifiers.h"
 #include "shader_recompiler/frontend/ir/program.h"
 #include "shader_recompiler/frontend/ir/value.h"
+#include "shader_recompiler/host_translate_info.h"
 #include "shader_recompiler/ir_opt/passes.h"
 #include "shader_recompiler/shader_info.h"
 
@@ -66,10 +71,15 @@ u32 GetElementSize(IR::Type& used_type, Shader::IR::Opcode opcode) {
 }
 
 void GetPatch(Info& info, IR::Patch patch) {
-    if (!IR::IsGeneric(patch)) {
-        throw NotImplementedException("Reading non-generic patch {}", patch);
+    if (IR::IsGeneric(patch)) {
+        info.uses_patches.at(IR::GenericPatchIndex(patch)) = true;
+    } else if (patch <= IR::Patch::TessellationLodBottom) {
+        info.loads_tess_level_outer = true;
+    } else if (patch <= IR::Patch::TessellationLodInteriorV) {
+        info.loads_tess_level_inner = true;
+    } else {
+        throw NotImplementedException("Read patch {}", patch);
     }
-    info.uses_patches.at(IR::GenericPatchIndex(patch)) = true;
 }
 
 void SetPatch(Info& info, IR::Patch patch) {
@@ -1256,6 +1266,16 @@ void CollectShaderInfoPass(Environment& env, IR::Program& program) {
     GatherInfoFromHeader(env, info, direct_stores);
     MarkRoutedGlobalWriteDescriptors(program);
     info.position_on_far_plane = program.stage == Stage::VertexB && PositionOnFarPlane(program);
+}
+
+void ChooseStorageBufferArray(IR::Program& program, const HostTranslateInfo& host_info) {
+    Info& info{program.info};
+    // A CAS loop takes the buffer as an argument, and a pointer into an array can only be passed
+    // as a variable pointer.
+    info.storage_buffer_array = host_info.index_storage_buffer_array &&
+                                program.stage == Stage::Compute && info.uses_global_memory &&
+                                info.storage_buffers_descriptors.size() > 1 &&
+                                !UsesStorageCasLoops(info);
 }
 
 } // namespace Shader::Optimization

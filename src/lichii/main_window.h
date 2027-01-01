@@ -80,6 +80,8 @@ class QMenu;
 class QHBoxLayout;
 class WaitTreeWidget;
 class PerformanceOverlay;
+class SaveManager;
+class SaveSyncManager;
 namespace Spotlight {
 class FullscreenHint;
 class InGameBar;
@@ -209,6 +211,11 @@ public:
         return frame_gen_fps;
     }
 
+    /// Effective backend and multiplier, including fallbacks and idle periods.
+    [[nodiscard]] const QString& FrameGenStatusText() const {
+        return frame_gen_status_text;
+    }
+
     /// What NVIDIA DLSS ran as since the last status bar update, empty when it didn't run
     [[nodiscard]] const QString& DlssStatusText() const {
         return dlss_status_text;
@@ -235,8 +242,6 @@ signals:
     void UpdateInstallProgress();
 
     void AmiiboSettingsFinished(bool is_success, const std::string& name);
-
-    void ControllerSelectorReconfigureFinished(bool is_success);
 
     void ErrorDisplayFinished();
 
@@ -266,7 +271,8 @@ public slots:
                                   std::shared_ptr<Service::NFC::NfcDevice> nfp_device);
     void AmiiboSettingsRequestExit();
     void ControllerSelectorReconfigureControllers(
-        const Core::Frontend::ControllerParameters& parameters);
+        const Core::Frontend::ControllerParameters& parameters,
+        const std::function<void(bool)>& callback);
     void ControllerSelectorRequestExit();
     void SoftwareKeyboardInitialize(
         bool is_inline, Core::Frontend::KeyboardInitializeParameters initialize_parameters);
@@ -314,7 +320,8 @@ private:
     bool LoadROM(const QString& filename, Service::AM::FrontendAppletParameters params);
     void BootGame(const QString& filename, Service::AM::FrontendAppletParameters params,
                   StartGameType with_config = StartGameType::Normal,
-                  BootScanWait scan_wait = BootScanWait::VisibleRows);
+                  BootScanWait scan_wait = BootScanWait::VisibleRows,
+                  bool offer_flyhigh = true);
     void BootGameFromList(const QString& filename, StartGameType with_config);
     /// Ends the session and waits for it; next says on the stopping overlay what follows.
     void ShutdownGame(const QString& next = {});
@@ -448,7 +455,7 @@ private slots:
     void MaybeShowStartupGetStarted();
     void MaybeShowStartupWhatsNew();
     /// The news about fixes comes after the start and What's New, and not in a game.
-    bool MayShowFixedReports() const;
+    bool MayShowReportNews() const;
     void OnWhatsNew();
     void OnAbout();
     void OnEdenDependencies();
@@ -594,13 +601,25 @@ private:
     void ShowMouseCursor();
     void OpenURL(const QUrl& url);
     void LoadTranslation();
-    void OpenPerGameConfiguration(u64 title_id, const std::string& file_name);
-    void OpenGlobalConfiguration(bool profiles, bool get_started = false, bool bug_reports = false);
+    void OpenPerGameConfiguration(u64 title_id, const std::string& file_name, bool saves = false);
+    enum class SavesView { None, Games, Folders };
+    void OpenGlobalConfiguration(bool profiles, bool get_started = false, bool bug_reports = false,
+                                 SavesView saves = SavesView::None);
+    void OpenGameSaves(u64 title_id, const std::string& file);
+    void PlayFromSettings(quint64 title_id);
+    QModelIndex FindInLibrary(u64 title_id) const;
+    /// Asks what to do while the player's save folder is missing. Returns whether to play.
+    bool CheckSaveFolder();
+    /// Reads the save of the selected game again, once nothing changes for a moment.
+    void RefreshSaveLine();
+    /// Says next to Play when the selected game's save was last backed up.
+    void UpdateSaveLine();
     bool OpenModStore(QWidget* parent, u64 initial_title_id, const std::string& file_name,
                       QSet<QString>& store_toggled);
     bool CheckFirmwarePresence();
     void SetFirmwareVersion();
     void SetFPSSuffix();
+    void UpdateSpeedStatus();
     /**
      * Open (or not) the right confirm dialog based on current setting and game exit lock
      * @returns true if the player confirmed or the settings do no require it
@@ -693,6 +712,19 @@ private:
     Spotlight::StoppingOverlay* shutdown_dialog{};
     BugReporter* bug_reporter{};
     PerformanceOverlay* perf_overlay = nullptr;
+    Spotlight::FullscreenHint* screenshot_notice = nullptr;
+    Spotlight::FullscreenHint* save_notice = nullptr;
+    SaveManager* save_manager = nullptr;
+    SaveSyncManager* save_sync = nullptr;
+    bool save_sync_after_game = false;
+    /// Lichii waited long enough for the sync and closes without it.
+    bool save_sync_given_up = false;
+    /// Shown when the loading screen is gone.
+    QString save_warning;
+    QTimer save_line_timer;
+    /// The game and the profile that the line is about.
+    std::pair<u64, std::string> save_line_shows;
+    int save_line_request = 0;
 #ifdef HAS_RESHADE
     ConfigurePostProcessing* post_processing_dialog = nullptr;
 #endif
@@ -711,6 +743,8 @@ private:
     QAction* firmware_action = nullptr;
     QAction* gpu_accuracy_action = nullptr;
     QAction* renderer_status_action = nullptr;
+    QAction* graphics_path_action = nullptr;
+    std::optional<bool> vtx_hle_active;
     QAction* refresh_action = nullptr;
     QAction* dock_status_action = nullptr;
     QAction* filter_status_action = nullptr;
@@ -736,6 +770,7 @@ private:
     bool frame_gen_generating = false;
     double frame_gen_fps = 0.0;
     QElapsedTimer frame_gen_fps_timer;
+    u64 refused_guest_memory = 0;
     QAbstractSlider* volume_slider = nullptr;
     QTimer status_bar_update_timer;
 

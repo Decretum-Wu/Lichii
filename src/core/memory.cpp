@@ -38,6 +38,7 @@
 #include "core/hle/kernel/k_process.h"
 #include "core/hle/kernel/nx2_thread_stats.h"
 #include "core/memory.h"
+#include "core/nx2_protect_stats.h"
 #include "video_core/gpu.h"
 #include "video_core/gpu_trace/recorder.h"
 #include "video_core/host1x/gpu_device_memory_manager.h"
@@ -46,12 +47,12 @@
 #include "video_core/nx2_fast_draw.h"
 #include "video_core/rasterizer_download_area.h"
 
+#ifdef LICHII_ENABLE_VTX_HLE
+#include <immintrin.h>
+#include "core/memory/page_tracker.h"
+#include "core/memory/page_tracker_state.h"
+#endif
 namespace Core::Memory {
-
-u32& UnmappedReadFlag() {
-    thread_local u32 flag{};
-    return flag;
-}
 
 static inline bool AddressSpaceContains(const Common::PageTable& table, const Common::ProcessAddress addr, const std::size_t size) {
     const Common::ProcessAddress max_addr = 1ULL << table.GetAddressSpaceBits();
@@ -61,7 +62,11 @@ static inline bool AddressSpaceContains(const Common::PageTable& table, const Co
 // Implementation class used to keep the specifics of the memory subsystem hidden
 // from outside classes. This also allows modification to the internals of the memory
 // subsystem without needing to rebuild all files that make use of the memory interface.
+#ifdef LICHII_ENABLE_VTX_HLE
+struct Memory::Impl final : PageClaimSink {
+#else
 struct Memory::Impl {
+#endif
     explicit Impl(Core::System& system_) : system{system_} {}
 
     void SetCurrentPageTable(Kernel::KProcess& process,
@@ -151,6 +156,13 @@ struct Memory::Impl {
         if (current_page_table->fastmem_arena) {
             host_buffer->Map(GetInteger(base), GetInteger(target) - DramMemoryMap::Base, size, perms, separate_heap);
         }
+#ifdef LICHII_ENABLE_VTX_HLE
+        if (&page_table == current_page_table && !page_tracker_state.Empty()) {
+            const auto lk = LockPageTracker();
+            const u64 first = GetInteger(base) >> LICHII_PAGEBITS;
+            page_tracker_state.OnRemap(first, first + (size >> LICHII_PAGEBITS), true);
+        }
+#endif
     }
 
     void UnmapRegion(Common::PageTable& page_table, Common::ProcessAddress base, u64 size,
@@ -176,9 +188,21 @@ struct Memory::Impl {
         ResetPageWatch(GetInteger(base), size);
 
         write_area_generation.fetch_add(1, std::memory_order_release);
+#ifdef LICHII_ENABLE_VTX_HLE
+        std::unique_lock<std::mutex> tracker_lock;
+        if (&page_table == current_page_table && page_tracker_enabled.load(std::memory_order_relaxed)) {
+            tracker_lock = LockPageTracker();
+        }
+#endif
         if (current_page_table->fastmem_arena) {
             host_buffer->Unmap(GetInteger(base), size, separate_heap);
         }
+#ifdef LICHII_ENABLE_VTX_HLE
+        if (tracker_lock.owns_lock() && !page_tracker_state.Empty()) {
+            const u64 first = GetInteger(base) >> LICHII_PAGEBITS;
+            page_tracker_state.OnRemap(first, first + (size >> LICHII_PAGEBITS), false);
+        }
+#endif
     }
 
     void ProtectRegion(Common::PageTable& page_table, VAddr vaddr, u64 size,
@@ -248,23 +272,21 @@ struct Memory::Impl {
     }
 
     u16 Read16(const Common::ProcessAddress addr) {
-        if ((addr & 1) == 0) {
+        if ((GetInteger(addr) & LICHII_PAGEMASK) <= LICHII_PAGESIZE - sizeof(u16)) [[likely]] {
             return Read<u16_le>(addr);
-        } else {
-            const u32 a{Read<u8>(addr)};
-            const u32 b{Read<u8>(addr + sizeof(u8))};
-            return static_cast<u16>((b << 8) | a);
         }
+        const u32 a{Read<u8>(addr)};
+        const u32 b{Read<u8>(addr + sizeof(u8))};
+        return static_cast<u16>((b << 8) | a);
     }
 
     u32 Read32(const Common::ProcessAddress addr) {
-        if ((addr & 3) == 0) {
+        if ((GetInteger(addr) & LICHII_PAGEMASK) <= LICHII_PAGESIZE - sizeof(u32)) [[likely]] {
             return Read<u32_le>(addr);
-        } else {
-            const u32 a{Read16(addr)};
-            const u32 b{Read16(addr + sizeof(u16))};
-            return (b << 16) | a;
         }
+        const u32 a{Read16(addr)};
+        const u32 b{Read16(addr + sizeof(u16))};
+        return (b << 16) | a;
     }
 
     bool Read32Acquire(const Common::ProcessAddress addr, u32& value) {
@@ -286,13 +308,20 @@ struct Memory::Impl {
     }
 
     u64 Read64(const Common::ProcessAddress addr) {
-        if ((addr & 7) == 0) {
+        if ((GetInteger(addr) & LICHII_PAGEMASK) <= LICHII_PAGESIZE - sizeof(u64)) [[likely]] {
             return Read<u64_le>(addr);
-        } else {
-            const u32 a{Read32(addr)};
-            const u32 b{Read32(addr + sizeof(u32))};
-            return (static_cast<u64>(b) << 32) | a;
         }
+        const u32 a{Read32(addr)};
+        const u32 b{Read32(addr + sizeof(u32))};
+        return (static_cast<u64>(b) << 32) | a;
+    }
+
+    u128 Read128(const Common::ProcessAddress addr) {
+        if ((GetInteger(addr) & LICHII_PAGEMASK) <= LICHII_PAGESIZE - sizeof(u128)) [[likely]] {
+            const auto raw = Read<std::array<u64_le, 2>>(addr);
+            return {static_cast<u64>(raw[0]), static_cast<u64>(raw[1])};
+        }
+        return {Read64(addr), Read64(addr + sizeof(u64))};
     }
 
     void Write8(const Common::ProcessAddress addr, const u8 data) {
@@ -300,7 +329,7 @@ struct Memory::Impl {
     }
 
     void Write16(const Common::ProcessAddress addr, const u16 data) {
-        if ((addr & 1) == 0) {
+        if ((GetInteger(addr) & LICHII_PAGEMASK) <= LICHII_PAGESIZE - sizeof(u16)) [[likely]] {
             Write<u16_le>(addr, data);
         } else {
             Write<u8>(addr, static_cast<u8>(data));
@@ -309,7 +338,7 @@ struct Memory::Impl {
     }
 
     void Write32(const Common::ProcessAddress addr, const u32 data) {
-        if ((addr & 3) == 0) {
+        if ((GetInteger(addr) & LICHII_PAGEMASK) <= LICHII_PAGESIZE - sizeof(u32)) [[likely]] {
             Write<u32_le>(addr, data);
         } else {
             Write16(addr, static_cast<u16>(data));
@@ -318,11 +347,71 @@ struct Memory::Impl {
     }
 
     void Write64(const Common::ProcessAddress addr, const u64 data) {
-        if ((addr & 7) == 0) {
+        if ((GetInteger(addr) & LICHII_PAGEMASK) <= LICHII_PAGESIZE - sizeof(u64)) [[likely]] {
             Write<u64_le>(addr, data);
         } else {
             Write32(addr, static_cast<u32>(data));
             Write32(addr + sizeof(u32), static_cast<u32>(data >> 32));
+        }
+    }
+
+    void Write128(const Common::ProcessAddress addr, const u128 data) {
+        if ((GetInteger(addr) & LICHII_PAGEMASK) <= LICHII_PAGESIZE - sizeof(u128)) [[likely]] {
+            const std::array<u64_le, 2> raw{data[0], data[1]};
+            Write<std::array<u64_le, 2>>(addr, raw);
+        } else {
+            Write64(addr, data[0]);
+            Write64(addr + sizeof(u64), data[1]);
+        }
+    }
+
+    void WriteCore(const Common::ProcessAddress addr, const u64 data, const std::size_t size,
+                   const std::size_t core) {
+        const u64 page_off = GetInteger(addr) & LICHII_PAGEMASK;
+        switch (size) {
+        case sizeof(u64):
+            if (page_off <= LICHII_PAGESIZE - sizeof(u64)) [[likely]] {
+                WriteForCore<u64_le>(addr, data, core);
+            } else {
+                WriteCore(addr, static_cast<u32>(data), sizeof(u32), core);
+                WriteCore(addr + sizeof(u32), static_cast<u32>(data >> 32), sizeof(u32), core);
+            }
+            return;
+        case sizeof(u32):
+            if (page_off <= LICHII_PAGESIZE - sizeof(u32)) [[likely]] {
+                WriteForCore<u32_le>(addr, static_cast<u32>(data), core);
+            } else {
+                Write16Core(addr, static_cast<u16>(data), core);
+                Write16Core(addr + sizeof(u16), static_cast<u16>(data >> 16), core);
+            }
+            return;
+        case sizeof(u16):
+            Write16Core(addr, static_cast<u16>(data), core);
+            return;
+        case sizeof(u8):
+            WriteForCore<u8>(addr, static_cast<u8>(data), core);
+            return;
+        default:
+            UNREACHABLE();
+        }
+    }
+
+    void Write16Core(const Common::ProcessAddress addr, const u16 data, const std::size_t core) {
+        if ((GetInteger(addr) & LICHII_PAGEMASK) <= LICHII_PAGESIZE - sizeof(u16)) [[likely]] {
+            WriteForCore<u16_le>(addr, data, core);
+        } else {
+            WriteForCore<u8>(addr, static_cast<u8>(data), core);
+            WriteForCore<u8>(addr + sizeof(u8), static_cast<u8>(data >> 8), core);
+        }
+    }
+
+    void Write128Core(const Common::ProcessAddress addr, const u128 data, const std::size_t core) {
+        if ((GetInteger(addr) & LICHII_PAGEMASK) <= LICHII_PAGESIZE - sizeof(u128)) [[likely]] {
+            const std::array<u64_le, 2> raw{data[0], data[1]};
+            WriteForCore<std::array<u64_le, 2>>(addr, raw, core);
+        } else {
+            WriteCore(addr, data[0], sizeof(u64), core);
+            WriteCore(addr + sizeof(u64), data[1], sizeof(u64), core);
         }
     }
 
@@ -369,7 +458,8 @@ struct Memory::Impl {
         std::size_t page_offset = addr & LICHII_PAGEMASK;
         bool user_accessible = true;
 
-        current_page_table->entries.CommitRegion(page_index, page_index + (size >> LICHII_PAGEBITS) + 1);
+        const std::size_t num_pages = (page_offset + size + LICHII_PAGEMASK) >> LICHII_PAGEBITS;
+        current_page_table->entries.CommitRegion(page_index, page_index + num_pages);
         while (remaining_size != 0) {
             const std::size_t copy_amount = (std::min)(std::size_t(LICHII_PAGESIZE) - page_offset, remaining_size);
             const auto current_vaddr = u64((page_index << LICHII_PAGEBITS) + page_offset);
@@ -443,23 +533,40 @@ struct Memory::Impl {
         return GetPointerSilent(addr);
     }
 
-    bool WriteBlockImpl(const Common::ProcessAddress addr, const void* buffer, const std::size_t size, bool unsafe) {
+    enum class WriteMode : u8 { Safe, Unsafe, Untracked };
+
+    bool WriteBlockImpl(const Common::ProcessAddress addr, const void* buffer, const std::size_t size, WriteMode mode) {
         return WalkBlock(addr, size,
         [addr, size](const std::size_t offset, const std::size_t copy_amount, const Common::ProcessAddress current_vaddr) {
             LOG_ERROR(HW_Memory, "Unmapped @ {:#016x} (start address = {:#016x}, size = {})", GetInteger(current_vaddr), GetInteger(addr), size);
         },
         [&](const std::size_t offset, const std::size_t copy_amount, u8* const ptr) {
             std::memcpy(ptr, reinterpret_cast<u8 const*>(buffer) + offset, copy_amount);
+#ifdef LICHII_ENABLE_VTX_HLE
+            if (mode != WriteMode::Untracked) {
+                NotifyHostWrite(GetInteger(addr) + offset, copy_amount);
+            }
+#endif
         },
         [&](const Common::ProcessAddress current_vaddr, const std::size_t offset, const std::size_t copy_amount, u8* const ptr) {
             bool mem_change = false;
-            if (!unsafe) {
+            if (mode == WriteMode::Safe) {
                 mem_change = HandleRasterizerWrite(ptr, GetInteger(current_vaddr), copy_amount);
             } else {
+#ifdef LICHII_ENABLE_VTX_HLE
+                if (mode == WriteMode::Untracked) {
+                    std::memcpy(ptr, static_cast<const u8*>(buffer) + offset, copy_amount);
+                    return;
+                }
+                PrepareHostWrite(GetInteger(current_vaddr), copy_amount);
+#endif
                 // The caches aren't told, but constant buffer data equal to memory must be.
                 mem_change = VideoCommon::Nx2FastDraw::TryBeginMemoryChange();
             }
             std::memcpy(ptr, reinterpret_cast<u8 const*>(buffer) + offset, copy_amount);
+#ifdef LICHII_ENABLE_VTX_HLE
+            NotifyHostWrite(GetInteger(current_vaddr), copy_amount);
+#endif
             EndRasterizerWrite(mem_change);
             VideoCommon::GpuTrace::NoteCpuWrite(ptr, copy_amount);
         });
@@ -470,12 +577,18 @@ struct Memory::Impl {
         [addr, size](const std::size_t offset, const std::size_t copy_amount, const Common::ProcessAddress current_vaddr) {
             LOG_ERROR(HW_Memory, "Unmapped @ {:#016x} (start address = {:#016x}, size = {})", GetInteger(current_vaddr), GetInteger(addr), size);
         },
-        [=](const std::size_t offset, const std::size_t copy_amount, u8* const ptr) {
+        [&](const std::size_t offset, const std::size_t copy_amount, u8* const ptr) {
             std::memset(ptr, 0, copy_amount);
+#ifdef LICHII_ENABLE_VTX_HLE
+            NotifyHostWrite(GetInteger(addr) + offset, copy_amount);
+#endif
         },
         [&](const Common::ProcessAddress current_vaddr, const std::size_t offset, const std::size_t copy_amount, u8* const ptr) {
             const bool mem_change = HandleRasterizerWrite(ptr, GetInteger(current_vaddr), copy_amount);
             std::memset(ptr, 0, copy_amount);
+#ifdef LICHII_ENABLE_VTX_HLE
+            NotifyHostWrite(GetInteger(current_vaddr), copy_amount);
+#endif
             EndRasterizerWrite(mem_change);
             VideoCommon::GpuTrace::NoteCpuWrite(ptr, copy_amount);
         });
@@ -488,11 +601,11 @@ struct Memory::Impl {
             ZeroBlock(dest_addr + offset, copy_amount);
         },
         [&](const std::size_t offset, const std::size_t copy_amount, const u8* const ptr) {
-            WriteBlockImpl(dest_addr + offset, ptr, copy_amount, false);
+            WriteBlockImpl(dest_addr + offset, ptr, copy_amount, WriteMode::Safe);
         },
         [&](const Common::ProcessAddress current_vaddr, const std::size_t offset, const std::size_t copy_amount, u8* const ptr) {
             HandleRasterizerDownload(ptr, GetInteger(current_vaddr), copy_amount);
-            WriteBlockImpl(dest_addr + offset, ptr, copy_amount, false);
+            WriteBlockImpl(dest_addr + offset, ptr, copy_amount, WriteMode::Safe);
         });
     }
 
@@ -523,6 +636,11 @@ struct Memory::Impl {
         auto on_rasterizer = [&](const Common::ProcessAddress current_vaddr, const std::size_t offset, const std::size_t block_size, u8* const host_ptr) {
             // dc cvac: Store to point of coherency
             // CPU flush -> GPU invalidate
+#ifdef LICHII_ENABLE_VTX_HLE
+            if (!page_tracker_state.Empty() && !TrackerWrite(GetInteger(current_vaddr), block_size)) {
+                return;
+            }
+#endif
             const bool mem_change = HandleRasterizerWrite(host_ptr, GetInteger(current_vaddr), block_size);
             EndRasterizerWrite(mem_change);
         };
@@ -533,6 +651,11 @@ struct Memory::Impl {
         auto on_rasterizer = [&](const Common::ProcessAddress current_vaddr, const std::size_t offset, const std::size_t block_size, u8* const host_ptr) {
             // dc civac: Store to point of coherency, and invalidate from cache
             // CPU flush -> GPU invalidate
+#ifdef LICHII_ENABLE_VTX_HLE
+            if (!page_tracker_state.Empty() && !TrackerWrite(GetInteger(current_vaddr), block_size)) {
+                return;
+            }
+#endif
             const bool mem_change = HandleRasterizerWrite(host_ptr, GetInteger(current_vaddr), block_size);
             EndRasterizerWrite(mem_change);
         };
@@ -600,6 +723,11 @@ struct Memory::Impl {
     }
 
     [[nodiscard]] bool CanBridgeCachedProtection() const noexcept {
+#ifdef LICHII_ENABLE_VTX_HLE
+        if (page_tracker_enabled.load(std::memory_order_relaxed)) {
+            return false;
+        }
+#endif
         static const bool nx2_no_reactive = [] {
             const char* value = std::getenv("EDEN_NX2_NO_REACTIVE");
             return value != nullptr && value[0] == '1';
@@ -610,6 +738,16 @@ struct Memory::Impl {
         return reactive_flushing || armed_read_trap_count.load(std::memory_order_acquire) == 0;
     }
 
+    static bool Nx2NoReactiveForRasterizerCache() {
+        // EDEN_NX2_NO_REACTIVE=1 drops the read traps on Switch 2 programs. Opt-in: without
+        // them a CPU read of GPU-written memory can see stale data.
+        static const bool nx2_no_reactive = [] {
+            const char* value = std::getenv("EDEN_NX2_NO_REACTIVE");
+            return value != nullptr && value[0] == '1';
+        }();
+        return nx2_no_reactive;
+    }
+
     void RasterizerMarkRegionCached(u64 vaddr, u64 size, bool cached) {
         if (!cached) {
             write_area_generation.fetch_add(1, std::memory_order_release);
@@ -618,13 +756,42 @@ struct Memory::Impl {
             return;
         }
 
+        u64 host_call_count{};
+        if (Core::Nx2ProtectStats::Enabled()) [[unlikely]] {
+            RasterizerMarkRegionCachedImpl<true>(vaddr, size, cached, host_call_count);
+            const u64 pages = ((vaddr + size - 1) >> LICHII_PAGEBITS) - (vaddr >> LICHII_PAGEBITS) + 1;
+            Core::Nx2ProtectStats::RecordCall(Core::Nx2ProtectStats::CurrentRole(&system.Kernel()),
+                                              cached, pages, host_call_count);
+        } else {
+            RasterizerMarkRegionCachedImpl<false>(vaddr, size, cached, host_call_count);
+        }
+    }
+
+    template <bool CollectStats>
+    void RasterizerMarkRegionCachedImpl(u64 vaddr, u64 size, bool cached, u64& host_call_count) {
+#ifdef LICHII_ENABLE_VTX_HLE
+        if (page_tracker_enabled.load(std::memory_order_relaxed)) {
+            const auto lk = LockPageTracker();
+            if constexpr (CollectStats) {
+                tracker_host_calls = &host_call_count;
+            }
+            SCOPE_EXIT {
+                if constexpr (CollectStats) {
+                    tracker_host_calls = nullptr;
+                }
+            };
+            page_tracker_state.SetDeviceCached(vaddr >> LICHII_PAGEBITS,
+                                               ((vaddr + size - 1) >> LICHII_PAGEBITS) + 1, cached);
+            return;
+        }
+#endif
 #ifdef HAS_NATIVE_PAGE_PROTECTION
         std::unique_lock lock{nce_page_mutex, std::defer_lock};
         if (nce_pages) {
             lock.lock();
             const u64 begin = vaddr & ~LICHII_PAGEMASK;
             const u64 end = Common::AlignUp(vaddr + size, LICHII_PAGESIZE);
-            UpdateNceProtection(begin, end - begin, [&](u32 state) {
+            UpdateNceProtection<CollectStats>(begin, end - begin, [&](u32 state) {
                 if (!cached) {
                     return (state & NceCached) != 0
                                ? (state & ~(NceCached | NceReadReady)) + NceCacheGeneration
@@ -634,17 +801,12 @@ struct Memory::Impl {
                     return (state | NceCached) + NceCacheGeneration;
                 }
                 return state;
-            });
+            }, &host_call_count);
         } else
 #endif
         if (current_page_table->fastmem_arena) {
             Common::MemoryPermission perm{};
-            // EDEN_NX2_NO_REACTIVE=1 drops the read traps on Switch 2 programs. Opt-in: without
-            // them a CPU read of GPU-written memory can see stale data.
-            static const bool nx2_no_reactive = [] {
-                const char* value = std::getenv("EDEN_NX2_NO_REACTIVE");
-                return value != nullptr && value[0] == '1';
-            }();
+            const bool nx2_no_reactive = Nx2NoReactiveForRasterizerCache();
             const bool reactive_flushing =
                 Settings::ReactiveFlushing() &&
                 !(nx2_no_reactive && Settings::CurrentProgramIsSwitch2());
@@ -658,13 +820,60 @@ struct Memory::Impl {
                 cached && perm != Common::MemoryPermission{} && ReadTrapsEnabled();
             ForEachRegionToProtect(vaddr, size, cached, [&](u64 begin, u64 bytes) {
                 if (read_traps) {
-                    ProtectCachedRegion(begin, bytes, perm);
+                    ProtectCachedRegion<CollectStats>(begin, bytes, perm, host_call_count);
                 } else {
                     host_buffer->Protect(begin, bytes, perm);
+                    if constexpr (CollectStats) {
+                        ++host_call_count;
+                    }
                 }
             });
         }
 
+        UpdatePageTypes(vaddr, size, cached);
+    }
+
+#ifdef LICHII_ENABLE_VTX_HLE
+    bool DeviceCached(u64 page) const override {
+        return page < current_page_table->entries.size() &&
+               std::as_const(current_page_table->entries)[page].Type() ==
+                   Common::PageType::RasterizerCachedMemory;
+    }
+
+    void ApplyClaim(u64 page_begin, u64 page_end, PageClaim claim) override {
+        // An owner can outlive a mapping. Never give host access to the unmapped placeholder.
+        const auto& entries = current_page_table->entries;
+        u64 page = page_begin;
+        while (current_page_table->fastmem_arena && page < page_end) {
+            if (entries[page].Type() == Common::PageType::Unmapped) {
+                ++page;
+                continue;
+            }
+            const u64 first = page++;
+            while (page < page_end && entries[page].Type() != Common::PageType::Unmapped) {
+                ++page;
+            }
+            const u64 vaddr = first << LICHII_PAGEBITS;
+            const u64 size = (page - first) << LICHII_PAGEBITS;
+            if (!claim.Cached()) {
+                host_buffer->Protect(vaddr, size, Common::MemoryPermission::ReadWrite);
+            } else if (claim.access || (claim.device && Settings::ReactiveFlushing())) {
+                host_buffer->Protect(vaddr, size, Common::MemoryPermission{});
+            } else {
+                ProtectCachedRegionLocked(vaddr, size, Common::MemoryPermission::Read,
+                                          tracker_host_calls);
+                continue;
+            }
+            if (tracker_host_calls) {
+                ++*tracker_host_calls;
+            }
+        }
+        UpdatePageTypes(page_begin << LICHII_PAGEBITS, (page_end - page_begin) << LICHII_PAGEBITS,
+                        claim.Cached());
+    }
+#endif
+
+    void UpdatePageTypes(u64 vaddr, u64 size, bool cached) {
         // Iterate over a contiguous CPU address space, which corresponds to the specified GPU
         // address space, marking the region as un/cached. The region is marked un/cached at a
         // granularity of CPU pages, hence why we iterate on a CPU page basis (note: GPU page size
@@ -1049,13 +1258,20 @@ struct Memory::Impl {
     /// Applies `perm` to unarmed pages in `[vaddr, vaddr + size)` and restores `None` protection
     /// on currently armed read-trap pages, serialized with `RasterizerArmReadTraps` under
     /// `read_trap_mutex`.
-    void ProtectCachedRegion(u64 vaddr, u64 size, Common::MemoryPermission perm) {
+    template <bool CollectStats>
+    void ProtectCachedRegion(u64 vaddr, u64 size, Common::MemoryPermission perm,
+                             u64& host_call_count) {
+        std::scoped_lock lk{read_trap_mutex};
+        ProtectCachedRegionLocked(vaddr, size, perm, CollectStats ? &host_call_count : nullptr);
+    }
+
+    void ProtectCachedRegionLocked(u64 vaddr, u64 size, Common::MemoryPermission perm,
+                                   u64* host_call_count) {
         if (size == 0) {
             return;
         }
         const u64 page_begin = vaddr >> LICHII_PAGEBITS;
         const u64 page_end = ((vaddr + size - 1) >> LICHII_PAGEBITS) + 1;
-        std::scoped_lock lk{read_trap_mutex};
         u64 cursor = page_begin;
         for (auto it = std::lower_bound(
                  armed_read_traps.begin(), armed_read_traps.end(), page_begin,
@@ -1064,6 +1280,9 @@ struct Memory::Impl {
             if (it->first > cursor) {
                 host_buffer->Protect(cursor << LICHII_PAGEBITS, (it->first - cursor) << LICHII_PAGEBITS,
                                      perm);
+                if (host_call_count) {
+                    ++*host_call_count;
+                }
             }
             const u64 armed_begin = (std::max)(cursor, it->first);
             const u64 armed_end = (std::min)(page_end, it->second);
@@ -1071,6 +1290,9 @@ struct Memory::Impl {
                 host_buffer->Protect(armed_begin << LICHII_PAGEBITS,
                                      (armed_end - armed_begin) << LICHII_PAGEBITS,
                                      Common::MemoryPermission{});
+                if (host_call_count) {
+                    ++*host_call_count;
+                }
             }
             if (armed_end > cursor) {
                 cursor = armed_end;
@@ -1079,6 +1301,9 @@ struct Memory::Impl {
         if (cursor < page_end) {
             host_buffer->Protect(cursor << LICHII_PAGEBITS, (page_end - cursor) << LICHII_PAGEBITS,
                                  perm);
+            if (host_call_count) {
+                ++*host_call_count;
+            }
         }
     }
 
@@ -1153,8 +1378,20 @@ struct Memory::Impl {
             const u64 b = (std::max)(it->first, page_begin);
             const u64 e = (std::min)(it->second, page_end);
             // Still cached (this read came through the rasterizer path): writes stay trapped.
-            host_buffer->Protect(b << LICHII_PAGEBITS, (e - b) << LICHII_PAGEBITS,
-                                 Common::MemoryPermission::Read);
+#ifdef LICHII_ENABLE_VTX_HLE
+            if (page_tracker_state.HasAccessTraps()) {
+                for (u64 page = b; page < e; ++page) {
+                    if (!page_tracker_state.AccessArmed(page)) {
+                        host_buffer->Protect(page << LICHII_PAGEBITS, LICHII_PAGESIZE,
+                                             Common::MemoryPermission::Read);
+                    }
+                }
+            } else
+#endif
+            {
+                host_buffer->Protect(b << LICHII_PAGEBITS, (e - b) << LICHII_PAGEBITS,
+                                     Common::MemoryPermission::Read);
+            }
             removed_pages += static_cast<size_t>(e - b);
             if (it->first < page_begin && it->second > page_end) {
                 const u64 tail_end = it->second;
@@ -1309,6 +1546,12 @@ struct Memory::Impl {
             ++UnmappedReadFlag();
         }, [&](u8* host_ptr) {
             const u64 masked_addr = addr & 0xffffffffffffULL;
+#ifdef LICHII_ENABLE_VTX_HLE
+            if (page_tracker_state.HasAccessTraps()) {
+                HandleRasterizerDownload(host_ptr, addr, sizeof(T));
+                return;
+            }
+#endif
             if (SoftwareReadTrapsEnabled()) {
                 if (SoftwareReadTrapArmed(masked_addr, sizeof(T))) [[unlikely]] {
                     HandleRasterizerDownload(host_ptr, addr, sizeof(T));
@@ -1327,27 +1570,49 @@ struct Memory::Impl {
         return T{};
     }
 
+    static void LogUnmappedWrite(u64 addr, size_t bits, u64 lo, u64 hi = 0, bool is_128 = false) {
+        // As with unmapped reads, a guest spinning on a bad pointer writes unmapped memory
+        // tens of thousands of times a second (#1340's fill loop): keep the first ones and
+        // then a sample.
+        static std::atomic<u64> unmapped_writes{};
+        if (const u64 count = unmapped_writes.fetch_add(1); count < 1000 || count % 100000 == 0) {
+            if (is_128) {
+                LOG_ERROR(HW_Memory, "Unmapped Write128 @ {:#016x} = {:#016x}{:016x} (#{})", addr,
+                          hi, lo, count);
+            } else {
+                LOG_ERROR(HW_Memory, "Unmapped Write{} @ {:#016x} = {:#016x}", bits, addr, lo);
+            }
+        }
+    }
+
     /// @brief Writes a particular data type to memory at the given virtual address.
     /// @param vaddr The virtual address to write the data type to.
     /// @tparam T The data type to write to memory.
-    template <typename T>
-    inline void Write(Common::ProcessAddress vaddr, const T data) noexcept requires(std::is_trivially_copyable_v<T>) {
+    template <typename T, bool HasKnownCore = false>
+    inline void WriteImpl(Common::ProcessAddress vaddr, const T data,
+                          size_t known_core = 0) noexcept requires(std::is_trivially_copyable_v<T>) {
         const u64 addr = GetInteger(vaddr);
         bool rasterizer_write = false;
         bool mem_change = false;
-        if (auto const ptr = GetPointerImpl(addr, [addr, data]() {
-            // As with unmapped reads, a guest spinning on a bad pointer writes unmapped memory
-            // tens of thousands of times a second (#1340's fill loop): keep the first ones and
-            // then a sample.
-            static std::atomic<u64> unmapped_writes{};
-            if (const u64 count = unmapped_writes.fetch_add(1); count < 1000 || count % 100000 == 0) {
-                LOG_ERROR(HW_Memory, "Unmapped Write{} @ {:#016x} = {:#016x}", sizeof(T) * 8, addr, u64(data));
+        if (auto const ptr = GetPointerImpl(addr, [addr, &data]() {
+            if constexpr (std::is_same_v<T, std::array<u64_le, 2>>) {
+                LogUnmappedWrite(addr, 128, static_cast<u64>(data[0]), static_cast<u64>(data[1]),
+                                 true);
+            } else {
+                LogUnmappedWrite(addr, sizeof(T) * 8, static_cast<u64>(data));
             }
         }, [&](u8* host_ptr) {
-            mem_change = HandleRasterizerWrite(host_ptr, addr, sizeof(T));
+            if constexpr (HasKnownCore) {
+                mem_change = HandleRasterizerWriteForCore(host_ptr, addr, sizeof(T), known_core);
+            } else {
+                mem_change = HandleRasterizerWrite(host_ptr, addr, sizeof(T));
+            }
             rasterizer_write = true;
         }); ptr) [[likely]] {
             std::memcpy(ptr, &data, sizeof(T));
+#ifdef LICHII_ENABLE_VTX_HLE
+            NotifyHostWrite(addr, sizeof(T));
+#endif
             if (rasterizer_write) [[unlikely]] {
                 VideoCommon::GpuTrace::NoteCpuWrite(ptr, sizeof(T));
             }
@@ -1355,6 +1620,18 @@ struct Memory::Impl {
         if (mem_change) [[unlikely]] {
             EndRasterizerWrite(true);
         }
+    }
+
+    template <typename T>
+    inline void Write(Common::ProcessAddress vaddr, const T data) noexcept
+        requires(std::is_trivially_copyable_v<T>) {
+        WriteImpl<T, false>(vaddr, data);
+    }
+
+    template <typename T>
+    inline void WriteForCore(Common::ProcessAddress vaddr, const T data, size_t core) noexcept
+        requires(std::is_trivially_copyable_v<T>) {
+        WriteImpl<T, true>(vaddr, data, core);
     }
 
     template <typename T>
@@ -1376,6 +1653,11 @@ struct Memory::Impl {
         };
         if (ptr) {
             const bool stored = Common::AtomicCompareAndSwap(reinterpret_cast<T*>(ptr), data, expected);
+#ifdef LICHII_ENABLE_VTX_HLE
+            if (stored) {
+                NotifyHostWrite(GetInteger(vaddr), sizeof(T));
+            }
+#endif
             VideoCommon::GpuTrace::NoteCpuWrite(ptr, sizeof(T));
             return stored;
         }
@@ -1400,6 +1682,11 @@ struct Memory::Impl {
         };
         if (ptr) {
             const bool stored = Common::AtomicCompareAndSwap(reinterpret_cast<u64*>(ptr), data, expected);
+#ifdef LICHII_ENABLE_VTX_HLE
+            if (stored) {
+                NotifyHostWrite(GetInteger(vaddr), sizeof(u128));
+            }
+#endif
             VideoCommon::GpuTrace::NoteCpuWrite(ptr, sizeof(u128));
             return stored;
         }
@@ -1423,7 +1710,83 @@ struct Memory::Impl {
                   static_cast<u32>(raw.type), static_cast<u32>(raw.block));
     }
 
+#ifdef LICHII_ENABLE_VTX_HLE
+    void PrepareHostWrite(u64 vaddr, size_t size) {
+        if (page_tracker_state.HasAccessTraps()) {
+            TrackerAccess(vaddr, size);
+        }
+    }
+
+    void NotifyHostWrite(u64 vaddr, size_t size) {
+        // A collector can rearm even a plain page between pointer lookup and the store.
+        if (size == 0 || page_tracker_state.Empty()) [[likely]] {
+            return;
+        }
+        TrackerWrite(vaddr, size);
+    }
+
+    std::unique_lock<std::mutex> LockPageTracker() {
+        std::unique_lock lock{read_trap_mutex, std::try_to_lock};
+        if (!lock.owns_lock()) {
+            for (int spin = 0; spin < 1024; ++spin) {
+                _mm_pause();
+                if (lock.try_lock()) {
+                    return lock;
+                }
+            }
+            lock.lock();
+        }
+        return lock;
+    }
+
+    bool TrackerAccess(u64 vaddr, size_t size, bool retry_write = false) {
+        if (size == 0) {
+            return true;
+        }
+        vaddr &= 0xffffffffffffULL;
+        const u64 page_begin = vaddr >> LICHII_PAGEBITS;
+        const u64 page_end = ((vaddr + size - 1) >> LICHII_PAGEBITS) + 1;
+        if (!retry_write && page_end == page_begin + 1 &&
+            page_tracker_state.CanSkipAccess(page_begin)) {
+            return false;
+        }
+        std::vector<PageTrackerState::AccessHit> hits;
+        {
+            auto lk = LockPageTracker();
+            const bool device_path =
+                page_tracker_state.CollectAccessHits(page_begin, page_end, hits);
+            if (hits.empty()) {
+                return retry_write ? page_tracker_state.OnWrite(page_begin, page_end) : device_path;
+            }
+        }
+        for (const PageTrackerState::AccessHit& hit : hits) {
+            if (hit.callback) {
+                (*hit.callback)(hit.page_begin << LICHII_PAGEBITS,
+                                (hit.page_end - hit.page_begin) << LICHII_PAGEBITS);
+            }
+        }
+        auto lk = LockPageTracker();
+        page_tracker_state.FinishAccess(hits);
+        return retry_write ? page_tracker_state.OnWrite(page_begin, page_end)
+                           : page_tracker_state.NeedsDevicePath(page_begin, page_end);
+    }
+
+    bool TrackerWrite(u64 vaddr, size_t size) {
+        if (size == 0) {
+            return true;
+        }
+        vaddr &= 0xffffffffffffULL;
+        auto lk = LockPageTracker();
+        return page_tracker_state.OnWrite(vaddr >> LICHII_PAGEBITS,
+                                          ((vaddr + size - 1) >> LICHII_PAGEBITS) + 1);
+    }
+#endif
     void HandleRasterizerDownload(const u8* p, VAddr v_address, size_t size) {
+#ifdef LICHII_ENABLE_VTX_HLE
+        if (!page_tracker_state.Empty() && !TrackerAccess(v_address, size)) {
+            return;
+        }
+#endif
         if (!Kernel::Nx2ThreadStats::g_enabled) {
             DownloadFromRasterizer(p, v_address, size);
             return;
@@ -1490,18 +1853,32 @@ struct Memory::Impl {
     }
 
     /// Callers store the bytes after this and call EndRasterizerWrite once they landed.
-    [[nodiscard]] bool HandleRasterizerWrite(const u8* p, VAddr v_address, size_t size) {
+    [[nodiscard]] bool HandleRasterizerWriteForCore(const u8* p, VAddr v_address, size_t size,
+                                                    size_t core) {
+#ifdef LICHII_ENABLE_VTX_HLE
+        if (!page_tracker_state.Empty() && !TrackerAccess(v_address, size)) {
+            return false;
+        }
+#endif
         const bool mem_change = VideoCommon::Nx2FastDraw::TryBeginMemoryChange();
-        if (!Kernel::Nx2ThreadStats::g_enabled) {
-            WriteToRasterizer(p, v_address, size);
+        if (!Kernel::Nx2ThreadStats::g_enabled) [[likely]] {
+            WriteToRasterizerForCore(p, v_address, size, core);
             return mem_change;
         }
+        WriteToRasterizerTimed(p, v_address, size, core);
+        return mem_change;
+    }
+
+    [[nodiscard]] bool HandleRasterizerWrite(const u8* p, VAddr v_address, size_t size) {
+        return HandleRasterizerWriteForCore(p, v_address, size, system.GetCurrentHostThreadID());
+    }
+
+    void WriteToRasterizerTimed(const u8* p, VAddr v_address, size_t size, size_t core) {
         auto& timing = system.CoreTiming();
         const u64 start = timing.GetClockTicks();
-        WriteToRasterizer(p, v_address, size);
+        WriteToRasterizerForCore(p, v_address, size, core);
         Kernel::Nx2ThreadStats::CountMemory(Kernel::Nx2ThreadStats::t_run,
                                             timing.GetClockTicks() - start, false);
-        return mem_change;
     }
 
     void EndRasterizerWrite(bool mem_change) {
@@ -1510,51 +1887,129 @@ struct Memory::Impl {
         }
     }
 
-    void WriteToRasterizer(const u8* p, VAddr v_address, size_t size) {
-        constexpr size_t sys_core = Core::Hardware::NUM_CPU_CORES - 1;
-        const size_t core = (std::min)(system.GetCurrentHostThreadID(),
-                                     sys_core); // any other calls threads go to syscore.
-        if (!gpu_device_memory) [[unlikely]] {
+    bool HandleWriteAreaMiss(DAddr address, size_t size, PAddr subaddress, PAddr& slot) {
+        const bool do_collection =
+            (address != 0 && size != 0) && system.GPU().OnCPUWrite(address, size);
+        if (do_collection) {
+            slot = subaddress;
+        }
+        return do_collection;
+    }
+
+    void WriteToRasterizerSlow(const u8* p, VAddr v_address, size_t size, size_t core) {
+        const size_t sys_core = gpu_dirty_managers.size() - 1;
+        const size_t clamped_core = (std::min)(core, sys_core);
+        if (!gpu_device_memory) {
             gpu_device_memory = &system.Host1x().MemoryManager();
         }
-        if (!gpu_device_memory->IsPhysicalPointer(p)) [[unlikely]] {
+        if (!gpu_device_memory->IsPhysicalPointer(p)) {
             ReportForeignPointer(v_address, p);
             return;
         }
-        // Guard on sys_core;
-        if (core == sys_core) [[unlikely]] {
-            sys_core_guard.lock();
+        std::unique_lock lock{sys_core_guard, std::defer_lock};
+        if (clamped_core == sys_core) {
+            lock.lock();
         }
-        SCOPE_EXIT {
-            if (core == sys_core) [[unlikely]] {
-                sys_core_guard.unlock();
-            }
-        };
-        auto& state = core_memory_states[core];
+        auto& state = core_memory_states[clamped_core];
         if (const u64 generation = write_area_generation.load(std::memory_order_acquire);
             state.write_area_generation != generation) {
             state.write_area.Clear();
+            state.write_pages.Clear();
             state.write_area_generation = generation;
         }
         gpu_device_memory->ApplyOpOnPointer(p, state.scratch_buffer, [&](DAddr address) {
             auto& current_area = state.write_area;
             const PAddr subaddress = address >> LICHII_PAGEBITS;
             auto& slot = current_area.pages[subaddress & (GPUDirtyState::CacheSize - 1)];
-            if (slot != subaddress) {
-                auto const do_collection =
-                    (address != 0 && size != 0) && system.GPU().OnCPUWrite(address, size);
-                if (do_collection) {
-                    slot = subaddress;
-                } else {
+            if (slot != subaddress && !HandleWriteAreaMiss(address, size, subaddress, slot)) {
+                return;
+            }
+            gpu_dirty_managers[clamped_core].Collect(address, size);
+            VideoCore::DownloadLanding::Await(address, size);
+        });
+    }
+
+    void WriteToRasterizerForCore(const u8* p, VAddr v_address, size_t size, size_t core) {
+        const size_t sys_core = gpu_dirty_managers.size() - 1;
+        if (core >= sys_core || !gpu_device_memory) [[unlikely]] {
+            WriteToRasterizerSlow(p, v_address, size, core);
+            return;
+        }
+        auto& state = core_memory_states[core];
+        const u64 wgen = write_area_generation.load(std::memory_order_acquire);
+        const u64 tgen = gpu_device_memory->TranslationGeneration();
+        if (state.write_area_generation != wgen) [[unlikely]] {
+            state.write_area.Clear();
+            state.write_pages.Clear();
+            state.write_area_generation = wgen;
+            state.translation_generation = tgen;
+        } else if (state.translation_generation != tgen) [[unlikely]] {
+            state.write_pages.Clear();
+            state.translation_generation = tgen;
+        }
+        const uintptr_t p_int = reinterpret_cast<uintptr_t>(p);
+        const uintptr_t page_off = p_int & LICHII_PAGEMASK;
+        const uintptr_t host_page = p_int - page_off;
+        const size_t page_idx =
+            ((host_page >> LICHII_PAGEBITS) ^ (host_page >> (LICHII_PAGEBITS + 8))) &
+            (WritePageCache::CacheSize - 1);
+        if ((tgen & 1ULL) == 0 && page_off + size <= LICHII_PAGESIZE) [[likely]] {
+            const auto& cached = state.write_pages.slots[page_idx];
+            if (cached.host_page == host_page) [[likely]] {
+                const DAddr address = cached.device_page | page_off;
+                gpu_dirty_managers[core].Collect(address, size);
+                VideoCore::DownloadLanding::Await(address, size);
+                return;
+            }
+        }
+        if (!gpu_device_memory->IsPhysicalPointer(p)) [[unlikely]] {
+            WriteToRasterizerSlow(p, v_address, size, core);
+            return;
+        }
+        size_t hits = 0;
+        bool all_collected = true;
+        DAddr single_device_page = 0;
+        gpu_device_memory->ApplyOpOnPointer(p, state.scratch_buffer, [&](DAddr address) {
+            ++hits;
+            auto& current_area = state.write_area;
+            const PAddr subaddress = address >> LICHII_PAGEBITS;
+            auto& slot = current_area.pages[subaddress & (GPUDirtyState::CacheSize - 1)];
+            if (slot != subaddress) [[unlikely]] {
+                if (!HandleWriteAreaMiss(address, size, subaddress, slot)) {
+                    all_collected = false;
                     return;
                 }
             }
+            single_device_page = address & ~DAddr{LICHII_PAGEMASK};
             gpu_dirty_managers[core].Collect(address, size);
             // A download writing to guest memory here may have looked at the collected writes
             // before this one: its bytes would land over the ones stored after this returns.
             VideoCore::DownloadLanding::Await(address, size);
         });
+        if (hits == 1 && all_collected && single_device_page != 0 && (tgen & 1ULL) == 0 &&
+            page_off + size <= LICHII_PAGESIZE &&
+            gpu_device_memory->TranslationGeneration() == tgen &&
+            write_area_generation.load(std::memory_order_acquire) == wgen) {
+            state.write_pages.slots[page_idx] = {host_page, single_device_page};
+        }
     }
+
+    void WriteToRasterizer(const u8* p, VAddr v_address, size_t size) {
+        WriteToRasterizerForCore(p, v_address, size, system.GetCurrentHostThreadID());
+    }
+
+    struct WritePageCache {
+        static constexpr size_t CacheSize = 256;
+        static constexpr uintptr_t InvalidHostPage = ~uintptr_t{0};
+        struct Slot {
+            uintptr_t host_page{InvalidHostPage};
+            DAddr device_page{};
+        };
+        std::array<Slot, CacheSize> slots{};
+        void Clear() {
+            slots.fill({});
+        }
+    };
 
     struct GPUDirtyState {
         static constexpr size_t CacheSize = 64;
@@ -1575,7 +2030,7 @@ struct Memory::Impl {
         if (VideoCommon::Nx2FastDraw::TryBeginMemoryChange()) {
             VideoCommon::Nx2FastDraw::EndMemoryChange();
         }
-        constexpr size_t sys_core = Core::Hardware::NUM_CPU_CORES - 1;
+        constexpr size_t sys_core = Core::Hardware::NUM_CPU_CORES;
         const size_t core = (std::min)(system.GetCurrentHostThreadID(),
                                      sys_core); // any other calls threads go to syscore.
         if (!gpu_device_memory) [[unlikely]] {
@@ -1614,8 +2069,9 @@ struct Memory::Impl {
         return base & mask;
     }
 
-    template <typename Update>
-    void UpdateNceProtection(u64 address, u64 size, Update update) {
+    template <bool CollectStats = false, typename Update>
+    void UpdateNceProtection(u64 address, u64 size, Update update,
+                             [[maybe_unused]] u64* host_call_count = nullptr) {
         const u64 first = address >> LICHII_PAGEBITS;
         const u64 end = first + (size >> LICHII_PAGEBITS);
         u64 run_start = first;
@@ -1629,6 +2085,9 @@ struct Memory::Impl {
                 host_buffer->Protect(run_start << LICHII_PAGEBITS,
                                      (page - run_start) << LICHII_PAGEBITS, run_permission);
 #endif
+                if constexpr (CollectStats) {
+                    ++*host_call_count;
+                }
             }
             run_start = page;
         };
@@ -1762,11 +2221,13 @@ struct Memory::Impl {
     struct alignas(64) CoreMemoryState {
         VideoCore::RasterizerDownloadArea read_area{};
         u64 read_area_generation{};
+        WritePageCache write_pages{};
         GPUDirtyState write_area{};
         u64 write_area_generation{};
+        u64 translation_generation{};
         Common::ScratchBuffer<u32> scratch_buffer{};
     };
-    std::array<CoreMemoryState, Core::Hardware::NUM_CPU_CORES> core_memory_states{};
+    std::array<CoreMemoryState, Core::Hardware::NUM_CPU_CORES + 1> core_memory_states{};
     std::atomic<u64> read_trap_generation{};
     struct SwTrapBlock {
         std::array<std::atomic<u64>, 512> words{};
@@ -1783,6 +2244,13 @@ struct Memory::Impl {
     std::vector<std::pair<u64, u64>> armed_read_trap_protect_runs;
     std::atomic<size_t> armed_read_trap_count{};
     mutable std::mutex read_trap_mutex;
+#ifdef LICHII_ENABLE_VTX_HLE
+    std::atomic<bool> page_tracker_enabled{};
+    // Protected by read_trap_mutex. Only count the synchronous claims of SetDeviceCached.
+    u64* tracker_host_calls{};
+    PageTrackerState page_tracker_state{*this};
+    Core::Memory::PageTracker page_tracker{*this};
+#endif
     /// Per guest page: how often it stopped being cached, and whether it kept its protection then.
     static constexpr u8 WatchHeld = 0x80;
     static constexpr u8 WatchHoldAfter = 8;
@@ -1806,6 +2274,10 @@ Memory::~Memory() = default;
 
 void Memory::Reset() {
     impl = std::make_unique<Impl>(system);
+}
+
+void Memory::Release() {
+    impl.reset();
 }
 
 void Memory::SetCurrentPageTable(Kernel::KProcess& process, Kernel::Svc::CreateProcessFlag flags) {
@@ -1875,6 +2347,36 @@ u8* Memory::GetPointerSilent(Common::ProcessAddress vaddr) {
     return impl->GetPointerSilent(vaddr);
 }
 
+#ifdef LICHII_ENABLE_VTX_HLE
+bool Memory::TryReadNormalPage(Common::ProcessAddress addr, void* dst, size_t size) const {
+    const u64 va = GetInteger(addr);
+    const auto* const table = impl->current_page_table;
+    if (!table || size == 0 || size > LICHII_PAGESIZE - (va & LICHII_PAGEMASK) ||
+        !AddressSpaceContains(*table, addr, size)) {
+        return false;
+    }
+    const auto& entry = table->entries[va >> LICHII_PAGEBITS];
+    const auto mapping = entry.Raw();
+    if (mapping.type != static_cast<u8>(Common::PageType::Memory) || mapping.marked ||
+        Common::PageTable::PageEntryData::ExtractBlock(mapping) ==
+            Common::PageTable::PageEntryData::INVALID_BLOCK_ID) {
+        return false;
+    }
+    const auto base = Common::PageTable::PageEntryData::ExtractPointer(mapping);
+    if (!base) {
+        return false;
+    }
+    const auto& buffer = impl->system.DeviceMemory().buffer;
+    const auto backing = reinterpret_cast<uintptr_t>(buffer.BackingBasePointer());
+    const auto address = base + va;
+    if (address < backing || size > buffer.BackingSize() ||
+        address - backing > buffer.BackingSize() - size) {
+        return false;
+    }
+    std::memcpy(dst, reinterpret_cast<const void*>(address), size);
+    return std::bit_cast<u64>(mapping) == std::bit_cast<u64>(entry.Raw());
+}
+#endif
 const u8* Memory::GetPointer(Common::ProcessAddress vaddr) const {
     return impl->GetPointer(vaddr);
 }
@@ -1899,6 +2401,10 @@ u64 Memory::Read64(const Common::ProcessAddress addr) {
     return impl->Read64(addr);
 }
 
+u128 Memory::Read128(const Common::ProcessAddress addr) {
+    return impl->Read128(addr);
+}
+
 void Memory::Write8(Common::ProcessAddress addr, u8 data) {
     impl->Write8(addr, data);
 }
@@ -1913,6 +2419,18 @@ void Memory::Write32(Common::ProcessAddress addr, u32 data) {
 
 void Memory::Write64(Common::ProcessAddress addr, u64 data) {
     impl->Write64(addr, data);
+}
+
+void Memory::Write128(Common::ProcessAddress addr, u128 data) {
+    impl->Write128(addr, data);
+}
+
+void Memory::WriteCore(Common::ProcessAddress addr, u64 data, std::size_t size, std::size_t core) {
+    impl->WriteCore(addr, data, size, core);
+}
+
+void Memory::Write128Core(Common::ProcessAddress addr, u128 data, std::size_t core) {
+    impl->Write128Core(addr, data, core);
 }
 
 bool Memory::WriteExclusive8(Common::ProcessAddress addr, u8 data, u8 expected) {
@@ -1959,14 +2477,28 @@ u8* Memory::GetSpan(const VAddr src_addr, const std::size_t size) {
 
 bool Memory::WriteBlock(const Common::ProcessAddress dest_addr, const void* src_buffer,
                         const std::size_t size) {
-    return impl->WriteBlockImpl(dest_addr, src_buffer, size, false);
+    return impl->WriteBlockImpl(dest_addr, src_buffer, size, Impl::WriteMode::Safe);
 }
 
 bool Memory::WriteBlockUnsafe(const Common::ProcessAddress dest_addr, const void* src_buffer,
                               const std::size_t size) {
-    return impl->WriteBlockImpl(dest_addr, src_buffer, size, true);
+    return impl->WriteBlockImpl(dest_addr, src_buffer, size, Impl::WriteMode::Unsafe);
 }
 
+#ifdef LICHII_ENABLE_VTX_HLE
+bool Memory::WriteBlockUntracked(const Common::ProcessAddress dest_addr, const void* src_buffer,
+                                 const std::size_t size) {
+    return impl->WriteBlockImpl(dest_addr, src_buffer, size, Impl::WriteMode::Untracked);
+}
+
+void Memory::NotifyHostWrite(Common::ProcessAddress dest_addr, std::size_t size) {
+    impl->NotifyHostWrite(GetInteger(dest_addr), size);
+}
+
+void Memory::PrepareHostWrite(Common::ProcessAddress dest_addr, size_t size) {
+    impl->PrepareHostWrite(GetInteger(dest_addr), size);
+}
+#endif
 bool Memory::CopyBlock(Common::ProcessAddress dest_addr, Common::ProcessAddress src_addr,
                        const std::size_t size) {
     return impl->CopyBlock(dest_addr, src_addr, size);
@@ -2029,6 +2561,11 @@ bool Memory::InvalidateNCE(Common::ProcessAddress vaddr, size_t size) {
         },
         [&] { rasterizer = true; });
     if (rasterizer) {
+#ifdef LICHII_ENABLE_VTX_HLE
+        if (!impl->page_tracker_state.Empty() && !impl->TrackerAccess(GetInteger(vaddr), size, true)) {
+            return mapped && ptr != nullptr;
+        }
+#endif
         impl->InvalidateGPUMemory(ptr, size);
     }
 
@@ -2056,4 +2593,125 @@ bool Memory::InvalidateSeparateHeap(void* fault_address) {
 #endif
 }
 
+#ifdef LICHII_ENABLE_VTX_HLE
+void Memory::EnablePageTracker() {
+    impl->page_tracker_enabled.store(true, std::memory_order_relaxed);
+}
+
+PageTracker& Memory::PageTracker() {
+    return impl->page_tracker;
+}
+
+u64 PageTracker::Register(u64 va, u64 size, bool armed) {
+    va &= 0xffffffffffffULL;
+    if (size == 0 || !impl.page_tracker_enabled.load(std::memory_order_relaxed) ||
+        impl.current_page_table == nullptr ||
+        !AddressSpaceContains(*impl.current_page_table, va, size)) {
+        return 0;
+    }
+    const auto lk = impl.LockPageTracker();
+    return impl.page_tracker_state.Register(va >> LICHII_PAGEBITS,
+                                            ((va + size - 1) >> LICHII_PAGEBITS) + 1, armed);
+}
+
+void PageTracker::Unregister(u64 id) {
+    const auto lk = impl.LockPageTracker();
+    impl.page_tracker_state.Unregister(id);
+}
+
+void PageTracker::Arm(u64 id, u64 va, u64 size) {
+    if (size == 0) {
+        return;
+    }
+    va &= 0xffffffffffffULL;
+    const auto lk = impl.LockPageTracker();
+    impl.page_tracker_state.Arm(id, va >> LICHII_PAGEBITS, ((va + size - 1) >> LICHII_PAGEBITS) + 1);
+}
+
+namespace {
+
+template <typename Lock, typename Fn>
+void CollectPageRuns(u64 va, u64 size, Lock&& lock, std::vector<std::pair<u64, u64>>& runs,
+                     Fn&& fn) {
+    if (size == 0) {
+        return;
+    }
+    va &= 0xffffffffffffULL;
+    const size_t first = runs.size();
+    {
+        const auto lk = lock();
+        fn(va >> LICHII_PAGEBITS, ((va + size - 1) >> LICHII_PAGEBITS) + 1);
+    }
+    for (size_t i = first; i < runs.size(); ++i) {
+        runs[i].first <<= LICHII_PAGEBITS;
+        runs[i].second <<= LICHII_PAGEBITS;
+    }
+}
+
+}
+
+void PageTracker::CollectDirty(u64 id, u64 va, u64 size, std::vector<std::pair<u64, u64>>& runs) {
+    CollectPageRuns(va, size, [&] { return impl.LockPageTracker(); }, runs, [&](u64 begin, u64 end) {
+        impl.page_tracker_state.CollectDirty(id, begin, end, runs);
+    });
+}
+
+void PageTracker::PeekDirty(u64 id, u64 va, u64 size, std::vector<std::pair<u64, u64>>& runs) {
+    CollectPageRuns(va, size, [&] { return impl.LockPageTracker(); }, runs, [&](u64 begin, u64 end) {
+        impl.page_tracker_state.PeekDirty(id, begin, end, runs);
+    });
+}
+
+void PageTracker::CollectDirtyAndDisarm(u64 id, u64 va, u64 size,
+                                        std::vector<std::pair<u64, u64>>& runs) {
+    CollectPageRuns(va, size, [&] { return impl.LockPageTracker(); }, runs, [&](u64 begin, u64 end) {
+        impl.page_tracker_state.CollectDirtyAndDisarm(id, begin, end, runs);
+    });
+}
+
+bool PageTracker::AnyDirty(u64 id, u64 va, u64 size) {
+    if (size == 0) {
+        return false;
+    }
+    va &= 0xffffffffffffULL;
+    const auto lk = impl.LockPageTracker();
+    return impl.page_tracker_state.AnyDirty(id, va >> LICHII_PAGEBITS,
+                                            ((va + size - 1) >> LICHII_PAGEBITS) + 1);
+}
+
+std::shared_ptr<const std::atomic<u64>> PageTracker::WriteEpoch(u64 id) {
+    const auto lk = impl.LockPageTracker();
+    return impl.page_tracker_state.WriteEpoch(id);
+}
+
+bool PageTracker::WatchWriteMask(u64 id, std::shared_ptr<std::atomic<u64>> mask, u64 bit) {
+    const auto lk = impl.LockPageTracker();
+    return impl.page_tracker_state.WatchWriteMask(id, std::move(mask), bit);
+}
+
+void PageTracker::SetAccessCallback(u64 id, AccessCallback callback) {
+    const auto lk = impl.LockPageTracker();
+    impl.page_tracker_state.SetAccessCallback(id, std::move(callback));
+}
+
+void PageTracker::ArmAccessTrap(u64 id, u64 va, u64 size) {
+    if (size == 0) {
+        return;
+    }
+    va &= 0xffffffffffffULL;
+    const auto lk = impl.LockPageTracker();
+    impl.page_tracker_state.ArmAccess(id, va >> LICHII_PAGEBITS,
+                                      ((va + size - 1) >> LICHII_PAGEBITS) + 1);
+}
+
+void PageTracker::DisarmAccessTrap(u64 id, u64 va, u64 size) {
+    if (size == 0) {
+        return;
+    }
+    va &= 0xffffffffffffULL;
+    const auto lk = impl.LockPageTracker();
+    impl.page_tracker_state.DisarmAccess(id, va >> LICHII_PAGEBITS,
+                                         ((va + size - 1) >> LICHII_PAGEBITS) + 1);
+}
+#endif
 } // namespace Core::Memory

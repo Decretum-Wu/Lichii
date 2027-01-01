@@ -42,8 +42,15 @@ class MemoryManager;
 
 namespace Core::Memory {
 
+#ifdef LICHII_ENABLE_VTX_HLE
+class PageTracker;
+#endif
+
 /// Counts unmapped reads on this host thread since the CPU callbacks last checked (debug aid).
-u32& UnmappedReadFlag();
+inline u32& UnmappedReadFlag() {
+    thread_local u32 flag{};
+    return flag;
+}
 
 /**
  * Page size used by the ARM architecture. This is the smallest granularity with which memory can
@@ -80,6 +87,7 @@ public:
      * Resets the state of the Memory system.
      */
     void Reset();
+    void Release();
 
     /**
      * Changes the currently active page table to that of the given process instance.
@@ -223,6 +231,12 @@ public:
     u64 Read64(Common::ProcessAddress addr);
 
     /**
+     * Reads a 128-bit unsigned value from the current process' address space
+     * at the given virtual address.
+     */
+    u128 Read128(Common::ProcessAddress addr);
+
+    /**
      * Writes an 8-bit unsigned integer to the given virtual address in
      * the current process' address space.
      *
@@ -265,6 +279,16 @@ public:
      * @post The memory range [addr, sizeof(data)) contains the given data value.
      */
     void Write64(Common::ProcessAddress addr, u64 data);
+
+    /**
+     * Writes a 128-bit unsigned integer to the given virtual address in
+     * the current process' address space.
+     */
+    void Write128(Common::ProcessAddress addr, u128 data);
+
+    /// Fast paths for CPU core threads that already know their core index.
+    void WriteCore(Common::ProcessAddress addr, u64 data, std::size_t size, std::size_t core);
+    void Write128Core(Common::ProcessAddress addr, u128 data, std::size_t core);
 
     /**
      * Writes a 8-bit unsigned integer to the given virtual address in
@@ -537,7 +561,19 @@ public:
 
     bool InvalidateSeparateHeap(void* fault_address);
 
+#ifdef LICHII_ENABLE_VTX_HLE
+    void EnablePageTracker();
+    Core::Memory::PageTracker& PageTracker();
+    [[nodiscard]] bool TryReadNormalPage(Common::ProcessAddress addr, void* dst, size_t size) const;
+    bool WriteBlockUntracked(Common::ProcessAddress dest_addr, const void* src_buffer, size_t size);
+    void PrepareHostWrite(Common::ProcessAddress dest_addr, size_t size);
+    void NotifyHostWrite(Common::ProcessAddress dest_addr, size_t size);
+#endif
+
 private:
+#ifdef LICHII_ENABLE_VTX_HLE
+    friend class Core::Memory::PageTracker;
+#endif
     Core::System& system;
 
     struct Impl;
