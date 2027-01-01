@@ -1299,6 +1299,7 @@ ConfigureInputPlayer::ConfigureInputPlayer(QWidget* parent, std::size_t player_i
     }
     applied_connected = emulated_controller->IsConnected(true);
     applied_style = emulated_controller->GetNpadStyleIndex(true);
+    applied_index = ActivePlayerIndex();
     ui->connectedToggle->setChecked(ui->groupConnectedController->isChecked());
 }
 
@@ -1346,14 +1347,20 @@ void ConfigureInputPlayer::ApplyConfiguration() {
     if (player_index == 0) {
         apply(HANDHELD_INDEX);
     }
-    // Player 1 and Handheld share one profile name. Don't put it on the one that didn't load it.
-    if (pending_profile && (!selected || pending_profile->index == ActivePlayerIndex())) {
+    // Player 1 and Handheld share one profile name. Forget it when the page moves to the other one:
+    // Save would put that one's bindings in the profile.
+    const auto index = ActivePlayerIndex();
+    if ((selected ? pending_profile->index : applied_index) != index) {
+        pending_profile = ProfileSelection{};
+    }
+    if (pending_profile) {
         players.GetValue(true)[player_index].profile_name = pending_profile->name;
-        if (selected && !inherited) {
+        if (!inherited && !pending_profile->name.empty()) {
             active.profile_name = pending_profile->name;
         }
+        pending_profile.reset();
     }
-    pending_profile.reset();
+    applied_index = index;
     applied_connected = emulated_controller->IsConnected(true);
     applied_style = emulated_controller->GetNpadStyleIndex(true);
 }

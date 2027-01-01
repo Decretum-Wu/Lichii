@@ -944,18 +944,35 @@ private slots:
         QVERIFY(first.profile_name.empty());
     }
 
-    void HandheldProfileIsNotOfferedForPlayerOne() {
+    void ProfileNameStaysWithItsBindings_data() {
+        QTest::addColumn<bool>("handheld");
+        QTest::addColumn<bool>("apply_first");
+        QTest::newRow("handheld to player one") << true << false;
+        QTest::newRow("handheld to player one, applied") << true << true;
+        QTest::newRow("player one to handheld") << false << false;
+        QTest::newRow("player one to handheld, applied") << false << true;
+    }
+
+    void ProfileNameStaysWithItsBindings() {
+        QFETCH(bool, handheld);
+        QFETCH(bool, apply_first);
         ProfileTestContext context;
         QVERIFY(context.Initialize());
         auto& players = Settings::values.players.GetValue();
         Core::System system;
         InputProfiles profiles;
         constexpr auto a = Settings::NativeButton::A;
+        const std::size_t from = handheld ? 8 : 0;
+        const std::size_t to = handheld ? 0 : 8;
+        players[0].controller_type = Settings::ControllerType::ProController;
         players[0].buttons[a] = InputCommon::GenerateKeyboardParam(Qt::Key_J);
-        QVERIFY(profiles.CreateProfile("Portable", 0));
-        players[0].buttons[a] = InputCommon::GenerateKeyboardParam(Qt::Key_E);
-        players[0].connected = false;
-        players[8].connected = true;
+        QVERIFY(profiles.CreateProfile("Chosen", 0));
+        players[0].buttons[a] = InputCommon::GenerateKeyboardParam(Qt::Key_H);
+        QVERIFY(profiles.CreateProfile("Old", 0));
+        players[0].profile_name = "Old";
+        players[to].buttons[a] = InputCommon::GenerateKeyboardParam(Qt::Key_E);
+        players[from].connected = true;
+        players[to].connected = false;
         players[8].controller_type = Settings::ControllerType::Handheld;
         system.HIDCore().ReloadInputDevices();
         ConfigureInputPlayer page(nullptr, 0, nullptr, &context.input, &profiles, system.HIDCore(),
@@ -963,16 +980,21 @@ private slots:
         auto* combo = page.findChild<QComboBox*>(QStringLiteral("comboProfiles"));
         auto* type = page.findChild<QComboBox*>(QStringLiteral("comboControllerType"));
         QVERIFY(combo && type);
-        Spotlight::SettingsPage::SetComboIndex(combo, combo->findText(QStringLiteral("Portable")));
-        const int pro = type->findText(QStringLiteral("Pro Controller"));
-        QVERIFY(pro >= 0);
-        type->setCurrentIndex(pro);
+        Spotlight::SettingsPage::SetComboIndex(combo, combo->findText(QStringLiteral("Chosen")));
+        if (apply_first) {
+            page.ApplyConfiguration();
+            QCOMPARE(players[0].profile_name, std::string{"Chosen"});
+        }
+        const int other =
+            type->findText(handheld ? QStringLiteral("Pro Controller") : QStringLiteral("Handheld"));
+        QVERIFY(other >= 0);
+        type->setCurrentIndex(other);
         page.ApplyConfiguration();
         const auto code = [&](std::size_t index) {
             return Common::ParamPackage{players[index].buttons[a]}.Get("code", 0);
         };
-        QCOMPARE(code(8), int{Qt::Key_J});
-        QCOMPARE(code(0), int{Qt::Key_E});
+        QCOMPARE(code(from), int{Qt::Key_J});
+        QCOMPARE(code(to), int{Qt::Key_E});
         QVERIFY(players[0].profile_name.empty());
         ConfigureInputPlayer reopened(nullptr, 0, nullptr, &context.input, &profiles,
                                       system.HIDCore(), false);

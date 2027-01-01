@@ -249,6 +249,7 @@ private:
     std::optional<ProfileSelection> pending_profile;
     bool applied_connected;
     Core::HID::NpadStyleIndex applied_style;
+    std::size_t applied_index;
 
     std::unique_ptr<QTimer> timeout_timer;
     std::unique_ptr<QTimer> poll_timer;
