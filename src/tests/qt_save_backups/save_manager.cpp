@@ -247,6 +247,9 @@ private slots:
         make(Base + 0x1000, owner, true);
         QCOMPARE(find().title_id, Base | 1);
         QCOMPARE(find().owner, owner);
+        // An empty one under the other id isn't where the game looks.
+        make(Base, owner, false);
+        QCOMPARE(find().title_id, Base | 1);
 
         // The one with progress counts, whatever its id.
         make(Base | 1, owner, false);
@@ -254,6 +257,9 @@ private slots:
         QCOMPARE(find().title_id, Base);
         make(Base | 1, owner, true);
         QCOMPARE(find().title_id, Base | 1);
+
+        // The games of a collection have such ids too, and each has its own save.
+        QCOMPARE(FindSaveOf(root, Base | 2, owner, Base | 2).title_id, Base | 2);
     }
 };
 

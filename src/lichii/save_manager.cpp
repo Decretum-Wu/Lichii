@@ -96,6 +96,9 @@ std::vector<SaveState> ReadSaves(const Backups::Folders& folders, const fs::path
 Backups::SaveKey FindSaveOf(const fs::path& save_root, u64 title_id, const std::string& owner,
                             std::optional<u64> in_library) {
     Backups::SaveKey best{in_library.value_or(title_id), owner};
+    if (in_library == title_id) {
+        return best;
+    }
     int best_rank = 0;
     for (const auto& save : Files::FindSaves(save_root)) {
         if (save.key.owner != owner ||
@@ -105,6 +108,9 @@ Backups::SaveKey FindSaveOf(const fs::path& save_root, u64 title_id, const std::
         // The game can have made an empty one under its other id.
         Files::Tree tree;
         const bool used = Files::Scan(save.path, tree) || !tree.IsEmpty();
+        if (!used && in_library) {
+            continue;
+        }
         const int rank = (used ? 4 : 1) + (save.key.title_id == in_library) * 2 +
                          (save.key.title_id == title_id);
         if (rank > best_rank) {
