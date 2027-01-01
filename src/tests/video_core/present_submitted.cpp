@@ -132,7 +132,10 @@ TEST_CASE("Externally submitted frames retire on the presentation fence",
     SECTION("Rebuilding a window pass excludes queue submissions during the device wait") {
         Core::DeviceMemory physical;
         Tegra::MaxwellDeviceMemoryManager memory{physical};
-        BlitScreen blit{memory, *device, allocator, presenter, scheduler, PresentFiltersForDisplay};
+        ScalingFilterFallback filter_fallback;
+        BlitScreen blit{memory,    *device,   allocator,
+                        presenter, scheduler, PresentFiltersForDisplay,
+                        filter_fallback};
         const auto format = presenter.FrameFormat();
         auto image = CreateWrappedImage(allocator, {64, 64}, format);
         const auto view = CreateWrappedImageView(*device, image, format);
