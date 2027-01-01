@@ -43,9 +43,9 @@
 #include "video_core/renderer_vulkan/line_rasterization.h"
 #ifdef LICHII_ENABLE_VTX_HLE
 #include "shader_recompiler/vtx/bindless_table.h"
-#include "video_core/video_core.h"
 #include "video_core/vulkan_common/vulkan_memory_budget.h"
 #endif
+#include "video_core/video_core.h"
 #include "video_core/vulkan_common/graphics_pipeline_library_policy.h"
 #include "video_core/vulkan_common/integrated_vram_cap.h"
 #include "video_core/vulkan_common/nsight_aftermath_tracker.h"
