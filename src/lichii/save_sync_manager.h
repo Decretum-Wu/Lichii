@@ -1,0 +1,117 @@
+// SPDX-FileCopyrightText: Copyright 2026 Lichii Project
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+#pragma once
+
+#include <functional>
+#include <list>
+#include <memory>
+#include <stop_token>
+#include <string>
+#include <thread>
+#include <vector>
+
+#include <QObject>
+#include <QString>
+
+#include "qt_common/util/save_sync.h"
+
+class QWidget;
+
+/// Syncs the saves in the background: after Lichii starts, after each game and when the player asks.
+class SaveSyncManager final : public QObject {
+    Q_OBJECT
+
+public:
+    explicit SaveSyncManager(QObject* parent);
+    ~SaveSyncManager() override;
+
+    using Error = QtCommon::SaveSync::Error;
+    using Item = QtCommon::SaveSync::Item;
+    using Settings = QtCommon::SaveSync::Settings;
+
+    static SaveSyncManager* Instance();
+    static QString Explain(const Error& error);
+    /// The name of the place for the middle of a sentence.
+    static QString PlaceName(const Settings& settings);
+
+    /// Call this once, after the settings are read. Sends what could not go up the last time.
+    void Start();
+
+    const Settings& Current() const {
+        return settings;
+    }
+    bool ChangeSettings(const Settings& next);
+
+    /// Without a connection this does nothing but remember why.
+    void Sync(QtCommon::SaveSync::Direction direction);
+    /// Compares without changing anything.
+    void Refresh();
+    /// Gives up the sync that runs. It goes on the next time.
+    void Stop();
+    bool IsSyncing() const {
+        return syncing;
+    }
+
+    /// Looks for a newer save, for a few seconds at most. Returns false if the player doesn't want
+    /// to play after all.
+    bool BeforePlay(QWidget* parent, u64 title_id);
+    /// Shows the versions and carries out the choice. `done` gets whether one was chosen.
+    void AskWhichSave(QWidget* parent, const Item& item, bool before_play,
+                      std::function<void(bool)> done);
+
+    /// These run on another thread and call `done` on this one.
+    void Look(const Settings& place,
+              std::function<void(Error, QtCommon::SaveSync::Preview)> done);
+    void Connect(const Settings& next, std::function<void(Error)> done);
+    void StartAgain(std::function<void(Error)> done);
+    void Choose(const Item& item, const std::string& contents, std::stop_token stop,
+                std::function<void(Error)> done);
+
+    /// What the last look found.
+    const std::vector<Item>& Items() const {
+        return items;
+    }
+    /// Why the last sync stopped.
+    const Error& LastError() const {
+        return last_error;
+    }
+    /// Milliseconds since 1970, or 0 if none has finished since Lichii started.
+    s64 LastTime() const {
+        return last_time;
+    }
+    /// What goes up or comes down now, or nothing.
+    const QString& Progress() const {
+        return progress;
+    }
+
+signals:
+    void Changed();
+    /// After a game. `waiting` are the games with two versions.
+    void Finished(const Error& error, const QStringList& waiting);
+    void Idle();
+
+private:
+    struct Job {
+        std::thread thread;
+        std::stop_source stop;
+        std::shared_ptr<std::atomic_bool> finished;
+    };
+    /// Lets a thread that is stuck on a dead network drive outlive this object.
+    struct Link;
+
+    QtCommon::SaveSync::Context MakeContext(const Settings& place, std::stop_token stop) const;
+    std::stop_source Do(std::function<void(std::stop_token)> work, std::function<void()> done);
+    void Post(std::function<void()> call);
+
+    Settings settings;
+    std::vector<Item> items;
+    Error last_error;
+    s64 last_time = 0;
+    QString progress;
+    bool syncing = false;
+    std::stop_source sync_stop;
+    std::optional<QtCommon::SaveSync::Direction> next;
+    std::list<Job> jobs;
+    std::shared_ptr<Link> link;
+};

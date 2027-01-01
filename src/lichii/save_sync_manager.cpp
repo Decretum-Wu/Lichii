@@ -1,0 +1,595 @@
+// SPDX-FileCopyrightText: Copyright 2026 Lichii Project
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+#include <algorithm>
+#include <mutex>
+
+#include <QCryptographicHash>
+#include <QDateTime>
+#include <QDir>
+#include <QEventLoop>
+#include <QHBoxLayout>
+#include <QLabel>
+#include <QPointer>
+#include <QProgressDialog>
+#include <QSysInfo>
+#include <QTimer>
+#include <QVBoxLayout>
+
+#include "common/fs/path_util.h"
+#include "common/logging.h"
+#include "lichii/save_manager.h"
+#include "lichii/save_sync_manager.h"
+#include "lichii/saves_page.h"
+#include "lichii/saves_widgets.h"
+#include "lichii/spotlight/big_picture.h"
+
+namespace fs = std::filesystem;
+namespace Backups = QtCommon::SaveBackups;
+namespace Files = FrontendCommon::SaveFiles;
+using namespace SaveWidgets;
+using QtCommon::SaveSync::Direction;
+using QtCommon::SaveSync::Problem;
+using QtCommon::SaveSync::State;
+
+namespace {
+
+/// How long a game waits for the look at the place.
+constexpr int LookLimitMs = 8'000;
+constexpr int ShowProgressAfterMs = 400;
+
+SaveSyncManager* instance = nullptr;
+
+std::string MachineId() {
+    auto id = QSysInfo::machineUniqueId();
+    if (id.isEmpty()) {
+        id = QSysInfo::machineHostName().toUtf8();
+    }
+    return QCryptographicHash::hash(id, QCryptographicHash::Sha256)
+        .toHex()
+        .left(16)
+        .toStdString();
+}
+
+QString Text(const std::string& text) {
+    return QString::fromStdString(text);
+}
+
+QString PcName(const QtCommon::SaveSync::Side& side) {
+    return side.pc.empty() ? SaveSyncManager::tr("Another PC") : Text(side.pc);
+}
+
+/// A card in a dialog with one of the versions.
+PillButton* AddVersion(QHBoxLayout* row, const QString& icon, const QString& title,
+                       const QtCommon::SaveSync::Side& side, const QString& button_text) {
+    auto* const card = new Panel(Color::Fill(), Color::StrokeSubtle());
+    card->setMinimumWidth(200);
+    auto* const column = new QVBoxLayout(card);
+    column->setContentsMargins(18, 16, 18, 18);
+    column->setSpacing(8);
+    auto* const top = new QHBoxLayout;
+    top->setSpacing(10);
+    top->addWidget(MakeIcon(icon, 20, Color::TextSoft()), 0, Qt::AlignTop);
+    top->addWidget(MakeText(title, Spotlight::Font(16, 600), Color::Text(), true), 1);
+    column->addLayout(top);
+    column->addWidget(MakeText(SaveSyncManager::tr("Saved %1").arg(SaveText::Within(side.saved)),
+                               Spotlight::Font(14, 400), Color::Text(), true));
+    column->addWidget(MakeText(SaveDetails::tr("%1, %n file(s)", nullptr,
+                                               static_cast<int>(side.files))
+                                   .arg(SaveText::Size(side.size)),
+                               Spotlight::Font(13, 400), Color::TextSoft(), true));
+    column->addStretch(1);
+    column->addSpacing(4);
+    auto* const button = MakeButton(button_text, {}, PillButton::Kind::Control, 38, 1.0);
+    column->addWidget(button);
+    row->addWidget(card, 1);
+    return button;
+}
+
+} // namespace
+
+struct SaveSyncManager::Link {
+    std::mutex mutex;
+    SaveSyncManager* manager = nullptr;
+};
+
+SaveSyncManager::SaveSyncManager(QObject* parent)
+    : QObject(parent), link{std::make_shared<Link>()} {
+    instance = this;
+    link->manager = this;
+}
+
+SaveSyncManager::~SaveSyncManager() {
+    {
+        std::scoped_lock lock{link->mutex};
+        link->manager = nullptr;
+    }
+    for (auto& job : jobs) {
+        job.stop.request_stop();
+    }
+    const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+    for (auto& job : jobs) {
+        while (!*job.finished && std::chrono::steady_clock::now() < until) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+        // A file on a network drive that is gone can block for minutes.
+        *job.finished ? job.thread.join() : job.thread.detach();
+    }
+    instance = nullptr;
+}
+
+SaveSyncManager* SaveSyncManager::Instance() {
+    return instance;
+}
+
+QString SaveSyncManager::PlaceName(const Settings& place) {
+    return QStringLiteral("“%1”").arg(
+        QDir(QString::fromStdString(place.folder)).dirName());
+}
+
+QString SaveSyncManager::Explain(const Error& error) {
+    switch (error.problem) {
+    case Problem::None:
+        return {};
+    case Problem::Unreachable:
+        return tr("%1 can't be found. Is a drive unplugged, or is there no connection?")
+            .arg(QDir::toNativeSeparators(Text(error.detail)));
+    case Problem::SignIn:
+        return tr("The name or password isn't accepted.");
+    case Problem::NoRoom:
+        return tr("There is no room left for your saves there.");
+    case Problem::NotAllowed:
+        return tr("Lichii can't write there. Check whether you are allowed to.");
+    case Problem::Missing:
+    case Problem::NotThereYet:
+        return tr("The save isn't there in full yet. Wait until the other PC or your sync app is "
+                  "done, and try again.");
+    case Problem::Cancelled:
+        return tr("It was stopped. The rest goes on the next time.");
+    case Problem::Failed:
+        return tr("Something went wrong: %1").arg(Text(error.detail));
+    case Problem::Emptied:
+        return tr("The folder “%1” is gone or empty.")
+            .arg(QString::fromLatin1(QtCommon::SaveSync::RemoteFolderName));
+    case Problem::Outdated:
+        return tr("One of the saves just changed. Look at them again.");
+    case Problem::Busy:
+        return tr("Another Lichii window is syncing. Try again when it is done.");
+    case Problem::Local:
+        return SaveManager::Explain(error.local);
+    }
+    return {};
+}
+
+QtCommon::SaveSync::Context SaveSyncManager::MakeContext(const Settings& place,
+                                                         std::stop_token stop) const {
+    return {
+        .folders = SaveManager::Folders(),
+        .save_root = Common::FS::GetEdenPath(Common::FS::EdenPath::SaveDir),
+        .keep = SaveManager::VersionsToKeep(),
+        .machine = MachineId(),
+        .remote = QtCommon::SaveSync::OpenFolder(Files::FromUtf8(place.folder)),
+        .stop = std::move(stop),
+    };
+}
+
+void SaveSyncManager::Post(std::function<void()> call) {
+    QMetaObject::invokeMethod(this, std::move(call), Qt::QueuedConnection);
+}
+
+std::stop_source SaveSyncManager::Do(std::function<void(std::stop_token)> work,
+                                     std::function<void()> done) {
+    std::erase_if(jobs, [](Job& job) {
+        if (!*job.finished) {
+            return false;
+        }
+        job.thread.join();
+        return true;
+    });
+    auto& job = jobs.emplace_back();
+    job.finished = std::make_shared<std::atomic_bool>(false);
+    job.thread = std::thread([work = std::move(work), done = std::move(done),
+                              stop = job.stop.get_token(), finished = job.finished,
+                              link = link]() mutable {
+        work(stop);
+        work = {};
+        {
+            std::scoped_lock lock{link->mutex};
+            if (link->manager) {
+                link->manager->Post(std::move(done));
+            }
+        }
+        *finished = true;
+    });
+    return job.stop;
+}
+
+void SaveSyncManager::Start() {
+    settings = QtCommon::SaveSync::ReadSettings(Files::StateFolder());
+    Sync(Direction::Up);
+}
+
+bool SaveSyncManager::ChangeSettings(const Settings& changed) {
+    if (!QtCommon::SaveSync::WriteSettings(Files::StateFolder(), changed)) {
+        return false;
+    }
+    if (!changed.on) {
+        Stop();
+        items.clear();
+        last_error = {};
+        last_time = 0;
+    }
+    settings = changed;
+    emit Changed();
+    return true;
+}
+
+void SaveSyncManager::Sync(Direction direction) {
+    if (!settings.on) {
+        return;
+    }
+    if (syncing) {
+        next = next == Direction::Both ? Direction::Both : direction;
+        return;
+    }
+    syncing = true;
+    progress.clear();
+    struct Result {
+        Error error;
+        std::vector<Item> items;
+    };
+    const auto result = std::make_shared<Result>();
+    sync_stop = Do(
+        [result, direction, link = link, context = MakeContext(settings, {})](
+            std::stop_token stop) mutable {
+            context.stop = std::move(stop);
+            result->error = QtCommon::SaveSync::Run(
+                context, direction, result->items,
+                [&link](const Item& item, std::size_t number, std::size_t count) {
+                    std::scoped_lock lock{link->mutex};
+                    if (!link->manager) {
+                        return;
+                    }
+                    link->manager->Post([manager = link->manager, state = item.state,
+                                         title_id = item.save.key.title_id, number, count] {
+                        const auto name = SaveManager::Instance()->FindGame(title_id).name;
+                        const auto text = state == State::GoesUp ? tr("Sending %1") : tr("Getting %1");
+                        manager->progress =
+                            count == 1 ? text.arg(name)
+                                       : tr("%1 (%2 of %3)", "Sending Mario Kart World (2 of 5)")
+                                             .arg(text.arg(name))
+                                             .arg(number)
+                                             .arg(count);
+                        emit manager->Changed();
+                    });
+                });
+        },
+        [this, result] {
+            syncing = false;
+            progress.clear();
+            if (settings.on) {
+                last_error = result->error;
+                if (!result->items.empty() || !result->error) {
+                    items = std::move(result->items);
+                }
+                if (!last_error) {
+                    last_time = QDateTime::currentMSecsSinceEpoch();
+                }
+                LOG_INFO(Frontend, "Save sync finished: problem={} detail='{}' saves={}",
+                         static_cast<int>(last_error.problem), last_error.detail, items.size());
+            }
+            QStringList waiting;
+            for (const auto& item : items) {
+                if (item.state == State::TwoVersions) {
+                    waiting << SaveManager::Instance()->FindGame(item.save.key.title_id).name;
+                }
+            }
+            emit SaveManager::Instance() -> Changed();
+            emit Changed();
+            emit Finished(last_error, waiting);
+            if (const auto again = std::exchange(next, std::nullopt)) {
+                Sync(*again);
+            }
+            if (!syncing) {
+                emit Idle();
+            }
+        });
+    emit Changed();
+}
+
+void SaveSyncManager::Refresh() {
+    if (!settings.on || syncing) {
+        return;
+    }
+    const auto found = std::make_shared<std::pair<Error, std::vector<Item>>>();
+    Do(
+        [found, context = MakeContext(settings, {})](std::stop_token stop) mutable {
+            context.stop = std::move(stop);
+            found->first = QtCommon::SaveSync::Check(context, found->second);
+        },
+        [this, found] {
+            if (!settings.on || syncing) {
+                return;
+            }
+            last_error = found->first;
+            if (!last_error) {
+                items = std::move(found->second);
+            }
+            emit Changed();
+        });
+}
+
+void SaveSyncManager::Stop() {
+    next.reset();
+    if (syncing) {
+        sync_stop.request_stop();
+    }
+}
+
+void SaveSyncManager::Look(const Settings& place,
+                           std::function<void(Error, QtCommon::SaveSync::Preview)> done) {
+    const auto found = std::make_shared<std::pair<Error, QtCommon::SaveSync::Preview>>();
+    Do(
+        [found, context = MakeContext(place, {})](std::stop_token stop) mutable {
+            context.stop = std::move(stop);
+            found->first = QtCommon::SaveSync::Look(context, found->second);
+        },
+        [found, done = std::move(done)] { done(found->first, std::move(found->second)); });
+}
+
+void SaveSyncManager::Connect(const Settings& place, std::function<void(Error)> done) {
+    Stop();
+    const auto error = std::make_shared<Error>();
+    Do(
+        [error, place, context = MakeContext(place, {})](std::stop_token stop) mutable {
+            context.stop = std::move(stop);
+            *error = QtCommon::SaveSync::Connect(context, place);
+        },
+        [this, error, place, done = std::move(done)] {
+            if (!*error) {
+                settings = place;
+                items.clear();
+                last_error = {};
+                Sync(Direction::Both);
+            }
+            done(*error);
+        });
+}
+
+void SaveSyncManager::StartAgain(std::function<void(Error)> done) {
+    Connect(settings, std::move(done));
+}
+
+void SaveSyncManager::Choose(const Item& item, const std::string& contents, std::stop_token stop,
+                             std::function<void(Error)> done) {
+    Stop();
+    const auto error = std::make_shared<Error>();
+    Do(
+        [error, item, contents, context = MakeContext(settings, std::move(stop))](
+            std::stop_token) { *error = QtCommon::SaveSync::Choose(context, item, contents); },
+        [error, done = std::move(done)] {
+            emit SaveManager::Instance() -> Changed();
+            done(*error);
+        });
+}
+
+bool SaveSyncManager::BeforePlay(QWidget* parent, u64 title_id) {
+    if (!settings.on || !Files::IsGame(title_id)) {
+        return true;
+    }
+    Stop();
+    if (const auto error = QtCommon::SaveSync::NoteDeleted(MakeContext(settings, {}))) {
+        LOG_WARNING(Frontend, "Save sync could not look for deleted saves: problem={}",
+                    static_cast<int>(error.problem));
+    }
+    struct Found {
+        Error error{Problem::Cancelled};
+        std::vector<Item> items;
+    };
+    const auto found = std::make_shared<Found>();
+    for (;;) {
+        *found = {};
+        QEventLoop loop;
+        QProgressDialog dialog(tr("Looking for a newer save…"), tr("Start without it"), 0, 0,
+                               parent);
+        dialog.setWindowModality(Qt::ApplicationModal);
+        dialog.setMinimumDuration(ShowProgressAfterMs);
+        QTimer::singleShot(LookLimitMs, &loop, &QEventLoop::quit);
+        connect(&dialog, &QProgressDialog::canceled, &loop, &QEventLoop::quit);
+        const auto result = std::make_shared<Found>();
+        const auto stop = Do(
+            [result, title_id, context = MakeContext(settings, {})](std::stop_token token) mutable {
+                context.stop = std::move(token);
+                result->error = QtCommon::SaveSync::Check(context, result->items, title_id);
+            },
+            [result, found, waiting = QPointer<QEventLoop>{&loop}] {
+                if (waiting) {
+                    *found = std::move(*result);
+                    waiting->quit();
+                }
+            });
+        loop.exec();
+        dialog.reset();
+        stop.request_stop();
+        if (found->error) {
+            LOG_WARNING(Frontend, "Starting without a look for a newer save: problem={} '{}'",
+                        static_cast<int>(found->error.problem), found->error.detail);
+            return true;
+        }
+        const auto owner = CurrentSaveOwner();
+        const auto item = std::ranges::find_if(found->items, [&](const Item& each) {
+            return !each.error && (each.state == State::Newer || each.state == State::TwoVersions) &&
+                   (each.save.key.owner == owner || each.save.key.IsShared());
+        });
+        if (item == found->items.end()) {
+            return true;
+        }
+        const auto game = SaveManager::Instance()->FindGame(title_id);
+        const auto play_on = [&] {
+            // Another save of this game can have a question of its own.
+            found->items.erase(item);
+            return std::ranges::none_of(found->items, [&](const Item& each) {
+                return each.state == State::Newer || each.state == State::TwoVersions;
+            });
+        };
+        if (item->state == State::TwoVersions) {
+            std::optional<bool> chosen;
+            QEventLoop asking;
+            AskWhichSave(parent, *item, true, [&](bool picked) {
+                chosen = picked;
+                asking.quit();
+            });
+            if (!chosen) {
+                asking.exec();
+            }
+            if (!*chosen || play_on()) {
+                return true;
+            }
+            continue;
+        }
+
+        const auto& there = item->there.front();
+        const bool none_here = item->here.contents.empty();
+        const int picked = Ask(
+            parent,
+            {.picture = game.icon,
+             .title = tr("%1 has a newer save", "the name of a PC").arg(PcName(there)),
+             .text = item->deleted_here
+                         ? tr("%1, saved there %2. You deleted the save on this PC.")
+                               .arg(game.name, SaveText::Within(there.saved))
+                     : none_here ? tr("%1, saved there %2. This PC has no save of it yet.")
+                                       .arg(game.name, SaveText::Within(there.saved))
+                                 : tr("%1, saved there %2. This PC's save didn't change since they "
+                                      "were last the same.")
+                                       .arg(game.name, SaveText::Within(there.saved)),
+             .safe = none_here ? QString{} : tr("This PC's save is backed up first."),
+             .choices = {tr("Use it and play"),
+                         none_here ? tr("Play without a save") : tr("Play with this PC's save")},
+             .note = tr("If you play without it, Lichii asks later which save to go on with."),
+             .width = 500});
+        if (picked < 0) {
+            Sync(Direction::Up);
+            return false;
+        }
+        if (picked == 1) {
+            return true;
+        }
+        Error error{Problem::Cancelled};
+        {
+            QEventLoop getting;
+            QProgressDialog wait(tr("Getting the save from %1…").arg(PcName(there)), tr("Stop"), 0,
+                                 0, parent);
+            wait.setWindowModality(Qt::ApplicationModal);
+            wait.setMinimumDuration(ShowProgressAfterMs);
+            std::stop_source stopped;
+            connect(&wait, &QProgressDialog::canceled, this,
+                    [&stopped] { stopped.request_stop(); });
+            Choose(*item, there.contents, stopped.get_token(), [&](const Error& result_error) {
+                error = result_error;
+                getting.quit();
+            });
+            getting.exec();
+            wait.reset();
+        }
+        if (!error) {
+            if (play_on()) {
+                return true;
+            }
+            continue;
+        }
+        const int next_step =
+            Ask(parent, {.icon = QStringLiteral("warning-circle"),
+                         .tint = Color::Warning(),
+                         .title = tr("The newer save isn't here"),
+                         .text = Explain(error),
+                         .safe = none_here ? QString{} : tr("This PC's save wasn't touched."),
+                         .choices = {tr("Try again"),
+                                     none_here ? tr("Play without a save")
+                                               : tr("Play with this PC's save")},
+                         .width = 480});
+        if (next_step < 0) {
+            Sync(Direction::Up);
+        }
+        if (next_step != 0) {
+            return next_step == 1;
+        }
+    }
+}
+
+void SaveSyncManager::AskWhichSave(QWidget* parent, const Item& item, bool before_play,
+                                   std::function<void(bool)> done) {
+    const auto game = SaveManager::Instance()->FindGame(item.save.key.title_id);
+    const bool has_here = !item.here.contents.empty();
+    auto* const content = Plain(new QWidget);
+    auto* const row = new QHBoxLayout(content);
+    row->setContentsMargins(0, 0, 0, 0);
+    row->setSpacing(14);
+    if (Spotlight::IsBigPictureActive() &&
+        Spotlight::FormFactorForSize(parent->window()->size()) ==
+            Spotlight::BigPictureFormFactor::Phone) {
+        row->setDirection(QBoxLayout::TopToBottom);
+    }
+    std::string picked;
+    PillButton* first = nullptr;
+    const auto add = [&](const QString& icon, const QString& title,
+                         const QtCommon::SaveSync::Side& side, const QString& button_text) {
+        auto* const button = AddVersion(row, icon, title, side, button_text);
+        first = first ? first : button;
+        connect(button, &QAbstractButton::clicked, content, [&picked, &side, content] {
+            picked = side.contents;
+            qobject_cast<QDialog*>(content->window())->accept();
+        });
+    };
+    if (has_here) {
+        add(QStringLiteral("monitor"), tr("This PC"), item.here, tr("Use this PC's save"));
+    }
+    for (const auto& side : item.there) {
+        add(QStringLiteral("desktop"), PcName(side), side,
+            tr("Use the save from %1").arg(PcName(side)));
+    }
+    const auto later = has_here && before_play
+                           ? tr("If you decide later, you play with this PC's save. Nothing goes up "
+                                "or down for this game until you choose.")
+                           : tr("Nothing goes up or down for this game until you choose.");
+    Ask(parent,
+        {.picture = game.icon,
+         .title = tr("Which save do you want to go on with?"),
+         .text = tr("%1 was played on two PCs, and one didn't have the other's save yet. Lichii "
+                    "can't see how far each one is.")
+                     .arg(game.name),
+         .safe = tr("The save you don't pick is kept as a pinned backup on this PC. You can go "
+                    "back to it at any time."),
+         .choices = {tr("Decide later")},
+         .content = content,
+         .start = first,
+         .note = later,
+         .width = item.there.size() + has_here > 2 ? 820 : 620});
+    if (picked.empty()) {
+        done(false);
+        return;
+    }
+    auto* const wait = new QProgressDialog(tr("Keeping a backup and changing the save…"),
+                                           tr("Stop"), 0, 0, parent);
+    wait->setWindowModality(Qt::ApplicationModal);
+    wait->setMinimumDuration(ShowProgressAfterMs);
+    const auto stopped = std::make_shared<std::stop_source>();
+    connect(wait, &QProgressDialog::canceled, this, [stopped] { stopped->request_stop(); });
+    Choose(item, picked, stopped->get_token(),
+           [this, wait, parent = QPointer<QWidget>{parent}, done = std::move(done)](
+               const Error& error) {
+               wait->reset();
+               wait->deleteLater();
+               // The choice holds even if it can only go up later.
+               if (error && parent) {
+                   Ask(parent, {.icon = QStringLiteral("warning-circle"),
+                                .tint = Color::Warning(),
+                                .title = tr("That didn't work yet"),
+                                .text = Explain(error),
+                                .safe = tr("No save is lost. Lichii looks at them again the next "
+                                           "time."),
+                                .choices = {tr("OK")}});
+               }
+               Refresh();
+               done(!error);
+           });
+}

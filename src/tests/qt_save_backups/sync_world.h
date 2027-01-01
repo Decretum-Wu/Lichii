@@ -187,14 +187,17 @@ struct Pc {
         return item && item->state == state && !item->error;
     }
 
-    Sync::Error ChooseHere() {
-        const auto item = *Find();
-        return Sync::Choose(context, item, item.here.contents);
+    Sync::Error Choose(const std::string& contents) {
+        if (auto error = Sync::Choose(context, *Find(), contents)) {
+            return error;
+        }
+        return Run(Direction::Up);
     }
-
+    Sync::Error ChooseHere() {
+        return Choose(std::string{Find()->here.contents});
+    }
     Sync::Error ChooseThere(std::size_t index = 0) {
-        const auto item = *Find();
-        return Sync::Choose(context, item, item.there.at(index).contents);
+        return Choose(std::string{Find()->there.at(index).contents});
     }
 
     fs::path root;
@@ -275,6 +278,7 @@ inline void PlayAtRandom(Pc& a, Pc& b, u32 seed, int steps, u32 failures) {
         const auto dice = random() % 100;
         std::string what;
         if (dice < 35) {
+            QVERIFY(!Sync::NoteDeleted(pc.context));
             const auto next = pc.name + " " + std::to_string(++number);
             pc.Play(next);
             auto& continues = history[next];

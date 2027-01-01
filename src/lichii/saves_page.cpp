@@ -1568,7 +1568,7 @@ QWidget* SaveDetails::MakeVersion(const Version& version, bool first) {
         case Kind::BeforeDelete:
             return {QStringLiteral("trash"), Color::TextSoft()};
         case Kind::Synced:
-            return {QStringLiteral("arrows-clockwise"), Color::TextSoft()};
+            return {QStringLiteral("arrow-clockwise"), Color::TextSoft()};
         case Kind::Manual:
             break;
         }

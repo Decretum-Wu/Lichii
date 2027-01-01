@@ -122,6 +122,10 @@ Error Connect(const Context& context, const Settings& settings);
 /// After Problem::Emptied: sends everything again.
 Error StartAgain(const Context& context);
 
+/// Call this before a game starts, with or without a connection. A save that the game makes where
+/// one was deleted starts over, so the other PCs are asked before it takes the place of theirs.
+Error NoteDeleted(const Context& context);
+
 /// Compares without changing anything.
 Error Check(const Context& context, std::vector<Item>& items, std::optional<u64> title_id = {});
 
@@ -133,7 +137,7 @@ Error Run(const Context& context, Direction direction, std::vector<Item>& items,
               progress = {});
 
 /// Goes on with the save that has these contents, here or there. Every other one is kept as a
-/// pinned backup first.
+/// pinned backup first. The next Run sends the choice.
 Error Choose(const Context& context, const Item& item, const std::string& contents);
 
 /// Versions of each save that a PC leaves at the place.

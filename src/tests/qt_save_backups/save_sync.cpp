@@ -604,9 +604,52 @@ private slots:
         QCOMPARE(folder.Zips().size(), std::size_t{1});
         QVERIFY(!a.ChooseThere());
         QCOMPARE(a.Live(), std::string{"one"});
-        // A new start instead replaces the old save at the place.
+    }
+
+    void newStartAfterADeletedSaveAsks() {
+        const Folder folder;
+        auto a = folder.Make("Desktop");
+        auto b = folder.Make("Laptop");
+        a.Play("fifty hours");
+        QVERIFY(!a.Connect());
+        QVERIFY(!b.Connect());
+        QVERIFY(!a.Run());
+        QVERIFY(!b.Run());
+        QCOMPARE(b.Live(), std::string{"fifty hours"});
         QVERIFY(!Backups::Delete(a.context.folders, a.SaveOf(), 1000).error);
+        // Before the game starts, and without a connection.
+        a.flaky->failures = 100;
+        QVERIFY(!Sync::NoteDeleted(a.context));
         a.Play("new start");
+        a.flaky->failures = 0;
+        QVERIFY(!a.Run());
+        QVERIFY(a.Is(State::TwoVersions));
+        QVERIFY(!b.Run());
+        QCOMPARE(b.Live(), std::string{"fifty hours"});
+        QVERIFY(!a.ChooseHere());
+        QVERIFY(a.HasBackup("fifty hours", true));
+        QVERIFY(!b.Run());
+        QCOMPARE(b.Live(), std::string{"new start"});
+        QVERIFY(b.HasBackup("fifty hours"));
+        // The choice was the answer: it goes on without another question.
+        a.Play("two hours");
+        QVERIFY(!a.Run());
+        QVERIFY(!b.Run());
+        QCOMPARE(b.Live(), std::string{"two hours"});
+    }
+
+    void deletedSaveThatComesBackContinues() {
+        const Folder folder;
+        auto a = folder.Make("Desktop");
+        a.Play("one");
+        QVERIFY(!a.Connect());
+        QVERIFY(!a.Run());
+        QVERIFY(!Backups::Delete(a.context.folders, a.SaveOf(), 1000).error);
+        QVERIFY(!a.Run());
+        a.Play("one");
+        QVERIFY(!a.Run());
+        QVERIFY(a.Is(State::UpToDate));
+        a.Play("two");
         QVERIFY(!a.Run());
         QVERIFY(a.Is(State::UpToDate));
     }
@@ -668,6 +711,7 @@ private slots:
         QVERIFY(b.Is(State::TwoVersions, 0x0400F2C0115B6000));
         const auto item = b.items[0];
         QVERIFY(!Sync::Choose(b.context, item, item.there[0].contents));
+        QVERIFY(!b.Run());
         QCOMPARE(ReadFile(newer / "slot" / "progress.sav"), std::string{"one"});
         QVERIFY(!a.Run());
         QCOMPARE(a.items.size(), std::size_t{1});

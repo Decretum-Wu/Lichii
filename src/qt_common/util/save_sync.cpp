@@ -86,6 +86,8 @@ struct Catalog {
 struct Base {
     Vector vector;
     std::string contents;
+    /// The save was deleted here. What the game saves next starts over and continues nothing.
+    bool gone = false;
 };
 
 /// What this PC knows, in one file.
@@ -238,7 +240,10 @@ Known ReadKnown(const fs::path& state) {
         Known known;
         known.seen = json->at("seen");
         for (const auto& [id, base] : json->at("saves").items()) {
-            known.saves[id] = {base.at("builds_on"), base.at("contents")};
+            if (!ParseItemId(id)) {
+                continue;
+            }
+            known.saves[id] = {base.at("builds_on"), base.at("contents"), base.at("gone")};
         }
         for (const auto& [name, machine] : json->at("machines").items()) {
             known.machines[name] = {CatalogFromJson(machine.at("catalog")),
@@ -256,7 +261,8 @@ Known ReadKnown(const fs::path& state) {
 bool WriteKnown(const fs::path& state, const Known& known) {
     auto saves = Json::object();
     for (const auto& [id, base] : known.saves) {
-        saves[id] = {{"builds_on", base.vector}, {"contents", base.contents}};
+        saves[id] = {
+            {"builds_on", base.vector}, {"contents", base.contents}, {"gone", base.gone}};
     }
     auto machines = Json::object();
     for (const auto& [name, machine] : known.machines) {
@@ -322,7 +328,7 @@ std::vector<Head> Newest(const std::vector<Head>& all) {
 /// `contents` is the save here, or empty for none.
 Decision Decide(const Base* base, const std::string& contents, const std::vector<Head>& all) {
     Decision result;
-    if (base) {
+    if (base && (!base->gone || contents.empty() || contents == base->contents)) {
         result.vector = base->vector;
     }
     result.changed = contents != (base ? base->contents : std::string{});
@@ -491,6 +497,26 @@ public:
         return {};
     }
 
+    /// Remembers which saves were deleted here. Needs no connection.
+    Error NoteDeleted() {
+        known = ReadKnown(context.folders.state);
+        bool changed = false;
+        for (auto& [id, base] : known.saves) {
+            const auto parts = *ParseItemId(id);
+            const auto owner = OwnerOf(parts.player);
+            if (base.gone || !owner) {
+                continue;
+            }
+            const auto path = Files::FindSave(context.save_root, {parts.title_id, *owner});
+            std::error_code ec;
+            Backups::Tree tree;
+            base.gone = !fs::exists(NativePath(path), ec) ? !ec
+                                                          : !Files::Scan(path, tree) && tree.IsEmpty();
+            changed = changed || base.gone;
+        }
+        return changed ? Store() : Error{};
+    }
+
     /// Forgets ZIPs of this PC that are not there in full, so that they go up again.
     Error CheckSent() {
         std::vector<RemoteFile> files;
@@ -632,7 +658,7 @@ public:
     /// Notes that the save here is a version that is known already.
     Error Agree(const Item& item, const Decision& decision) {
         auto& base = known.saves[item.id];
-        if (base.contents == item.here.contents && base.vector == decision.vector) {
+        if (base.contents == item.here.contents && base.vector == decision.vector && !base.gone) {
             return {};
         }
         base = {decision.vector, item.here.contents};
@@ -957,6 +983,16 @@ Error StartAgain(const Context& context) {
     return Connect(context, ReadSettings(context.folders.state));
 }
 
+Error NoteDeleted(const Context& context) {
+    return Guarded([&]() -> Error {
+        Session session{context};
+        if (auto error = session.Lock()) {
+            return error;
+        }
+        return session.NoteDeleted();
+    });
+}
+
 Error Check(const Context& context, std::vector<Item>& items, std::optional<u64> title_id) {
     return Guarded([&]() -> Error {
         Session session{context};
@@ -973,6 +1009,9 @@ Error Run(const Context& context, Direction direction, std::vector<Item>& items,
     return Guarded([&]() -> Error {
         Session session{context};
         if (auto error = session.Lock()) {
+            return error;
+        }
+        if (auto error = session.NoteDeleted()) {
             return error;
         }
         if (auto error = session.Open()) {
@@ -1078,11 +1117,7 @@ Error Choose(const Context& context, const Item& chosen_from, const std::string&
                 return error;
             }
         }
-        // From here on the choice holds, even if it can only go up later.
-        if (auto error = session.Settle(item, decision.vector, decision.heads, contents)) {
-            return error;
-        }
-        return session.Send(item);
+        return session.Settle(item, decision.vector, decision.heads, contents);
     });
 }
 
