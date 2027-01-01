@@ -292,6 +292,7 @@ TEST_CASE("A write that still faults after the vectored handler is caught",
 
 TEST_CASE("A section's teardown waits for a fault handler that accepted it",
           "[host_memory_commit]") {
+    const u64 uncommitted = Common::HostMemory::UncommittedGuestBytes();
     auto memory = std::make_unique<Common::HostMemory>(Backing, Virtual);
     u8* const backing = memory->BackingBasePointer();
     REQUIRE(backing != nullptr);
@@ -366,6 +367,8 @@ TEST_CASE("A section's teardown waits for a fault handler that accepted it",
     CHECK(page.State == MEM_RESERVE);
     CHECK(g_handler_resumed.load() == 1);
     CHECK(teardown_done.load() == 2);
+    // What the handler committed meanwhile is counted once.
+    CHECK(Common::HostMemory::UncommittedGuestBytes() == uncommitted);
     // Once the handler let go, the teardown may unmap before the retried store runs: the order
     // above is what the hold guarantees, the store's fate is not.
     if (!written.load()) {

@@ -322,8 +322,9 @@ CommitStats* AddRange(Registration registration) {
 
 /// Unregisters a backing range, once no fault handler holds its view: the caller unmaps it after
 /// this returns. Never called from the handler, which takes no lock and never waits, so a handler
-/// that holds the slot always lets go.
-void RemoveRange(uintptr_t begin) {
+/// that holds the slot always lets go. Returns the bytes that were committed, with those of the last
+/// handler.
+u64 RemoveRange(uintptr_t begin) {
     std::scoped_lock lock{g_backing_ranges_mutex};
     for (auto& range : g_backing_ranges) {
         if (range.begin.load(std::memory_order_relaxed) != begin) {
@@ -350,6 +351,8 @@ void RemoveRange(uintptr_t begin) {
             }
             std::this_thread::yield();
         }
+        const u64 committed = range.stats.load(std::memory_order_relaxed)
+                                  ->committed_bytes.load(std::memory_order_relaxed);
         std::atomic_thread_fence(std::memory_order_release);
         range.begin.store(0, std::memory_order_relaxed);
         range.end.store(0, std::memory_order_relaxed);
@@ -358,7 +361,9 @@ void RemoveRange(uintptr_t begin) {
         range.section.store(nullptr, std::memory_order_relaxed);
         range.stats.store(nullptr, std::memory_order_relaxed);
         range.sequence.store(sequence + 2, std::memory_order_release);
+        return committed;
     }
+    return 0;
 }
 
 uintptr_t FaultPc(const CONTEXT* context) {
@@ -891,13 +896,11 @@ private:
             g_section_bytes.fetch_sub(backing_size, std::memory_order_relaxed);
         }
         if (reserve_only && backing_base) {
+            const u64 committed = RemoveRange(reinterpret_cast<uintptr_t>(backing_base));
             if (stats != &g_untracked_stats) {
-                g_uncommitted_bytes.fetch_sub(
-                    backing_size - stats->committed_bytes.load(std::memory_order_relaxed),
-                    std::memory_order_relaxed);
+                g_uncommitted_bytes.fetch_sub(backing_size - committed, std::memory_order_relaxed);
                 stats = &g_untracked_stats;
             }
-            RemoveRange(reinterpret_cast<uintptr_t>(backing_base));
         }
         if (!placeholders.empty()) {
             for (const auto& placeholder : placeholders) {
