@@ -15,13 +15,11 @@ struct ssl_ctx_st;
 
 namespace FriendPlay {
 
-enum class Route { None, Direct, Turn, WebSocket };
-
 struct Grant {
     std::string party_id;
     std::string admission;
     std::string bearer;
-    bool host{};
+    u16 room_port{};
     bool relay_only{};
 };
 
@@ -49,6 +47,7 @@ struct Offers {
 
 struct Stats {
     Route route{};
+    std::optional<int> ping_ms;
     u64 sent{};
     u64 direct{};
     u64 turn{};
@@ -64,11 +63,14 @@ public:
     struct Hooks {
         std::function<void(const Launch&)> launch;
         std::function<void(EndReason)> failed;
+        std::function<bool(u16)> reserve;
     };
 
     // trusted supplies the certificate roots that already verified the API connection.
     Transport(Grant grant, Service service, ssl_ctx_st* trusted, Hooks hooks);
     ~Transport();
+    static u16 RoomPort();
+    void Stop();
 
     void SetLink(Link link);
     void Refused(bool direct,

@@ -6,7 +6,9 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <string>
+#include <vector>
 
 namespace FriendPlay {
 
@@ -14,6 +16,55 @@ struct Game {
     std::string title_id; // 16 uppercase hexadecimal digits
     std::string version;
     bool operator==(const Game&) const = default;
+};
+
+inline constexpr int MaxPlayers = 8;
+
+enum class Route { None, Direct, Turn, WebSocket };
+
+struct Member {
+    std::string member_id;
+    std::string nickname;
+    bool host{};
+    Route route{};
+    std::optional<int> ping_ms;
+    bool operator==(const Member&) const = default;
+};
+
+struct Lobby {
+    std::string lobby_id;
+    std::string name;
+    std::string description;
+    std::string host;
+    std::string game_name;
+    Game game;
+    int capacity{};
+    int count{};
+    bool has_password{};
+    bool relay_only{};
+    std::string protocol;
+    bool operator==(const Lobby&) const = default;
+};
+
+struct Membership {
+    Lobby lobby;
+    std::string member_id;
+    std::vector<Member> members;
+    bool operator==(const Membership&) const = default;
+};
+
+struct Player {
+    std::string nickname;
+    Game game;
+    std::string password;
+    bool allow_direct{};
+};
+
+struct Room {
+    std::string name;
+    std::string description;
+    std::string game_name;
+    int capacity{};
 };
 
 // Room to open (host) or join (guest) on 127.0.0.1:port.
@@ -30,13 +81,23 @@ enum class EndReason {
     FriendLeft,         // The party ended
     FriendUnreachable,  // Linked, but nothing from the friend arrived on any route
     VersionMismatch,    // "Both players need the same Lichii version"
+    Kicked,
+    Banned,
+    RelayBusy,
+    SessionExpired,
 };
 
 // Called on library threads, one at a time. Queue them to the UI thread and return.
 struct Events {
     std::function<void(const std::string& url)> open_browser;
     std::function<void()> connected;
+    std::function<void(const std::vector<Lobby>&)> listed;
+    std::function<void(const Lobby&)> invite;
+    std::function<void(const Membership&)> updated;
     std::function<void(const Launch&)> launch;
+    std::function<void(const std::string& operation, const std::string& error)> refused;
+    std::function<void(EndReason)> left;
+    std::function<void()> reported;
     std::function<void(EndReason)> ended; // Always the last event, sent exactly once
 };
 
@@ -51,12 +112,10 @@ struct Service {
     std::function<void(Transport&)> test_hook{}; // Tests only: runs about once a second
 };
 
-// One Discord sign-in and at most one party. Connect again by creating a new Session.
+// One Discord sign-in, at most one active lobby at a time.
 class Session {
 public:
-    // Starts signing in. allow_direct shares this player's IP address with the friend; relay-only
-    // applies when either player passes false.
-    Session(Game game, bool allow_direct, Events events, Service service = {});
+    explicit Session(Events events, Service service = {});
 
     // No event runs after this returns. Blocks for a few seconds at most while a party is open, so
     // prefer Disconnect() and wait for ended.
@@ -66,8 +125,15 @@ public:
     Session& operator=(const Session&) = delete;
 
     // None of these block. Calls that don't fit the current state are ignored.
-    void Play();       // After connected: let the player pick Invite to Game in Discord
-    void Ready();      // After launch: the game is attached to the room
+    void List();
+    void Create(Room room, Player player);
+    void Join(std::string lobby_id, Player player);
+    void Leave();
+    void Kick(std::string member_id);
+    void Ban(std::string member_id);
+    void Report(std::string member_id, std::string reason);
+    std::optional<Member> Peer(std::uint16_t port) const;
+    void Ready();      // After launch: the local ENet member has joined
     void Disconnect(); // Any time
 
 private:

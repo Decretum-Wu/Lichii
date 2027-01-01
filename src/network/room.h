@@ -7,8 +7,12 @@
 #pragma once
 
 #include <array>
+#include <cstdint>
+#include <functional>
 #include <memory>
+#include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 #include "common/announce_multiplayer_room.h"
 #include "common/common_types.h"
@@ -114,6 +118,13 @@ public:
 
     using BanList = std::pair<UsernameBanList, IPBanList>;
 
+    struct MembershipPolicy {
+        std::string host_nickname;
+        std::function<std::optional<std::string>(std::uint16_t port, std::string_view nickname)>
+            member_id;
+        std::function<bool(std::string_view)> accept_chat{};
+    };
+
     /**
      * Creates the socket for this room. Will bind to default address if
      * server is empty string.
@@ -124,7 +135,8 @@ public:
                 const u32 max_connections = MaxConcurrentConnections,
                 const std::string& host_username = "", const GameInfo = {},
                 std::unique_ptr<VerifyUser::Backend> verify_backend = nullptr,
-                const BanList& ban_list = {});
+                const BanList& ban_list = {},
+                std::optional<MembershipPolicy> policy = std::nullopt);
 
     /**
      * Sets the verification GUID of the room.

@@ -128,7 +128,7 @@
 
 #include "multiplayer/state.h"
 #ifdef LICHII_FRIENDS
-#include "multiplayer/party_bar.h"
+#include "multiplayer/friend_link.h"
 #endif
 
 // Qt Stuff //
@@ -826,32 +826,6 @@ MainWindow::MainWindow(bool has_broken_vulkan)
     save_manager->Start();
     save_sync->Start();
     SaveRecoveryDialog::Run(this);
-
-#ifdef LICHII_FRIENDS
-    friend_bar = new FriendLink::PartyBar(
-        launcher, [] { return Service::Account::Nextendo::CurrentProfile(*QtCommon::system); },
-        [this](const QString& path) {
-            if (emulation_running || shutdown_game_in_progress ||
-                game_list->IsVerifyingVisibleRows() || !QFileInfo::exists(path)) {
-                return false;
-            }
-            if (!game_list->IsPopulating()) {
-                QtCommon::Content::configureFilesystemProvider(path.toStdString());
-            }
-            const auto file = Core::GetGameFileFromPath(QtCommon::vfs, path.toStdString());
-            const auto loader = Loader::GetLoader(*QtCommon::system, file, 0, 0);
-            u64 id{};
-            return loader && loader->ReadProgramId(id) == Loader::ResultStatus::Success &&
-                   FriendLink::Supported(id, loader->ReadBootVersion(*QtCommon::system));
-        },
-        [this](const QString& path) {
-            BootGame(path, ApplicationAppletParameters(), StartGameType::Normal, BootScanWait::None,
-                     false);
-            return emulation_running;
-        },
-        [this] { ShutdownGame(); });
-    static_cast<QVBoxLayout*>(launcher->layout())->insertWidget(1, friend_bar);
-#endif
 
     if (Settings::values.use_dev_keys.GetValue()) {
         Core::Crypto::KeyManager::Instance().ReloadKeys();
@@ -1719,6 +1693,26 @@ void MainWindow::InitializeWidgets() {
     multiplayer_state = new MultiplayerState(this, game_list->GetModel(), ui->action_Leave_Room,
                                              ui->action_Show_Room, *QtCommon::system);
     multiplayer_state->setVisible(false);
+#ifdef LICHII_FRIENDS
+    friend_link = new FriendLink::Controller(
+        this, game_list,
+        [this] {
+            return emulation_running || shutdown_game_in_progress || close_pending ||
+                   boot_in_progress || game_list->IsVerifyingVisibleRows();
+        },
+        [this](const QString& path) {
+            BootGame(path, ApplicationAppletParameters(), StartGameType::Normal, BootScanWait::None,
+                     false);
+            return emulation_running;
+        });
+    multiplayer_state->SetFriendLink(friend_link);
+    ui->menu_Multiplayer->insertActions(ui->action_View_Lobby,
+                                        {ui->action_Friend_Lobbies, ui->action_Friend_Create});
+    ui->menu_Multiplayer->insertSeparator(ui->action_View_Lobby);
+    connect(ui->action_Friend_Lobbies, &QAction::triggered, this, [this] { friend_link->Open(); });
+    connect(ui->action_Friend_Create, &QAction::triggered, this,
+            [this] { friend_link->Open(true); });
+#endif
 
     ingame_bar = new Spotlight::InGameBar(this);
     setStatusBar(ingame_bar);
@@ -3590,7 +3584,11 @@ u64 FirmwareAppletAt(const QString& filename) {
 void MainWindow::BootGame(const QString& filename, Service::AM::FrontendAppletParameters params,
                           StartGameType type, BootScanWait scan_wait, bool offer_flyhigh) {
 #ifdef LICHII_FRIENDS
-    const bool friend_launch = friend_bar && friend_bar->Launching();
+    const bool friend_launch = friend_link && friend_link->Starting();
+    if (!friend_launch && friend_link && friend_link->OwnsRoom()) {
+        friend_link->Open();
+        return;
+    }
 #endif
     if (shutdown_game_in_progress) {
         return;
@@ -3885,8 +3883,9 @@ void MainWindow::BootGame(const QString& filename, Service::AM::FrontendAppletPa
         return;
     }
 #ifdef LICHII_FRIENDS
-    if (friend_launch &&
-        (!loader || !friend_bar->Join(title_id, loader->ReadBootVersion(*QtCommon::system)))) {
+    if ((friend_launch &&
+         (!loader || !friend_link->Matches(title_id, loader->ReadBootVersion(*QtCommon::system)))) ||
+        (!friend_launch && friend_link && friend_link->OwnsRoom())) {
         bug_reporter->ClearGame();
         return;
     }
@@ -4374,8 +4373,8 @@ void MainWindow::OnEmulationStopped() {
 
     emulation_running = false;
 #ifdef LICHII_FRIENDS
-    if (friend_bar) {
-        friend_bar->GameStopped();
+    if (friend_link && !close_pending) {
+        friend_link->GameStopped();
     }
 #endif
     if (next_start_fullscreen) {
@@ -9700,6 +9699,9 @@ void MainWindow::closeEvent(QCloseEvent* event) {
 
     bug_reporter->Close();
     render_window->close();
+#ifdef LICHII_FRIENDS
+    friend_link->Close();
+#endif
     multiplayer_state->Close();
     QtCommon::system->HIDCore().UnloadInputDevices();
     Network::Shutdown();
@@ -9833,7 +9835,7 @@ static QPalette LichiiPalette() {
 }
 
 void MainWindow::UpdateMenuIcons() {
-    const std::array<std::pair<QAction*, const char*>, 59> icons{{
+    const std::array<std::pair<QAction*, const char*>, 61> icons{{
         {ui->action_Install_File_NAND, "download"},
         {ui->action_Load_File, "file"},
         {ui->action_Load_Folder, "folder"},
@@ -9856,6 +9858,8 @@ void MainWindow::UpdateMenuIcons() {
         {ui->menu_View_Debugging->menuAction(), "bug"},
         {ui->menu_Game_List_Mode->menuAction(), "grid"},
         {ui->menuGame_Icon_Size->menuAction(), "image"},
+        {ui->action_Friend_Lobbies, "users"},
+        {ui->action_Friend_Create, "plus"},
         {ui->action_View_Lobby, "search"},
         {ui->action_Start_Room, "plus"},
         {ui->action_Connect_To_Room, "link"},

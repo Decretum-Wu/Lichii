@@ -287,6 +287,7 @@ QList<QStandardItem*> MakeGameListEntry(const Scan::Row& row,
         FormatGameName(row.path.toStdString()), icon,
         custom_title.empty() ? row.name : QString::fromStdString(custom_title), row.file_type,
         row.program_id, play_time, row.version);
+    path_item->setData(row.name, GameListItemPath::OriginalTitleRole);
     if (missing_keys) {
         path_item->setData(
             translate("%1\nDump current keys from your own console and install them with "
