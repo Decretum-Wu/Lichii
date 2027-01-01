@@ -291,3 +291,36 @@ TEST_CASE("The Area filter averages the pixels it covers", "[video_core][vulkan]
     CHECK(low == 120);
     CHECK(high == 120);
 }
+
+TEST_CASE("FSR samples the image produced by antialiasing at its actual size",
+          "[video_core][vulkan][window_filter]") {
+    const auto previous = Settings::values.resolution_setup.GetValue();
+    const auto info = Settings::values.resolution_info;
+    SCOPE_EXIT {
+        Settings::values.resolution_setup.SetValue(previous);
+        Settings::values.resolution_info = info;
+    };
+    Settings::values.resolution_setup.SetValue(Settings::ResolutionSetup::Res2X);
+    Presenter presenter;
+    const auto filter = GENERATE(ScalingFilter::Fsr, ScalingFilter::Fsr3);
+    const auto aa = GENERATE(Settings::AntiAliasing::Fxaa, Settings::AntiAliasing::Smaa);
+    CAPTURE(filter, aa);
+    Settings::values.anti_aliasing.SetValue(aa);
+    const Picture board = Draw(96, 64, [](u32 x, u32 y) {
+        return Grey((x / 2 + y / 2) % 2 == 0 ? 255 : 0);
+    });
+    for (const u32 cell : {3U, 6U}) {
+        CAPTURE(cell);
+        const Picture shown =
+            presenter.Show(board, filter, board.width / 2 * cell, board.height / 2 * cell);
+        int wrong = 0;
+        for (u32 y = 1; y + 1 < board.height / 2; ++y) {
+            for (u32 x = 1; x + 1 < board.width / 2; ++x) {
+                const u32 center = (cell * y + cell / 2) * shown.width + cell * x + cell / 2;
+                const bool light = shown.pixels[center * 4 + 1] >= 128;
+                wrong += light != ((x + y) % 2 == 0);
+            }
+        }
+        CHECK(wrong == 0);
+    }
+}

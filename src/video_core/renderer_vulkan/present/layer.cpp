@@ -205,14 +205,22 @@ bool Layer::ConfigureDraw(const Device& device, PresentPushConstants* out_push_c
                           &source_image_view);
     }
 
+    VkExtent2D render_extent{scaled_width, scaled_height};
     const bool already_upscaled = texture_info && texture_info->already_upscaled;
     // FXAA or SMAA on top of NVIDIA DLSS's image only blurs it.
     const bool anti_aliased = already_upscaled || (texture_info && texture_info->anti_aliased);
     if (!anti_aliased && !hdr_output) {
+        const auto draw_aa = [&](auto& pass) {
+            const VkImage input = source_image;
+            pass.Draw(device, scheduler, image_index, &source_image, &source_image_view);
+            if (source_image != input) {
+                render_extent = pass.Extent();
+            }
+        };
         if (auto* fxaa = std::get_if<FXAA>(&anti_alias)) {
-            fxaa->Draw(device, scheduler, image_index, &source_image, &source_image_view);
+            draw_aa(*fxaa);
         } else if (auto* smaa = std::get_if<SMAA>(&anti_alias)) {
-            smaa->Draw(device, scheduler, image_index, &source_image, &source_image_view);
+            draw_aa(*smaa);
         }
     }
 
@@ -223,10 +231,6 @@ bool Layer::ConfigureDraw(const Device& device, PresentPushConstants* out_push_c
 #endif
 
     auto crop_rect = Tegra::NormalizeCrop(framebuffer, texture_width, texture_height);
-    const VkExtent2D render_extent{
-        .width = scaled_width,
-        .height = scaled_height,
-    };
 
     const bool has_fsr =
         std::holds_alternative<FSR>(sr_filter) || std::holds_alternative<FSR3>(sr_filter);
@@ -235,7 +239,7 @@ bool Layer::ConfigureDraw(const Device& device, PresentPushConstants* out_push_c
 
     if (reduce && !std::exchange(reduce_logged, true)) {
         LOG_INFO(Render_Vulkan, "FSR 1 left out: a {}x{} picture (crop {:.3f}x{:.3f}) shown at {}x{}",
-                 scaled_width, scaled_height, std::abs(crop_rect.right - crop_rect.left),
+                 render_extent.width, render_extent.height, std::abs(crop_rect.right - crop_rect.left),
                  std::abs(crop_rect.bottom - crop_rect.top), layout.screen.GetWidth(),
                  layout.screen.GetHeight());
     }
