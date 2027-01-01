@@ -132,18 +132,29 @@ void AutoAssignController(Core::HID::HIDCore& hid_core,
         return false;
     };
 
-    const bool saved_connected = std::ranges::any_of(controllers, [&](const auto& device) {
-        return std::ranges::any_of(player.buttons, [&](const auto& button) {
-            return MatchesDevice(button, device);
-        });
+    const auto names_one = [](const std::string& input) {
+        return IsConnectedControllerEngine(Common::ParamPackage{input}.Get("engine", ""));
+    };
+    // The buttons say which controller is the saved one. Without any, a stick or motion binding
+    // does, and that controller still has to be given the buttons below.
+    const bool buttons_name_one = std::ranges::any_of(player.buttons, names_one);
+    const auto saved = std::ranges::find_if(controllers, [&](const auto& device) {
+        if (!buttons_name_one) {
+            return PlayerUsesDevice(player, device);
+        }
+        return std::ranges::any_of(
+            player.buttons, [&](const auto& button) { return MatchesDevice(button, device); });
     });
+    const bool saved_connected = saved != controllers.end();
 
     if (saved_connected) {
-        if (controller->HasTemporaryInputParams()) {
+        if (controller->HasTemporaryInputParams() && !ControllerUsesDevice(*controller, *saved)) {
             controller->RestoreSavedInputParams();
             LOG_INFO(Frontend, "Restored saved assignment for {}", player_name);
         }
-        return;
+        if (buttons_name_one) {
+            return;
+        }
     }
 
     if (controller->HasTemporaryInputParams()) {
@@ -159,10 +170,10 @@ void AutoAssignController(Core::HID::HIDCore& hid_core,
     }
 
     // Leave the choice to the user when more than one controller is connected.
-    if (controllers.size() != 1) {
+    if (!saved_connected && controllers.size() != 1) {
         return;
     }
-    const auto& device = controllers.front();
+    const auto& device = saved_connected ? *saved : controllers.front();
     if (is_used_by_other(device)) {
         return;
     }
@@ -218,10 +229,7 @@ void AutoAssignController(Core::HID::HIDCore& hid_core,
         new_motions[slot] = std::move(param);
     }
 
-    const auto names_one = [](const std::string& input) {
-        return IsConnectedControllerEngine(Common::ParamPackage{input}.Get("engine", ""));
-    };
-    const bool names_controller = std::ranges::any_of(player.buttons, names_one) ||
+    const bool names_controller = buttons_name_one ||
                                   std::ranges::any_of(player.analogs, names_one) ||
                                   std::ranges::any_of(player.motions, names_one);
     if (!names_controller) {

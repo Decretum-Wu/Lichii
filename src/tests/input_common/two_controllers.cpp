@@ -469,16 +469,36 @@ TEST_CASE("The only controller is saved when the mapping names none", "[input_co
     CHECK(saved.Get("guid", "") == pad.Device().Get("guid", ""));
 }
 
-TEST_CASE("A stick on an absent controller keeps its saved mapping", "[input_common]") {
+TEST_CASE("A controller named only by a stick comes back when it reconnects", "[input_common]") {
     Setup setup;
-    const VirtualPad pad{setup.input, 1};
+    auto first = std::make_unique<VirtualPad>(setup.input, 1);
+    const VirtualPad second{setup.input, 2};
+    setup.Give(NpadIdType::Player1, *first);
     setup.players[1].connected = false;
     setup.players[0].buttons.fill("engine:any");
-    setup.players[0].analogs[0] = "engine:sdl,guid:000000000000000000000000000000ff,port:0";
     const auto saved_p1 = setup.Saved(NpadIdType::Player1);
+
+    first.reset();
     setup.AutoAssign();
-    CHECK(setup.LiveUsesPad(NpadIdType::Player1, pad));
+    CHECK(setup.LiveUsesPad(NpadIdType::Player1, second));
     setup.CheckSavedUnchanged(NpadIdType::Player1, saved_p1);
+
+    first = std::make_unique<VirtualPad>(setup.input, 1);
+    for (int scan = 0; scan < 2; ++scan) {
+        setup.AutoAssign();
+        CHECK(setup.LiveUsesPad(NpadIdType::Player1, *first));
+        CHECK_FALSE(setup.LiveUsesPad(NpadIdType::Player1, second));
+        first->HoldA(true);
+        CHECK(setup.HoldsA(NpadIdType::Player1));
+        first->HoldA(false);
+        first->HoldLeftStick(true);
+        CHECK(setup.system.HIDCore()
+                  .GetEmulatedController(NpadIdType::Player1)
+                  ->GetSticks()
+                  .left.x > 0);
+        first->HoldLeftStick(false);
+        setup.CheckSavedUnchanged(NpadIdType::Player1, saved_p1);
+    }
 }
 
 TEST_CASE("A valid manual controller is not replaced by a second connected pad",
