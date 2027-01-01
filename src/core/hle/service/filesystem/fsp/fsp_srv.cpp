@@ -223,8 +223,8 @@ Result FSP_SRV::OpenFileSystemWithPatch(OutInterface<IFileSystem> out_interface,
     constexpr auto manual_type = FileSys::ContentRecordType::HtmlDocument;
     // The first source with a manual that can be read. ExtractRomFS gives an empty directory for
     // no file at all.
-    const auto extract = [](const FileSys::VirtualFile& romfs) {
-        return romfs != nullptr ? FileSys::ExtractRomFS(romfs) : nullptr;
+    const auto extract = [](const FileSys::VirtualFile& file) {
+        return file != nullptr ? FileSys::ExtractRomFS(file) : nullptr;
     };
     auto extracted_romfs = extract(romfs_controller->OpenPatchedRomFS(open_program_id, manual_type));
     const bool is_add_on = (open_program_id & FileSys::AOC_TITLE_ID_OFFSET) != 0;
