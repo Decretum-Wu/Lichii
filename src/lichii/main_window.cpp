@@ -1698,7 +1698,8 @@ void MainWindow::InitializeWidgets() {
         this, game_list,
         [this] {
             return emulation_running || shutdown_game_in_progress || close_pending ||
-                   boot_in_progress || game_list->IsVerifyingVisibleRows();
+                   boot_in_progress || game_list->IsVerifyingVisibleRows() ||
+                   multiplayer_state->IsJoiningRoom();
         },
         [this](const QString& path) {
             BootGame(path, ApplicationAppletParameters(), StartGameType::Normal, BootScanWait::None,

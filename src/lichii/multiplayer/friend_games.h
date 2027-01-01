@@ -63,6 +63,7 @@ inline LocalPlay GameMode(const FriendPlay::Game& game) {
                                             "Wireless Play → 1P → Create Room or join host"),
                 (id == 0x0100152000022000ULL &&
                  (game.version == "4.0.1" || game.version == "1.4.0")) ||
+                    (id == 0x0400152000022000ULL && game.version == "4.0.1") ||
                     (id == 0x0400C3F00006E000ULL && game.version == "1.9.0")};
     case 0x010019401051C000ULL:
         return {
@@ -137,7 +138,7 @@ inline LocalPlay GameMode(const FriendPlay::Game& game) {
         return {4, QCoreApplication::translate("FakeOnline", "Hideout radio → Local Play"), false};
     case 0x040077201BE50000ULL:
         return {8, QCoreApplication::translate("FakeOnline", "Connect → Local Play → Host or Join"),
-                false};
+                game.version == "1.3.3"};
     case 0x04008A90274EC000ULL:
         return {8, QCoreApplication::translate("FakeOnline", "Local Network"), false};
     case 0x04009360204A8000ULL:
@@ -148,7 +149,7 @@ inline LocalPlay GameMode(const FriendPlay::Game& game) {
     case 0x0400D4201C6EA000ULL:
         return {4,
                 QCoreApplication::translate("FakeOnline", "Local Play → Create Room or join host"),
-                false};
+                game.version == "5.0.0"};
     default:
         return {FriendPlay::MaxPlayers,
                 QCoreApplication::translate(

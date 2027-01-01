@@ -18,6 +18,7 @@
 #include "common/net/broken_pipe.h"
 #ifdef LICHII_FRIENDS
 #include "common/scm_rev.h"
+#include "friend_play/session.h"
 #endif
 #include "core/launch_params.h"
 #include "frontend_common/settings_transfer.h"
@@ -228,6 +229,15 @@ static void ShowRecoveryFailure(int argc, char* argv[]) {
 }
 
 int main(int argc, char* argv[]) {
+#ifdef LICHII_FRIENDS
+    if (argc == 2 && std::string_view{argv[1]} == "--check-lobby-service") {
+        Common::Net::IgnoreBrokenPipes();
+        const bool ready = FriendPlay::CheckLobbyService();
+        PrintInformation(ready ? "Fake Online P2P: lobby list requires sign-in (HTTP 401).\n"
+                               : "Fake Online P2P: lobby service check failed.\n");
+        return ready ? EXIT_SUCCESS : EXIT_FAILURE;
+    }
+#endif
     if (PrintInformationRequested(argc, argv)) {
         return 0;
     }

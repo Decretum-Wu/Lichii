@@ -331,7 +331,9 @@ std::pair<s32, Errno> ProxySocket::ReceivePacket(int flags, std::span<u8> messag
 
     const std::span<const u8> unread = std::span{packet.data}.subspan(front_read_offset);
     const std::size_t read_bytes = (std::min)(unread.size(), max_length);
-    std::memcpy(message.data(), unread.data(), read_bytes);
+    if (read_bytes != 0) {
+        std::memcpy(message.data(), unread.data(), read_bytes);
+    }
 
     // Unlike a stream's, the part of a datagram that does not fit is never read: report it.
     if (socket_type != Type::STREAM && read_bytes < unread.size()) {

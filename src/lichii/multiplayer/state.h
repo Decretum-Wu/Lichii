@@ -41,6 +41,9 @@ public:
     ~MultiplayerState();
 #ifdef LICHII_FRIENDS
     void SetFriendLink(FriendLink::Controller* controller);
+    bool IsJoiningRoom() const {
+        return room_join.Busy();
+    }
 #endif
 
     /**
