@@ -69,25 +69,23 @@ void DescribeAliasRegion(std::string& out, KProcess& process) {
 
 } // Anonymous namespace
 
+Nx2MemoryTrace::Nx2MemoryTrace(bool enabled_) : enabled{enabled_} {}
+
 void Nx2MemoryTrace::AddRequest(Request request, u64 address, u64 size, Result result) {
+    if (!enabled) {
+        return;
+    }
     std::scoped_lock lock{mutex};
     requests[requests_made++ % RequestsKept] = {request, address, size, result.raw};
 }
 
-bool Nx2MemoryTrace::CountNullWrite() {
-    std::scoped_lock lock{mutex};
-    return null_writes++ == 0;
-}
-
 void Nx2MemoryTrace::KeepNullWrite(KProcess& process, u64 address, size_t size,
                                    const Svc::ThreadContext& context) {
-    auto frames = Core::WalkBacktrace(&process, context);
-    std::scoped_lock lock{mutex};
     null_write = {
         .address = address,
         .size = size,
         .context = context,
-        .frames = std::move(frames),
+        .frames = Core::WalkBacktrace(&process, context),
         .requests = LastRequests(),
         .requests_made = requests_made,
     };
@@ -140,6 +138,8 @@ std::string Nx2MemoryTrace::Describe(KProcess& process) const {
         fmt::format_to(std::back_inserter(out), "  x{}={:#x}{}", i, kept.context.r[i],
                        i % 4 == 3 || i + 1 == kept.context.r.size() ? "\n" : "");
     }
+    fmt::format_to(std::back_inserter(out), "  fp={:#x}  lr={:#x}  sp={:#x}  pc={:#x}\n",
+                   kept.context.fp, kept.context.lr, kept.context.sp, kept.context.pc);
     out += "Backtrace of the write\n";
     for (const auto& frame : Core::SymbolicateBacktrace(&process, kept.frames)) {
         fmt::format_to(std::back_inserter(out), "  {}+{:#x} {}\n", frame.module, frame.offset,
