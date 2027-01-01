@@ -227,8 +227,9 @@ private slots:
         const std::string owner{"00112233445566778899AABBCCDDEEFF"};
         const std::string other{"FFEEDDCCBBAA99887766554433221100"};
         constexpr u64 Base = 0x0400F2C0115B6000;
-        const auto find = [&](std::optional<u64> in_library = Base | 1) {
-            return FindSaveOf(root, Base, owner, in_library);
+        const auto find = [&](bool in_library = true) {
+            return FindSaveOf(root, Base, owner,
+                              in_library ? std::optional<u64>{Base | 1} : std::nullopt);
         };
         const auto make = [&root](u64 title, const std::string& whose, bool used) {
             const auto save =
@@ -240,7 +241,7 @@ private slots:
         };
         // Without a save, it goes where the game looks for it.
         QCOMPARE(find().title_id, Base | 1);
-        QCOMPARE(find({}).title_id, Base);
+        QCOMPARE(find(false).title_id, Base);
 
         make(Base, other, true);
         make(Base + 0x1000, owner, true);

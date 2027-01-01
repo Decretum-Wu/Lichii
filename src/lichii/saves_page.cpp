@@ -123,8 +123,9 @@ QString SizeAndFiles(u64 size, u32 files) {
 /// A save in the list, or something else to choose from. The whole row can be clicked.
 class SaveRow final : public QAbstractButton {
 public:
-    SaveRow(const QString& name_, const QString& about_, const QPixmap& picture_, bool first_)
-        : name{name_}, first{first_}, scale{1.0}, picture{picture_}, about{about_} {
+    SaveRow(const QString& name_, const QString& about_, const QPixmap& picture_, bool first_,
+            qreal scale_)
+        : name{name_}, first{first_}, scale{scale_}, picture{picture_}, about{about_} {
         SetUp(QStringLiteral("%1. %2").arg(name, about));
     }
 
@@ -338,6 +339,7 @@ struct Choice {
 /// Shows a list to choose from, with a search if it is long. Returns the index, or -1.
 int Pick(QWidget* parent, Question question, const std::vector<Choice>& choices) {
     constexpr int VisibleRows = 6;
+    const qreal scale = PictureScale(parent->window());
     auto* const content = Plain(new QWidget);
     auto* const column = new QVBoxLayout(content);
     column->setContentsMargins(0, 0, 0, 0);
@@ -350,7 +352,7 @@ int Pick(QWidget* parent, Question question, const std::vector<Choice>& choices)
     std::vector<SaveRow*> buttons;
     for (const auto& choice : choices) {
         const int index = static_cast<int>(buttons.size());
-        auto* const row = new SaveRow(choice.name, choice.about, choice.picture, index == 0);
+        auto* const row = new SaveRow(choice.name, choice.about, choice.picture, index == 0, scale);
         QObject::connect(row, &QAbstractButton::clicked, content, [content, &picked, index] {
             picked = index;
             static_cast<QDialog*>(content->window())->accept();
@@ -382,7 +384,8 @@ int Pick(QWidget* parent, Question question, const std::vector<Choice>& choices)
     scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
     scroll->setWidget(list);
     Plain(scroll->viewport());
-    scroll->setFixedHeight(std::min(static_cast<int>(buttons.size()), VisibleRows) * RowHeight);
+    scroll->setFixedHeight(std::min(static_cast<int>(buttons.size()), VisibleRows) *
+                           qRound(RowHeight * scale));
     auto* const group = MakeGroup();
     RowsOf(group)->addWidget(scroll);
     column->addWidget(group);
@@ -1067,7 +1070,10 @@ void SavesList::ReadIncoming(const Console::Found& found) {
             } else if (Ask(this, {.icon = QStringLiteral("warning-circle"),
                                   .tint = Color::Warning(),
                                   .title = tr("Lichii can't use this backup"),
-                                  .text = SaveManager::Explain(*error),
+                                  .text = error->code == ErrorCode::Damaged
+                                              ? tr("It is damaged or has a password. Copy it from "
+                                                   "the card again, or choose another backup.")
+                                              : SaveManager::Explain(*error),
                                   .safe = tr("None of your saves changed."),
                                   .choices = {tr("Choose again"), tr("Cancel")}}) == 0) {
                 BringIn();
@@ -1120,8 +1126,9 @@ void SavesList::ChooseGame(const Incoming& backup) {
         const int index =
             Pick(this,
                  {.title = tr("Which game is this save from?"),
-                  .text = tr("%1 doesn't say. With the wrong game, the save doesn't work.")
-                              .arg(PathText(from.path))},
+                  .text = tr("“%1” doesn't say. With the wrong game, the save doesn't work.")
+                              .arg(QString::fromStdString(
+                                  Common::FS::PathToUTF8String(from.path.filename())))},
                  choices);
         if (index < 0) {
             return;
@@ -1900,18 +1907,16 @@ void SaveDetails::ChooseCopyFolder() {
         [this, copy](const Outcome&) {
             const auto& error = copy->error;
             if (copy->target.folder.empty()) {
-                if (Ask(this,
-                        {.icon = QStringLiteral("info"),
-                         .tint = Color::Info(),
-                         .title = tr("Make a backup in JKSV first"),
-                         .text = tr("JKSV has no folder for %1 on this card yet. Put the card "
-                                    "in your Switch, open JKSV and back up the save of this "
-                                    "game. Then try again.")
-                                     .arg(name),
-                         .safe = tr("You also need that backup to go back to the save that is "
-                                    "on your Switch now."),
-                         .choices = {tr("Choose again"), tr("Cancel")},
-                         .width = 480}) == 0) {
+                if (Ask(this, {.icon = QStringLiteral("info"),
+                               .tint = Color::Info(),
+                               .title = tr("Make a backup in JKSV first"),
+                               .text = tr("JKSV has no folder for %1 on this card yet. Put the "
+                                          "card in your Switch, open JKSV and back up the save of "
+                                          "this game. Then try again. With that backup you can "
+                                          "also go back to the save that is on your Switch now.")
+                                           .arg(name),
+                               .choices = {tr("Choose again"), tr("Cancel")},
+                               .width = 480}) == 0) {
                     ChooseCopyFolder();
                 }
                 return;
