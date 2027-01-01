@@ -471,11 +471,30 @@ void GameList::PlaySingleResult() {
 }
 
 void GameList::ShowSelectedGameMenu(const QPoint& position) {
-    if (IsVerifyingVisibleRows()) {
-        return;
-    }
     const auto game = SelectedGame();
     if (!game.isValid()) {
+        return;
+    }
+    if (IsVerifyingVisibleRows()) {
+        pending_context_menu = position;
+        pending_context_menu_path = game.data(GameListItemPath::FullPathRole).toString();
+        if (!pending_context_menu_connection) {
+            pending_context_menu_connection =
+                connect(this, &GameList::PopulatingCompleted, this, [this] {
+                    if (!pending_context_menu) {
+                        return;
+                    }
+                    const QPoint pending_position = *pending_context_menu;
+                    pending_context_menu.reset();
+                    const QString pending_path = std::exchange(pending_context_menu_path, {});
+                    const auto current = SelectedGame();
+                    if (!current.isValid() ||
+                        current.data(GameListItemPath::FullPathRole).toString() != pending_path) {
+                        return;
+                    }
+                    ShowSelectedGameMenu(pending_position);
+                }, Qt::SingleShotConnection);
+        }
         return;
     }
     Spotlight::Menu menu(this);
@@ -536,7 +555,24 @@ bool GameList::IsScanEnabled() const {
 }
 
 void GameList::SetScanEnabled(bool enabled, bool stop_worker) {
+    if (!enabled) {
+        CancelPendingContextMenu();
+    }
     item_model->SetScanEnabled(enabled, stop_worker);
+}
+
+std::function<void()> GameList::PauseScanAndWait() {
+    CancelPendingContextMenu();
+    return item_model->PauseScanAndWait();
+}
+
+void GameList::CancelPendingContextMenu() {
+    pending_context_menu.reset();
+    pending_context_menu_path.clear();
+    if (pending_context_menu_connection) {
+        disconnect(pending_context_menu_connection);
+        pending_context_menu_connection = {};
+    }
 }
 
 void GameList::SaveInterfaceLayout() {
@@ -1208,13 +1244,16 @@ void GameList::AddGamePopup(Spotlight::Menu& context_menu, u64 program_id, const
     QAction* start_game_global = custom_setup->addAction(tr("Play with global settings"));
     context_menu.addSeparator();
     QAction* properties = add(context_menu, tr("Game settings\tCtrl+E"), u"gear-six");
+    QAction* saves = add(context_menu, tr("Saves"), u"floppy-disk");
+    saves->setVisible(program_id != 0);
+    connect(saves, &QAction::triggered, this,
+            [this, program_id, path] { emit OpenGameSavesRequested(program_id, path); });
     QAction* mods = add(context_menu, tr("Mods and cheats"), u"puzzle-piece");
     mods->setVisible(program_id != 0);
     connect(mods, &QAction::triggered, this,
             [this, program_id, path] { emit OpenGameModsRequested(program_id, path); });
     QMenu* open_folder = group(context_menu, tr("Open folder"), u"folder-open");
     open_folder->menuAction()->setVisible(program_id != 0);
-    QAction* open_save_location = open_folder->addAction(tr("Save data"));
     QAction* open_mod_location = open_folder->addAction(tr("Mods"));
     QAction* open_transferable_shader_cache =
         open_folder->addAction(tr("Transferable pipeline cache"));
@@ -1347,7 +1386,6 @@ void GameList::AddGamePopup(Spotlight::Menu& context_menu, u64 program_id, const
     favorite->setVisible(program_id != 0);
     favorite->setCheckable(true);
     favorite->setChecked(UISettings::values.favorited_ids.contains(program_id));
-    open_save_location->setVisible(program_id != 0);
     open_mod_location->setVisible(program_id != 0);
     open_transferable_shader_cache->setVisible(program_id != 0);
     prepare_shaders->setVisible(program_id != 0);
@@ -1359,9 +1397,6 @@ void GameList::AddGamePopup(Spotlight::Menu& context_menu, u64 program_id, const
 
     connect(favorite, &QAction::triggered, this,
             [this, program_id]() { ToggleFavorite(program_id); });
-    connect(open_save_location, &QAction::triggered, this, [this, program_id, path]() {
-        emit OpenFolderRequested(program_id, GameListOpenTarget::SaveData, path);
-    });
     connect(start_game, &QAction::triggered, this,
             [this, path]() { emit BootGame(QString::fromStdString(path), StartGameType::Normal); });
     connect(start_game_global, &QAction::triggered, this,
