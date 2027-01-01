@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <map>
+#include <set>
 #include <utility>
 
 #include <QAbstractButton>
@@ -1157,14 +1158,10 @@ void SavesList::ChooseProfile(const Incoming& backup, u64 title_id, bool shared)
     if (shared) {
         owners = {{std::string(32, '0'), {}}};
     }
-    std::optional<u64> in_library;
+    std::set<u64> library;
     if (const auto& list = SaveManager::Instance()->list_library) {
         for (const auto& [id, game] : list()) {
-            // The games of a collection differ only in the end of their ids.
-            if (id == title_id ||
-                (!in_library && Files::BaseTitle(id) == Files::BaseTitle(title_id))) {
-                in_library = id;
-            }
+            library.insert(id);
         }
     }
     const auto states = std::make_shared<std::vector<SaveState>>();
@@ -1172,7 +1169,7 @@ void SavesList::ChooseProfile(const Incoming& backup, u64 title_id, bool shared)
         tr("Reading your saves…"),
         [=, root = SaveRoot(), folders = SaveManager::Folders()] {
             for (const auto& owner : owners) {
-                const auto key = FindSaveOf(root, title_id, owner.owner, in_library);
+                const auto key = FindSaveOf(root, title_id, owner.owner, library);
                 const auto path = Files::FindSave(root, key);
                 std::error_code ec;
                 states->push_back(ReadState(folders, {key, path}, fs::exists(path, ec)));

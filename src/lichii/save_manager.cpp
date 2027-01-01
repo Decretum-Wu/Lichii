@@ -94,15 +94,20 @@ std::vector<SaveState> ReadSaves(const Backups::Folders& folders, const fs::path
 }
 
 Backups::SaveKey FindSaveOf(const fs::path& save_root, u64 title_id, const std::string& owner,
-                            std::optional<u64> in_library) {
-    Backups::SaveKey best{in_library.value_or(title_id), owner};
-    if (in_library == title_id) {
-        return best;
+                            const std::set<u64>& library) {
+    const u64 base = Files::BaseTitle(title_id);
+    std::optional<u64> in_library;
+    if (library.contains(title_id)) {
+        in_library = title_id;
+    } else if (const auto it = library.lower_bound(base);
+               it != library.end() && Files::BaseTitle(*it) == base) {
+        in_library = *it;
     }
+    Backups::SaveKey best{in_library.value_or(title_id), owner};
     int best_rank = 0;
     for (const auto& save : Files::FindSaves(save_root)) {
-        if (save.key.owner != owner ||
-            Files::BaseTitle(save.key.title_id) != Files::BaseTitle(title_id)) {
+        if (save.key.owner != owner || Files::BaseTitle(save.key.title_id) != base ||
+            (save.key.title_id != in_library && library.contains(save.key.title_id))) {
             continue;
         }
         // The game can have made an empty one under its other id.
