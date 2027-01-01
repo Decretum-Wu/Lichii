@@ -831,11 +831,11 @@ void SaveSyncPage::SignIn(const Sync::Settings& next) {
             return;
         }
         self->KeepPassword(next, [](const Sync::Settings& kept) {
-            auto* const manager = SaveSyncManager::Instance();
+            auto* const syncs = SaveSyncManager::Instance();
             // The player can have turned syncing off or changed something else meanwhile.
-            auto now = manager->Current();
+            auto now = syncs->Current();
             if (!now.on) {
-                manager->ForgetPassword(kept);
+                syncs->ForgetPassword(kept);
                 return;
             }
             if (now.kind != kept.kind || now.address != kept.address) {
@@ -844,8 +844,8 @@ void SaveSyncPage::SignIn(const Sync::Settings& next) {
             now.user = kept.user;
             now.password_in_file = kept.password_in_file;
             now.rclone_locked = kept.rclone_locked;
-            manager->ChangeSettings(now);
-            manager->Sync(Sync::Direction::Both);
+            syncs->ChangeSettings(now);
+            syncs->Sync(Sync::Direction::Both);
         });
     });
 }
