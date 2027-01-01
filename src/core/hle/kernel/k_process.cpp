@@ -523,6 +523,7 @@ void KProcess::FinishTermination(KernelCore& kernel) {
             KScopedSchedulerLock sl(kernel);
             this->ChangeState(kernel, State::Terminated);
         }
+        Common::Nx2Activity::EndDebuggerWait(m_process_id);
 
         // Close.
         this->Close(kernel);

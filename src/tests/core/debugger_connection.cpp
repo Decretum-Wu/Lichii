@@ -245,7 +245,14 @@ TEST_CASE("A game waits for a debugger from its start until one lets it run", "[
     Common::Nx2Activity::BeginSession("Another test game");
     CHECK_FALSE(WaitsForDebugger());
 
-    // No core runs here, so the game's thread can't end: the kernel goes away with it.
+    // A process that ends waits no more. No core runs here to end its thread, so that thread ends
+    // the process, which doesn't wait for it.
+    Common::Nx2Activity::BeginDebuggerWait(process->GetProcessId());
+    kernel.SetCurrentEmuThread(&process->GetThreadList().front());
+    CHECK(process->Terminate(kernel).IsSuccess());
+    kernel.SetCurrentEmuThread(&host);
+    CHECK_FALSE(WaitsForDebugger());
+
     kernel.RemoveProcess(process);
     process->Close(kernel);
     system.CoreTiming().ClearPendingEvents();

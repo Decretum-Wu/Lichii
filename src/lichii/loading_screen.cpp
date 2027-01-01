@@ -564,12 +564,17 @@ void LoadingScreen::paintEvent(QPaintEvent*) {
                 ? tr("The game waits for a debugger because GDB stub is on. To play, cancel and "
                      "turn it off in Settings, under Diagnostics.")
                 : tr("The game waits for a debugger because Lichii was started with --debug.");
-        painter.drawPixmap(QPointF{0, 312}, IconPixmap(u"warning-circle", 16, Color::Warning(),
-                                                       devicePixelRatioF() * scale));
         painter.setFont(Font(13, 600));
         painter.setPen(Color::WarningText());
-        painter.drawText(QRect{24, 311, std::min(440, available) - 24, 80}, Qt::TextWordWrap,
-                         reason);
+        QRect area{24, 311, std::min(440, available) - 24, 200};
+        area.setHeight(painter.fontMetrics().boundingRect(area, Qt::TextWordWrap, reason).height());
+        // A low window has no room for every line this far down.
+        const int bottom = painter.transform().inverted().map(QPoint{0, height()}).y() - 4;
+        area.moveBottom(std::min(area.bottom(), bottom));
+        painter.drawText(area, Qt::TextWordWrap, reason);
+        painter.drawPixmap(
+            QPointF{0, area.top() + 1.0},
+            IconPixmap(u"warning-circle", 16, Color::Warning(), devicePixelRatioF() * scale));
         return;
     }
 
