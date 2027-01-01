@@ -11,7 +11,6 @@
 #include "lichii/spotlight/dialog.h"
 
 class QCheckBox;
-class QComboBox;
 class QLabel;
 class QLineEdit;
 class QListWidget;
@@ -23,6 +22,9 @@ class QTreeWidget;
 class QTreeWidgetItem;
 
 namespace FriendLink {
+
+class GamePicker;
+class GameField;
 
 struct LibraryGame {
     FriendPlay::Game game;
@@ -75,6 +77,9 @@ private:
     void Filter();
     void UpdateSelection();
     QString Unavailable(const FriendPlay::Lobby& lobby) const;
+    void reject() override;
+    void ReturnToForm();
+    const LibraryGame* FormGame() const;
     void UpdateMode();
     void UpdatePrivacy();
     void SubmitForm();
@@ -118,7 +123,9 @@ private:
     QLabel* details;
     QLabel* profile;
     QLabel* profile_icon;
-    QComboBox* game_picker;
+    GamePicker* picker;
+    GameField* game_field;
+    int selected_game{-1};
     QLabel* game_info;
     QLineEdit* nickname;
     bool display_names{};

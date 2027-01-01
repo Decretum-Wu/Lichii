@@ -6,7 +6,6 @@
 #include <QBuffer>
 #include <QCheckBox>
 #include <QClipboard>
-#include <QComboBox>
 #include <QDesktopServices>
 #include <QGridLayout>
 #include <QGuiApplication>
@@ -36,6 +35,7 @@
 #include <QTreeWidget>
 #include <QUrl>
 #include "friend_play/avatar.h"
+#include "lichii/multiplayer/friend_game_picker.h"
 #include "lichii/multiplayer/friend_games.h"
 #include "lichii/multiplayer/friend_lobby.h"
 #include "lichii/multiplayer/friend_preferences.h"
@@ -117,9 +117,10 @@ public:
                     p->fontMetrics().elidedText(index.data().toString(), Qt::ElideRight, width));
         p->setFont(Font(12));
         p->setPen(Color::TextSecondary());
-        p->drawText(left, rect.center().y() + 16,
+        index.data(Qt::UserRole + 2).value<QIcon>().paint(p, left, rect.center().y() + 4, 14, 14);
+        p->drawText(left + 19, rect.center().y() + 16,
                     p->fontMetrics().elidedText(index.data(Qt::UserRole + 1).toString(),
-                                                Qt::ElideRight, width));
+                                                Qt::ElideRight, width - 19));
         p->restore();
     }
 };
@@ -210,10 +211,10 @@ QTreeWidget* Table(const QStringList& columns, int height) {
 QString Mode(const FriendPlay::Game& game) {
     const auto play = GameMode(game);
     if (!play.consoles) {
-        return play.instructions;
+        return play.reason;
     }
-    return (play.tested ? LobbyDialog::tr("Tested  ·  %1") : LobbyDialog::tr("Untested  ·  %1"))
-        .arg(play.instructions);
+    return play.StatusText() + QStringLiteral("  ·  ") +
+           (play.known ? play.instructions : play.reason);
 }
 
 } // namespace
@@ -230,7 +231,7 @@ LobbyDialog::LobbyDialog(QWidget* parent) : Spotlight::Dialog(parent) {
     if (low) {
         root->setSpacing(3);
         stack->setStyleSheet(QStringLiteral(
-            "QLineEdit, QComboBox, QSpinBox { min-height: 24px; max-height: 24px; padding-top: 0; "
+            "QLineEdit, QSpinBox { min-height: 24px; max-height: 24px; padding-top: 0; "
             "padding-bottom: 0; font-size: 12px; border-radius: 8px; }"
             "QPushButton { min-height: 28px; max-height: 28px; border-radius: 14px; }"));
     }
@@ -352,37 +353,31 @@ LobbyDialog::LobbyDialog(QWidget* parent) : Spotlight::Dialog(parent) {
     auto* controls = new QVBoxLayout(body);
     controls->setContentsMargins(0, 0, 0, 0);
     controls->setSpacing(10);
-    body->setStyleSheet(ResolveStyleSheet(
-        QStringLiteral("QComboBox:disabled, QSpinBox:disabled { color: @textSoft@; }")));
+    body->setStyleSheet(
+        ResolveStyleSheet(QStringLiteral("QSpinBox:disabled { color: @textSoft@; }")));
     scroll->setWidget(body);
     edit->addWidget(scroll, 1);
     auto* fields = new QGridLayout;
     fields->setHorizontalSpacing(low ? 8 : 18);
     fields->setVerticalSpacing(low ? 3 : 12);
-    fields->setColumnStretch(low ? 1 : 0, 1);
-    fields->setColumnStretch(low ? 3 : 1, 1);
+    fields->setColumnStretch(1, 1);
+    fields->setColumnStretch(3, 1);
     controls->addLayout(fields);
-    auto field = [fields, low](int row, int column, int span, const QString& title,
-                               QWidget* control) {
+    auto field = [fields](int row, int column, int span, const QString& title, QWidget* control) {
         auto* label = Label(title);
         label->setBuddy(control);
-        if (low) {
-            label->setWordWrap(false);
-            label->setFont(Font(12));
-            fields->addWidget(label, row, 2 * column);
-            fields->addWidget(control, row, 2 * column + 1, 1, 2 * span - 1);
-        } else {
-            fields->addWidget(label, row, column, 1, span);
-            fields->addWidget(control, row + 1, column, 1, span);
-        }
+        label->setWordWrap(false);
+        label->setFont(Font(12, 500));
+        fields->addWidget(label, row, 2 * column);
+        fields->addWidget(control, row, 2 * column + 1, 1, 2 * span - 1);
     };
-    game_picker = new Spotlight::ElidingComboBox;
-    game_picker->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
-    game_picker->setMinimumContentsLength(12);
-    game_picker->setIconSize({26, 26});
-    field(0, 0, 2, tr("Game"), game_picker);
+    game_field = new GameField;
+    if (low) {
+        game_field->setFixedHeight(52);
+    }
+    field(0, 0, 2, tr("Game"), game_field);
     game_info = Label();
-    fields->addWidget(game_info, 2, 0, 1, low ? 4 : 2);
+    fields->addWidget(game_info, 1, 0, 1, 4);
     game_info->setFont(Font(12));
     room_name = new QLineEdit;
     room_name->setPlaceholderText(tr("4–20 characters"));
@@ -391,7 +386,7 @@ LobbyDialog::LobbyDialog(QWidget* parent) : Spotlight::Dialog(parent) {
     capacity = new QSpinBox;
     capacity->setRange(2, FriendPlay::MaxPlayers);
     capacity->setValue(FriendPlay::MaxPlayers);
-    field(3, 1, 1, low ? tr("Players") : tr("Players, including you"), capacity);
+    field(3, 1, 1, tr("Players"), capacity);
     nickname = new QLineEdit;
     nickname->setClearButtonEnabled(true);
     auto* initial = nickname->addAction(QIcon{}, QLineEdit::LeadingPosition);
@@ -400,7 +395,7 @@ LobbyDialog::LobbyDialog(QWidget* parent) : Spotlight::Dialog(parent) {
         initial->setVisible(!name.trimmed().isEmpty());
         initial->setIcon(Portrait(name.trimmed()));
     });
-    field(5, 0, 1, low ? tr("Public name") : tr("Your name (visible to players)"), nickname);
+    field(5, 0, 1, tr("Public name"), nickname);
     password = new QLineEdit;
     password->setEchoMode(QLineEdit::Password);
     password->setMaxLength(64);
@@ -428,7 +423,6 @@ LobbyDialog::LobbyDialog(QWidget* parent) : Spotlight::Dialog(parent) {
     form_actions->addStretch();
     form_actions->addWidget(submit);
     edit->addLayout(form_actions);
-    connect(game_picker, &QComboBox::currentIndexChanged, this, &LobbyDialog::UpdateMode);
     connect(direct, &QCheckBox::toggled, this, &LobbyDialog::UpdatePrivacy);
     connect(direct, &QCheckBox::clicked, this, [this](bool enabled) {
         allow_direct = enabled;
@@ -554,6 +548,17 @@ LobbyDialog::LobbyDialog(QWidget* parent) : Spotlight::Dialog(parent) {
             tr("This only works for friends you can message on Discord.\n"
                "Right-click your friend in a direct message and choose Apps → Invite to Game."));
     });
+    picker = new GamePicker(games);
+    stack->addWidget(picker);
+    connect(game_field, &QAbstractButton::clicked, this, [this] {
+        Page(picker, tr("Choose a game"), {}, {});
+        picker->Open(selected_game);
+    });
+    connect(picker, &GamePicker::Back, this, &LobbyDialog::ReturnToForm);
+    connect(picker, &GamePicker::Chosen, this, [this](int index) {
+        selected_game = index;
+        ReturnToForm();
+    });
     SetCardWidth(std::min(852, area.width() - 16));
     SignIn(false);
 }
@@ -571,6 +576,8 @@ void LobbyDialog::Page(QWidget* widget, const QString& title, const QString& sub
         }
     }
     stack->setCurrentWidget(widget);
+    SetTitleVisible(widget != picker);
+    SetCloseVisible(widget != picker);
     setWindowTitle(title);
     SetIcon(icon, Spotlight::Color::Accent());
     SetSubtitle(subtitle);
@@ -611,21 +618,26 @@ void LobbyDialog::SignIn(bool waiting, const QString& text) {
 }
 
 void LobbyDialog::SetLibrary(std::vector<LibraryGame> library) {
-    QString path;
-    if (game_picker->currentIndex() >= 0) {
-        path = games[game_picker->currentIndex()].path;
-    }
+    const QString path = selected_game < 0 ? QString{} : games[selected_game].path;
     games = std::move(library);
-    const QSignalBlocker block{game_picker};
-    game_picker->clear();
-    for (const auto& item : games) {
-        const auto title = tr("%1 · %2").arg(item.title, Text(item.game.version));
-        game_picker->addItem(
-            item.icon, GameMode(item.game).consoles ? title : tr("%1 · No local mode").arg(title));
-        game_picker->setItemData(game_picker->count() - 1, title, Qt::ToolTipRole);
-        if (target ? item.game == target->game : item.path == path) {
-            game_picker->setCurrentIndex(game_picker->count() - 1);
+    selected_game = -1;
+    for (int i = 0; i < int(games.size()); ++i) {
+        const auto play = GameMode(games[i].game);
+        if (!play.consoles) {
+            continue;
         }
+        if (games[i].path == path) {
+            selected_game = i;
+            break;
+        }
+        if (selected_game == -1 ||
+            (play.status == Compatibility::Works &&
+             GameMode(games[selected_game].game).status != Compatibility::Works)) {
+            selected_game = i;
+        }
+    }
+    if (stack->currentWidget() == picker) {
+        picker->Refresh(selected_game);
     }
     if (!listings.empty()) {
         List(listings);
@@ -678,11 +690,13 @@ void LobbyDialog::List(const std::vector<FriendPlay::Lobby>& lobbies, const QStr
         const auto game = tr("%1 · %2").arg(Text(item.game_name), Text(item.game.version));
         row->setData(0, Qt::UserRole, id);
         row->setData(0, Qt::UserRole + 1, game);
+        row->setData(0, Qt::UserRole + 2, CompatibilityIcon(item.game));
         const auto local = std::ranges::find_if(
             games, [&](const auto& entry) { return entry.game.title_id == item.game.title_id; });
         row->setIcon(0, local != games.end() && !local->icon.isNull() ? local->icon
                                                                       : Icon(u"game-controller"));
-        row->setToolTip(0, tr("%1 · %2").arg(Text(item.name), game).toHtmlEscaped());
+        row->setToolTip(
+            0, tr("%1 · %2 · %3").arg(Text(item.name), game, Mode(item.game)).toHtmlEscaped());
         row->setToolTip(1, HostName(item).toHtmlEscaped());
         row->setIcon(1, Portrait(HostName(item)));
         if (screen()->availableGeometry().width() >= 900) {
@@ -783,7 +797,9 @@ void LobbyDialog::UpdateSelection() {
     }
     const int index = rooms->indexOfTopLevelItem(rooms->currentItem());
     const auto reason = index >= 0 ? Unavailable(listings[index]) : QString{};
-    details->setText(reason.isEmpty() ? tr("Ping to the host appears after you join.") : reason);
+    details->setText(!reason.isEmpty() ? reason
+                     : index >= 0      ? Mode(listings[index].game)
+                                       : tr("Ping to the host appears after you join."));
     SetSubtitle(listings.size() == 1 ? tr("Fake Online P2P  ·  1 lobby")
                                      : tr("Fake Online P2P  ·  %1 lobbies").arg(listings.size()));
     picture_timer->start(0);
@@ -806,11 +822,24 @@ QString LobbyDialog::Unavailable(const FriendPlay::Lobby& lobby) const {
     return {};
 }
 
+void LobbyDialog::reject() {
+    if (stack->currentWidget() == picker) {
+        ReturnToForm();
+        return;
+    }
+    Dialog::reject();
+}
+
+void LobbyDialog::ReturnToForm() {
+    Page(form, tr("Create lobby"), tr("Public lobby  ·  Everyone needs the same game version."),
+         u"plus");
+    UpdateMode();
+    game_field->setFocus();
+}
+
 void LobbyDialog::Create() {
     target.reset();
-    Page(form, tr("Create lobby"),
-         tr("Fake Online P2P  ·  Your lobby will appear in the public list."), u"plus");
-    game_picker->setEnabled(true);
+    ReturnToForm();
     room_name->setReadOnly(false);
     room_name->clear();
     description->setReadOnly(false);
@@ -825,7 +854,7 @@ void LobbyDialog::Create() {
     submit->setText(tr("Create lobby"));
     SetBusy(false);
     UpdatePrivacy();
-    game_picker->setFocus();
+    game_field->setFocus();
 }
 
 void LobbyDialog::Join(const FriendPlay::Lobby& lobby) {
@@ -835,9 +864,7 @@ void LobbyDialog::Join(const FriendPlay::Lobby& lobby) {
          tr("Hosted by %1  ·  %2 of %3 players")
              .arg(HostName(lobby), QString::number(lobby.count), QString::number(lobby.capacity)),
          u"users");
-    const auto* item = Match(lobby.game);
-    game_picker->setCurrentIndex(item ? int(item - games.data()) : -1);
-    game_picker->setEnabled(false);
+    game_field->setEnabled(false);
     room_name->setText(Text(lobby.name));
     room_name->setReadOnly(true);
     description->setText(Text(lobby.description));
@@ -857,28 +884,32 @@ void LobbyDialog::Join(const FriendPlay::Lobby& lobby) {
     nickname->setFocus();
 }
 
+const LibraryGame* LobbyDialog::FormGame() const {
+    if (target) {
+        return Match(target->game);
+    }
+    return selected_game < 0 ? nullptr : &games[selected_game];
+}
+
 void LobbyDialog::UpdateMode() {
-    const int index = game_picker->currentIndex();
-    const bool found = index >= 0 && (!target || games[index].game == target->game);
+    const auto* game = FormGame();
+    const int consoles = game ? GameMode(game->game).consoles : 0;
     const auto reason = target ? Unavailable(*target) : QString{};
-    const int consoles = found ? GameMode(games[index].game).consoles : 0;
+    game_field->SetGame(game);
     submit->setEnabled(consoles > 0 && !submitting && reason.isEmpty());
+    game_info->setVisible(!reason.isEmpty() || !game);
     if (!reason.isEmpty()) {
         game_info->setText(
             tr("%1 · %2  ·  %3").arg(Text(target->game_name), Text(target->game.version), reason));
-        return;
-    }
-    if (!found) {
-        game_info->setText(tr("Add a game to your library first."));
-        return;
-    }
-    if (!target && consoles) {
+    } else if (!game) {
+        game_info->setText(games.empty() ? tr("Add a game to your library first.")
+                                         : tr("No games can host a lobby"));
+    } else if (!target && consoles) {
         const bool at_limit = capacity->value() == capacity->maximum();
         capacity->setMaximum(std::min(FriendPlay::MaxPlayers, consoles));
         if (at_limit)
             capacity->setValue(capacity->maximum());
     }
-    game_info->setText(Mode(games[index].game));
 }
 
 void LobbyDialog::UpdatePrivacy() {
@@ -903,7 +934,7 @@ void LobbyDialog::ShowMessage(const QString& text) {
 void LobbyDialog::SetBusy(bool busy) {
     submitting = busy;
     back->setText(busy ? tr("Cancel") : tr("Back"));
-    game_picker->setEnabled(!busy && !target);
+    game_field->setEnabled(!busy && !target);
     capacity->setEnabled(!busy && !target);
     direct->setEnabled(!busy && (!target || !target->relay_only));
     room_name->setReadOnly(busy || target.has_value());
@@ -938,11 +969,11 @@ void LobbyDialog::SubmitForm() {
         ShowMessage(tr("Enter a password of up to 64 bytes."));
         return;
     }
-    const int index = game_picker->currentIndex();
-    if (index < 0) {
+    const auto* selected = FormGame();
+    if (!selected || !submit->isEnabled()) {
         return;
     }
-    const auto& game = games[index];
+    const auto& game = *selected;
     nickname->setText(nick);
     const auto alias = display_names ? RoomNickname(nick) : nick;
     const FriendPlay::Player player{alias.toStdString(), game.game, password->text().toStdString(),
