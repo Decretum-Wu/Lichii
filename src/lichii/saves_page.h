@@ -74,6 +74,8 @@ private:
 
     std::vector<Profile> profiles;
     std::vector<SaveState> saves;
+    /// The owner that `saves` are of.
+    std::string saves_of;
     std::size_t profile = 0;
     int order = 0;
     int request = 0;
@@ -213,3 +215,5 @@ private:
 /// What the player wants when the save folder is missing.
 enum class MissingSaves { LookAgain, ChooseFolder, PlayAnyway, Cancel };
 MissingSaves AskAboutMissingSaves(QWidget* parent, const QString& folder);
+/// For a save folder that works, but couldn't be stored in the settings.
+void TellFolderNotStored(QWidget* parent);

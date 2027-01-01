@@ -5112,7 +5112,9 @@ bool MainWindow::CheckSaveFolder() {
                 this, tr("Choose the folder with your saves"));
             if (!chosen.isEmpty()) {
                 Config::SetSaveDirectory(chosen.toStdString());
-                config->SaveFolders();
+                if (!config->SaveFolders()) {
+                    TellFolderNotStored(this);
+                }
             }
             break;
         }

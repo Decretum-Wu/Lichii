@@ -385,7 +385,9 @@ ConfigureDialog::ConfigureDialog(QWidget* parent, HotkeyRegistry& registry_,
       filesystem_tab{[this] {
           auto tab = std::make_unique<ConfigureFilesystem>(this);
           connect(tab.get(), &ConfigureFilesystem::SaveDirectoryChanged, this, [this] {
-              config.SaveFolders();
+              if (!config.SaveFolders()) {
+                  TellFolderNotStored(this);
+              }
               emit SaveManager::Instance()->Changed();
           });
           return tab;

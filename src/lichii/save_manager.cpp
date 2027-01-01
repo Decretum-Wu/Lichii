@@ -73,8 +73,19 @@ std::vector<SaveState> ReadSaves(const Backups::Folders& folders, const fs::path
     for (const auto& key : Backups::Keys(folders)) {
         const bool known = std::ranges::any_of(
             states, [&key](const SaveState& state) { return state.save.key == key; });
-        if (!known && wanted(key)) {
-            states.push_back(ReadState(folders, {key, Files::FindSave(save_root, key)}, false));
+        if (known || !wanted(key)) {
+            continue;
+        }
+        const auto path = Files::FindSave(save_root, key);
+        std::error_code ec;
+        auto state = ReadState(folders, {key, path}, fs::exists(path, ec));
+        // A save in the newer layout can have its backups under the id it had before.
+        const auto same = std::ranges::find(
+            states, path, [](const SaveState& other) -> const auto& { return other.save.path; });
+        if (same != states.end() && !same->has_versions) {
+            *same = std::move(state);
+        } else {
+            states.push_back(std::move(state));
         }
     }
     std::erase_if(states,
@@ -287,14 +298,15 @@ Backups::Error SaveManager::SetBackupFolder(const fs::path& folder) {
     setting = fs::equivalent(folder, DefaultBackupFolder(), ec)
                   ? std::string{}
                   : Common::FS::PathToUTF8String(folder);
-    const auto config = Common::FS::GetEdenPath(Common::FS::EdenPath::ConfigDir);
-    if (!store_settings || (store_settings() && Files::Sync(config, true))) {
+    if (!store_settings || store_settings()) {
         return {};
     }
+    // The file still has the old folder. The next time that anything stores the settings must not
+    // bring the new one back.
     setting = before;
-    // The next time that anything stores the settings must not bring the new folder back.
     static_cast<void>(store_settings());
-    return {Backups::ErrorCode::WriteFailed, config / "qt-config.ini"};
+    return {Backups::ErrorCode::WriteFailed,
+            Common::FS::GetEdenPath(Common::FS::EdenPath::ConfigDir) / "qt-config.ini"};
 }
 
 void SaveManager::Run(std::function<void()> work, std::function<void()> done) {

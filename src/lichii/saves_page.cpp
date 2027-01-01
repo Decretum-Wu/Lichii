@@ -838,7 +838,6 @@ SavesList::SavesList(QWidget* parent) : QWidget(parent) {
     who->chosen = [this](int index) {
         profile = static_cast<std::size_t>(index);
         result.clear();
-        loaded = false;
         Load();
     };
     profile_choice = who;
@@ -924,6 +923,12 @@ void SavesList::Load() {
     const auto read = std::make_shared<std::vector<SaveState>>();
     const auto root = SaveRoot();
     const auto missing = std::make_shared<bool>(!Config::MissingSaveDirectory().empty());
+    if (saves_of != profiles[profile].owner) {
+        // The saves of another profile can't be opened or backed up meanwhile.
+        saves_of = profiles[profile].owner;
+        saves.clear();
+        loaded = false;
+    }
     if (!loaded) {
         Rebuild();
     }
@@ -2216,4 +2221,16 @@ MissingSaves AskAboutMissingSaves(QWidget* parent, const QString& folder) {
     default:
         return MissingSaves::Cancel;
     }
+}
+
+void TellFolderNotStored(QWidget* parent) {
+    const auto file = Common::FS::GetEdenPath(Common::FS::EdenPath::ConfigDir) / "qt-config.ini";
+    Ask(parent,
+        {.icon = QStringLiteral("warning-circle"),
+         .tint = Color::Warning(),
+         .title = SavesList::tr("Lichii can't remember this folder"),
+         .text = SavesList::tr("%1 can't be written. Lichii uses the folder until you close "
+                               "it, and then you have to choose it again.")
+                     .arg(PathText(file)),
+         .choices = {SavesList::tr("OK")}});
 }

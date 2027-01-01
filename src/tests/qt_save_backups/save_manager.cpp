@@ -188,6 +188,37 @@ private slots:
         QVERIFY(states[0].has_versions);
         QVERIFY(!states[0].backed_up);
     }
+
+    void findsTheBackupsOfASaveThatMoved() {
+        QTemporaryDir directory;
+        const fs::path root{directory.path().toStdU16String()};
+        const std::string owner{"00112233445566778899AABBCCDDEEFF"};
+        const Backups::Folders folders{root / "state", root / "backups"};
+        fs::create_directories(folders.backups);
+        const auto user = root / "nand" / "user" / "save";
+        const auto older = user / "0000000000000000" / owner / "0400F2C0115B6001";
+        const auto newer =
+            user / "account" / "ffeeddccbbaa99887766554433221100" / "0400F2C0115B6000" / "0";
+        fs::create_directories(older);
+        std::ofstream(older / "a.sav") << "progress";
+        const Files::Save before{{0x0400F2C0115B6001, owner}, older};
+        QVERIFY(!Backups::BackUp(folders, before, "older").error);
+        fs::create_directories(newer.parent_path());
+        fs::rename(older, newer);
+
+        // One save, with the backups it has.
+        auto states = ReadSaves(folders, root / "nand", owner);
+        QCOMPARE(states.size(), std::size_t{1});
+        QVERIFY(states[0].exists);
+        QVERIFY(states[0].backed_up);
+
+        // Backups under both ids stay within reach, and neither says that the save is gone.
+        const Files::SaveKey key{0x0400F2C0115B6000, owner};
+        QVERIFY(!Backups::BackUp(folders, {key, newer}, "newer").error);
+        states = ReadSaves(folders, root / "nand", owner);
+        QCOMPARE(states.size(), std::size_t{2});
+        QVERIFY(states[0].exists && states[1].exists);
+    }
 };
 
 QTEST_GUILESS_MAIN(SaveManagerTest)
