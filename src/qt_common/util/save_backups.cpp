@@ -1027,6 +1027,18 @@ Outcome BackUpChanged(const Folders& folders, const Save& save, std::size_t keep
     });
 }
 
+Outcome BackUpWhole(const Folders& folders, const Save& save, std::size_t keep, Kind kind) {
+    return WithSave(folders, save, [&] {
+        Files::FileLock lock;
+        Tree tree;
+        auto outcome = SafetyCopy(folders, save, kind, tree, lock);
+        if (!outcome.error) {
+            Prune(folders, save.key, keep, {outcome.version->id});
+        }
+        return outcome;
+    });
+}
+
 Outcome Restore(const Folders& folders, const Save& save, const std::string& id, std::size_t keep,
                 const std::optional<std::string>& replaces) {
     return WithSave(folders, save, [&]() -> Outcome {

@@ -89,6 +89,8 @@ Outcome BackUp(const Folders& folders, const Save& save, const std::string& name
 /// A version for "Back up all". Makes none if the last one is the same.
 Outcome BackUpChanged(const Folders& folders, const Save& save, std::size_t keep,
                       Kind kind = Kind::Manual);
+/// A version of the save as it is now that was read in full: one that is there, or else a new one.
+Outcome BackUpWhole(const Folders& folders, const Save& save, std::size_t keep, Kind kind);
 /// Backs up the current save, checks that backup and the version, and only then replaces the save.
 /// With `replaces`, only if the save still has these contents. They are empty for no save.
 Outcome Restore(const Folders& folders, const Save& save, const std::string& id, std::size_t keep,

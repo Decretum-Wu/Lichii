@@ -642,13 +642,6 @@ public:
         if (outcome.error) {
             return FromLocal(outcome.error);
         }
-        // The swap read this backup in full. It is another one if the one above was damaged.
-        if (decision.state == State::TwoVersions && outcome.version) {
-            if (const auto error = Pin(item, *outcome.version, settings.pc_name)) {
-                LOG_WARNING(Frontend, "Save sync could not pin {}: {}", outcome.version->id,
-                            static_cast<int>(error.code));
-            }
-        }
         Base base{decision.vector, head.contents};
         Join(base.vector, head.vector);
         known.saves[item.id] = std::move(base);
@@ -661,18 +654,16 @@ public:
 
     /// Pins a backup of the save here, which the player did not choose.
     Error KeepOurs(const Item& item) const {
-        const auto made = Backups::BackUpChanged(context.folders, item.save, context.keep,
-                                                 Backups::Kind::BeforeRestore);
+        const auto made = Backups::BackUpWhole(context.folders, item.save, context.keep,
+                                               Backups::Kind::BeforeRestore);
         if (made.error) {
             return FromLocal(made.error);
         }
-        for (const auto& version : Backups::List(context.folders, item.save.key)) {
-            if (version.contents == item.here.contents && !version.damaged) {
-                const auto error = Pin(item, version, settings.pc_name);
-                return error ? FromLocal(error) : Error{};
-            }
+        if (made.version->contents != item.here.contents) {
+            return {Problem::Outdated};
         }
-        return {Problem::Outdated};
+        const auto error = Pin(item, *made.version, settings.pc_name);
+        return error ? FromLocal(error) : Error{};
     }
 
     /// Gets every version that the player did not choose and pins it.
@@ -716,30 +707,31 @@ public:
     /// Sends the version in `known`.
     Error Send(const Item& item) {
         const auto base = known.saves.at(item.id);
-        const auto find = [&]() -> std::optional<Backups::Version> {
-            for (auto& version : Backups::List(context.folders, item.save.key)) {
-                if (!version.damaged && version.contents == base.contents) {
-                    return std::move(version);
-                }
-            }
-            return std::nullopt;
+        const auto archive = work / "up.zip";
+        const auto copy = [&](const Backups::Version& version) {
+            return Backups::CopyOut(context.folders, item.save.key, version.id, archive);
         };
-        auto version = find();
+        std::optional<Backups::Version> version;
+        for (auto& each : Backups::List(context.folders, item.save.key)) {
+            // Only the copy shows whether the files in it are damaged.
+            if (!each.damaged && each.contents == base.contents && !copy(each)) {
+                version = std::move(each);
+                break;
+            }
+        }
         if (!version) {
-            const auto outcome = Backups::BackUpChanged(context.folders, item.save, context.keep,
-                                                        Backups::Kind::Synced);
+            auto outcome = Backups::BackUpWhole(context.folders, item.save, context.keep,
+                                                Backups::Kind::Synced);
             if (outcome.error) {
                 return FromLocal(outcome.error);
             }
-            version = find();
-        }
-        if (!version) {
-            return FromLocal({Backups::ErrorCode::SaveChanged, item.save.path});
-        }
-        const auto archive = work / "up.zip";
-        if (const auto error =
-                Backups::CopyOut(context.folders, item.save.key, version->id, archive)) {
-            return FromLocal(error);
+            version = std::move(outcome.version);
+            if (version->contents != base.contents) {
+                return FromLocal({Backups::ErrorCode::SaveChanged, item.save.path});
+            }
+            if (const auto error = copy(*version)) {
+                return FromLocal(error);
+            }
         }
         Sent sent{.number = ++machine->counter,
                   .contents = base.contents,
