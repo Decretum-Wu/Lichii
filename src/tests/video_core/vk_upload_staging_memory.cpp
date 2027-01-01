@@ -154,6 +154,7 @@ std::atomic<bool> lost_device{};
 std::atomic<u32> refusals{};
 // Buffers over this size find no memory.
 std::atomic<VkDeviceSize> largest_buffer{VK_WHOLE_SIZE};
+std::atomic<VkBuffer> release_for_retry{};
 // So do images only used for storage, as the ones ASTC is decoded into.
 std::atomic<bool> no_storage_images{};
 // So do images of this format that are larger than a render target of the guest.
@@ -166,6 +167,7 @@ PFN_vkAllocateMemory allocate_memory{};
 // Image views destroyed: a decode image's go with it.
 std::atomic<u32> views_destroyed{};
 PFN_vkCreateBuffer create_buffer{};
+PFN_vkDestroyBuffer destroy_buffer{};
 PFN_vkCreateImage create_image{};
 PFN_vkDestroyImageView destroy_image_view{};
 PFN_vkCmdPipelineBarrier pipeline_barrier{};
@@ -207,6 +209,15 @@ VKAPI_ATTR VkResult VKAPI_CALL CreateBuffer(VkDevice device, const VkBufferCreat
         return VK_ERROR_OUT_OF_DEVICE_MEMORY;
     }
     return create_buffer(device, info, callbacks, buffer);
+}
+
+VKAPI_ATTR void VKAPI_CALL DestroyBuffer(VkDevice device, VkBuffer buffer,
+                                          const VkAllocationCallbacks* callbacks) {
+    destroy_buffer(device, buffer, callbacks);
+    if (buffer != VK_NULL_HANDLE && buffer == release_for_retry) {
+        release_for_retry = VK_NULL_HANDLE;
+        largest_buffer = VK_WHOLE_SIZE;
+    }
 }
 
 VKAPI_ATTR VkResult VKAPI_CALL CreateImage(VkDevice device, const VkImageCreateInfo* info,
@@ -297,6 +308,10 @@ VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL GetDeviceProcAddr(VkDevice device, cons
         create_buffer = reinterpret_cast<PFN_vkCreateBuffer>(function);
         return reinterpret_cast<PFN_vkVoidFunction>(&CreateBuffer);
     }
+    if (std::strcmp(name, "vkDestroyBuffer") == 0) {
+        destroy_buffer = reinterpret_cast<PFN_vkDestroyBuffer>(function);
+        return reinterpret_cast<PFN_vkVoidFunction>(&DestroyBuffer);
+    }
     if (std::strcmp(name, "vkCreateImage") == 0) {
         create_image = reinterpret_cast<PFN_vkCreateImage>(function);
         return reinterpret_cast<PFN_vkVoidFunction>(&CreateImage);
@@ -342,6 +357,7 @@ struct Harness {
         no_memory = false;
         lost_device = false;
         largest_buffer = VK_WHOLE_SIZE;
+        release_for_retry = VK_NULL_HANDLE;
         no_storage_images = false;
         no_scaled_copies = VK_FORMAT_UNDEFINED;
         no_msaa_scratch = false;
@@ -846,6 +862,56 @@ TEST_CASE("A staging buffer the device has no memory for is nothing, or an excep
     if (deferred) {
         h->staging->FreeDeferred(*buffer);
     }
+}
+
+TEST_CASE("Guest buffer recovery releases arena uploads only after their stamp completes",
+          "[video_core][vulkan][vulkan_buffer_oom]") {
+    const bool previous = Settings::values.render_thread.GetValue();
+    Settings::values.render_thread.SetValue(true);
+    SCOPE_EXIT {
+        Settings::values.render_thread.SetValue(previous);
+        Common::MemoryNumbers::ForgetRefused();
+    };
+    const auto h = std::make_unique<Harness>();
+    if (!h->scheduler->BufferArenaEnabled()) {
+        SKIP("Buffer arena disabled or unsupported");
+    }
+    Vulkan::GuestDescriptorQueue guest_queue{*h->device, 0x10000};
+    Vulkan::ComputePassDescriptorQueue pass_queue{*h->device, 0x1000};
+    Vulkan::BufferCacheRuntime runtime{*h->device, *h->allocator, *h->scheduler, *h->staging,
+                                       guest_queue, pass_queue, *h->descriptors};
+    constexpr size_t Size = (10 << 20) + (320 << 10);
+    const auto upload = runtime.UploadStagingBuffer(16 << 20);
+    release_for_retry = upload.buffer;
+    largest_buffer = Size - 1;
+    const auto create = [&] { return Vulkan::Buffer(runtime, 0x100000, Size, false); };
+    const u64 tick = h->scheduler->CurrentTick();
+    REQUIRE_THROWS_AS(create(), Vulkan::vk::Exception);
+    REQUIRE(release_for_retry.load() == upload.buffer);
+    REQUIRE(h->scheduler->CurrentTick() == tick);
+
+    runtime.Arena().TickFrame();
+    h->scheduler->Flush();
+    const u64 epoch = h->scheduler->RecordingEpoch();
+    refusals = 0;
+    const auto buffer = create();
+    CHECK(refusals != 0);
+    CHECK(release_for_retry.load() == VK_NULL_HANDLE);
+    CHECK(h->scheduler->RecordingEpoch() == epoch);
+    constexpr size_t Bytes = 4096;
+    const auto readback = h->allocator->CreateBuffer(
+        {.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
+         .size = Bytes,
+         .usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+         .sharingMode = VK_SHARING_MODE_EXCLUSIVE},
+        Vulkan::MemoryUsage::Download);
+    runtime.ClearBuffer(buffer.Handle(), Size - Bytes, Bytes, 0x5a5a5a5a);
+    const VideoCommon::BufferCopy copy{Size - Bytes, 0, Bytes};
+    runtime.CopyBuffer(*readback, buffer.Handle(), {&copy, 1}, true, false);
+    runtime.FinishForHostRead();
+    readback.Invalidate();
+    REQUIRE(readback.Mapped().size() == Bytes);
+    CHECK(std::ranges::all_of(readback.Mapped(), [](u8 b) { return b == 0x5a; }));
 }
 
 TEST_CASE("An ASTC array is transcoded in the batches the device has memory for",
