@@ -877,8 +877,9 @@ void SaveSyncPage::Prepare(Sync::Settings next) {
     busy = tr("Looking…");
     Rebuild();
     SaveSyncManager::Instance()->Look(
-        next, [self = QPointer<SaveSyncPage>{this}, next](const Sync::Error& error,
-                                                          const Sync::Preview& preview) {
+        next, [self = QPointer<SaveSyncPage>{this}, next,
+               looked_for = CurrentSaveOwner()](const Sync::Error& error,
+                                                const Sync::Preview& preview) {
             if (!self) {
                 return;
             }
@@ -892,13 +893,19 @@ void SaveSyncPage::Prepare(Sync::Settings next) {
                 return;
             }
             const auto states = std::make_shared<std::vector<SaveState>>();
+            const auto owner = CurrentSaveOwner();
             SaveManager::Instance()->Run(
-                [states, owner = CurrentSaveOwner(), folders = SaveManager::Folders()] {
+                [states, owner, folders = SaveManager::Folders()] {
                     *states = ReadSaves(
                         folders, Common::FS::GetEdenPath(Common::FS::EdenPath::SaveDir), owner);
                 },
-                [self, next, preview, states] {
+                [self, next, preview, states, owner, looked_for] {
                     if (!self) {
+                        return;
+                    }
+                    if (owner != looked_for || owner != CurrentSaveOwner()) {
+                        // The player switched profiles meanwhile.
+                        self->Prepare(next);
                         return;
                     }
                     self->busy.clear();
@@ -1092,7 +1099,7 @@ void SaveSyncPage::Get(const Sync::Item& item) {
         item, item.there.front().contents,
         [self = QPointer<SaveSyncPage>{this}](const Sync::Error& error) {
             SaveSyncManager::Instance()->Refresh();
-            if (self && error) {
+            if (self && error && error.problem != Problem::Cancelled) {
                 self->ShowProblem(tr("The newer save isn't here"), error);
             }
         });

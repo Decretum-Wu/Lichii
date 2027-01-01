@@ -5,6 +5,7 @@
 
 #include <functional>
 #include <list>
+#include <map>
 #include <memory>
 #include <stop_token>
 #include <string>
@@ -55,7 +56,7 @@ public:
     }
     /// Also while a save that the player picked comes down.
     bool IsBusy() const {
-        return syncing || choosing != 0;
+        return syncing || !choosing.empty();
     }
 
     /// Looks for a newer save, for a few seconds at most. Returns false if the player doesn't want
@@ -127,11 +128,12 @@ private:
     s64 last_time = 0;
     QString progress;
     bool syncing = false;
-    int choosing = 0;
+    /// Stops the saves that the player picked, by item.
+    std::multimap<std::string, std::stop_source> choosing;
     /// The player chose not to sign in until Lichii starts again.
     bool playing_signed_out = false;
-    /// Stops what the player started, if syncing is turned off meanwhile.
-    std::stop_source change_stop;
+    /// Stops the setup, if syncing is turned off meanwhile.
+    std::stop_source connect_stop;
     QtCommon::SaveSync::Direction sync_direction{};
     std::stop_source sync_stop;
     std::optional<QtCommon::SaveSync::Direction> next;

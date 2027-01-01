@@ -642,6 +642,13 @@ public:
         if (outcome.error) {
             return FromLocal(outcome.error);
         }
+        // The swap read this backup in full. It is another one if the one above was damaged.
+        if (decision.state == State::TwoVersions && outcome.version) {
+            if (const auto error = Pin(item, *outcome.version, settings.pc_name)) {
+                LOG_WARNING(Frontend, "Save sync could not pin {}: {}", outcome.version->id,
+                            static_cast<int>(error.code));
+            }
+        }
         Base base{decision.vector, head.contents};
         Join(base.vector, head.vector);
         known.saves[item.id] = std::move(base);

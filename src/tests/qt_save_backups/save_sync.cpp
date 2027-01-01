@@ -1,6 +1,8 @@
 // SPDX-FileCopyrightText: Copyright 2026 Lichii Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include <fmt/format.h>
+
 #include <QTemporaryDir>
 
 #ifndef _WIN32
@@ -777,6 +779,41 @@ private slots:
         QVERIFY(!b.ChooseThere());
         QCOMPARE(b.Live(), std::string{"one"});
         QVERIFY(b.HasBackup("mine", true));
+    }
+
+    void pinsTheWholeBackupAndNotADamagedOne() {
+        const Folder folder;
+        auto a = folder.Make("Desktop");
+        auto b = folder.Make("Laptop");
+        std::string mine(4000, '\0');
+        std::mt19937 random{7};
+        std::ranges::generate(mine, [&random] { return static_cast<char>(random()); });
+        a.Play("one");
+        b.Play(mine);
+        QVERIFY(!a.Connect());
+        QVERIFY(!a.Run());
+        QVERIFY(!b.Connect());
+        QVERIFY(!b.Run());
+        const auto save = b.SaveOf();
+        const auto made =
+            Backups::BackUpChanged(b.context.folders, save, 10, Backups::Kind::AfterPlay);
+        QVERIFY(!made.error && made.version);
+        // The list of the backup stays readable, and the save in it doesn't.
+        const auto archive = b.context.folders.backups / fmt::format("{:016X}", Title) /
+                             save.key.owner / (made.version->id + ".zip");
+        std::fstream file(archive, std::ios::binary | std::ios::in | std::ios::out);
+        file.seekp(static_cast<std::streamoff>(fs::file_size(archive) / 2));
+        file.write("damaged", 7);
+        file.close();
+        QVERIFY(!b.HasBackup(mine));
+        QVERIFY(!b.ChooseThere());
+        QCOMPARE(b.Live(), std::string{"one"});
+        const auto contents = b.ContentsOf(mine);
+        QVERIFY(std::ranges::any_of(
+            Backups::List(b.context.folders, save.key), [&](const auto& version) {
+                return version.contents == contents && version.pinned &&
+                       !Backups::CopyOut(b.context.folders, save.key, version.id, b.root / "out.zip");
+            }));
     }
 
     void stopAfterTheDownloadKeepsTheSave() {

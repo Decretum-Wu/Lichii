@@ -328,9 +328,14 @@ bool SaveSyncManager::ChangeSettings(const Settings& changed) {
     if (!QtCommon::SaveSync::WriteSettings(Files::StateFolder(), changed)) {
         return false;
     }
+    for (auto& [item, stop] : choosing) {
+        if (!changed.on || changed.off.contains(item)) {
+            stop.request_stop();
+        }
+    }
     if (!changed.on) {
         Stop();
-        change_stop.request_stop();
+        connect_stop.request_stop();
         ForgetPassword(changed);
         items.clear();
         last_error = {};
@@ -514,7 +519,7 @@ void SaveSyncManager::Connect(const Settings& place, std::function<void(Error)> 
     Stop();
     const auto error = std::make_shared<Error>();
     const auto stopped = std::make_shared<std::stop_token>();
-    change_stop = Do(
+    connect_stop = Do(
         [error, stopped, place, context = MakeContext(place, {})](std::stop_token stop) mutable {
             *stopped = stop;
             context.stop = std::move(stop);
@@ -543,22 +548,22 @@ void SaveSyncManager::StartAgain(std::function<void(Error)> done) {
 std::stop_source SaveSyncManager::Choose(const Item& item, const std::string& contents,
                                          std::function<void(Error)> done) {
     Stop();
-    ++choosing;
+    const auto chosen = choosing.emplace(item.id, std::stop_source{std::nostopstate});
     const auto error = std::make_shared<Error>();
-    change_stop = Do(
+    chosen->second = Do(
         [error, item, contents, context = MakeContext(settings, {})](std::stop_token stop) mutable {
             context.stop = std::move(stop);
             *error = QtCommon::SaveSync::Choose(context, item, contents);
         },
-        [this, error, done = std::move(done)] {
-            --choosing;
+        [this, error, chosen, done = std::move(done)] {
+            choosing.erase(chosen);
             emit SaveManager::Instance() -> Changed();
             done(*error);
             if (!IsBusy()) {
                 emit Idle();
             }
         });
-    return change_stop;
+    return chosen->second;
 }
 
 bool SaveSyncManager::AskPassword(QWidget* parent, const Error& error) {
