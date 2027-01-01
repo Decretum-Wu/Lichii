@@ -24,6 +24,7 @@
 #include <QWidgetAction>
 
 #include "lichii/spotlight/big_picture.h"
+#include "lichii/spotlight/dialog.h"
 #include "lichii/spotlight/menu.h"
 #include "lichii/spotlight/style.h"
 #include "lichii/spotlight/theme.h"
@@ -728,6 +729,9 @@ protected:
             return false;
         }
         switch (event->type()) {
+        case QEvent::Show:
+            RoundPopupCorners(menu, Radius::Panel);
+            return false;
         case QEvent::Polish:
             PreparePopupWindow(menu);
             if (!menu->property("spotlightSized").toBool()) {

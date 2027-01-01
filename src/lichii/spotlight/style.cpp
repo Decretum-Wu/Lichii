@@ -221,6 +221,9 @@ protected:
                 auto* popup = static_cast<QWidget*>(watched);
                 PrepareComboPopup(popup);
                 FitComboPopup(popup);
+                RoundPopupCorners(popup, Radius::Tile);
+            } else if (watched->inherits("QTipLabel")) {
+                RoundPopupCorners(static_cast<QWidget*>(watched), 10);
             }
             return false;
         case QEvent::Polish:

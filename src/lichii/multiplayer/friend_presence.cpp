@@ -23,6 +23,8 @@ namespace {
 using namespace Spotlight;
 
 class QuickPanel final : public QFrame {
+    static constexpr int CornerRadius = 18;
+
 public:
     QuickPanel(QWidget* anchor, QAbstractItemModel* model)
         : QFrame(anchor, Qt::Popup | Qt::FramelessWindowHint) {
@@ -142,6 +144,10 @@ public:
     QPushButton* open;
 
 protected:
+    void showEvent(QShowEvent* event) override {
+        RoundPopupCorners(this, CornerRadius);
+        QFrame::showEvent(event);
+    }
     void keyPressEvent(QKeyEvent* event) override {
         if (event->key() == Qt::Key_Escape) {
             hide();
@@ -154,7 +160,8 @@ protected:
         painter.setRenderHint(QPainter::Antialiasing);
         painter.setBrush(Color::MenuSurface());
         painter.setPen(Color::Stroke());
-        painter.drawRoundedRect(QRectF(rect()).adjusted(.5, .5, -.5, -.5), 18, 18);
+        painter.drawRoundedRect(QRectF(rect()).adjusted(.5, .5, -.5, -.5), CornerRadius,
+                                CornerRadius);
         painter.setPen(Color::Divider());
         for (const int y : {players->y() - 3, players->geometry().bottom() + 4}) {
             painter.drawLine(1, y, width() - 2, y);

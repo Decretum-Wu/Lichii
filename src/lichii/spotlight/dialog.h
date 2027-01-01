@@ -94,6 +94,8 @@ inline constexpr char ScrollableBodyProperty[] = "spotlightScrollableBody";
 /// nothing.
 void RoundWindowCorners(QWidget* window);
 
+void RoundPopupCorners(QWidget* popup, int radius, QMargins shadow = {});
+
 /// Shows a message box with the success icon (a green check) instead of its information icon.
 void MarkSuccess(QMessageBox* box);
 

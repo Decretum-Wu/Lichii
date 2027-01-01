@@ -31,6 +31,10 @@
 #include <QTimer>
 #include <QWindow>
 
+#if QT_CONFIG(xcb) && __has_include(<QtGui/private/qtx11extras_p.h>)
+#include <QtGui/private/qtx11extras_p.h>
+#endif
+
 #include "lichii/spotlight/big_picture.h"
 #include "lichii/spotlight/theme.h"
 #include "lichii/spotlight/widgets.h"
@@ -280,6 +284,9 @@ protected:
                 }
             }
             Center();
+            if (!Phone()) {
+                RoundPopupCorners(dialog, CardRadius(), Shadow());
+            }
             return false;
         case QEvent::Hide:
             delete scrim;
@@ -523,11 +530,15 @@ private:
                            title->heightForWidth(text.width()));
     }
 
+    int CardRadius() const {
+        return picture ? picture->Px(33, 22, 24) : Radius::Dialog;
+    }
+
     void Paint() {
         QPainter painter(dialog);
         painter.setRenderHint(QPainter::Antialiasing);
         const QRectF card = QRectF(Card()).adjusted(0.5, 0.5, -0.5, -0.5);
-        const int radius = picture ? picture->Px(33, 22, 24) : Radius::Dialog;
+        const int radius = CardRadius();
         if (Phone()) {
             painter.setPen(Qt::NoPen);
             painter.setBrush(Color::DialogSolid());
@@ -1567,6 +1578,44 @@ bool SystemRoundsWindows() {
     return rounds;
 #else
     return false;
+#endif
+}
+
+void RoundPopupCorners(QWidget* popup, int radius, QMargins shadow) {
+#if QT_CONFIG(xcb) && __has_include(<QtGui/private/qtx11extras_p.h>)
+    auto* window = popup->windowHandle();
+    if (!window || !QX11Info::isPlatformX11()) {
+        return;
+    }
+    auto* timer = new QTimer(popup);
+    const auto update = [popup, radius, shadow] {
+        const QRect card = popup->rect().marginsRemoved(shadow).adjusted(1, 1, -1, -1);
+        if (QX11Info::isCompositingManagerRunning()) {
+            if (!popup->mask().isEmpty()) {
+                popup->clearMask();
+            }
+        } else if (popup->mask().boundingRect() != card) {
+            QPainterPath path;
+            path.addRoundedRect(QRectF(card), radius, radius);
+            popup->setMask(QRegion(path.toFillPolygon().toPolygon()));
+        }
+    };
+    QObject::connect(window, &QWindow::widthChanged, timer, update);
+    QObject::connect(window, &QWindow::heightChanged, timer, update);
+    QObject::connect(window, &QWindow::visibleChanged, timer, [popup, timer](bool visible) {
+        if (!visible) {
+            timer->stop();
+            popup->clearMask();
+            timer->deleteLater();
+        }
+    });
+    QObject::connect(timer, &QTimer::timeout, timer, update);
+    timer->start(250);
+    update();
+#else
+    Q_UNUSED(popup)
+    Q_UNUSED(radius)
+    Q_UNUSED(shadow)
 #endif
 }
 
