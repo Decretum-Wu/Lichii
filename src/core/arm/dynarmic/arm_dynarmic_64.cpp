@@ -145,11 +145,25 @@ std::optional<u32> DynarmicCallbacks64::MemoryReadCode(u64 vaddr) {
 void DynarmicCallbacks64::MemoryWrite(Dynarmic::A64::VAddr vaddr, u64 value, std::size_t size) {
     if (CheckMemoryAccess(vaddr, size, Kernel::DebugWatchpointType::Write)) [[likely]] {
         m_memory.WriteCore(vaddr, value, size, m_parent.m_core_index);
+        NoteNullWrite(vaddr, size);
     }
 }
 void DynarmicCallbacks64::MemoryWrite128(u64 vaddr, Dynarmic::A64::Vector value) {
     if (CheckMemoryAccess(vaddr, 16, Kernel::DebugWatchpointType::Write)) [[likely]] {
         m_memory.Write128Core(vaddr, value, m_parent.m_core_index);
+        NoteNullWrite(vaddr, 16);
+    }
+}
+
+void DynarmicCallbacks64::NoteNullWrite(u64 vaddr, size_t size) {
+    if (vaddr >= Kernel::Nx2MemoryTrace::NullPageSize) [[likely]] {
+        return;
+    }
+    auto& trace = m_process->MemoryTrace();
+    if (trace.CountNullWrite()) {
+        Kernel::Svc::ThreadContext context{};
+        m_parent.GetContext(context);
+        trace.KeepNullWrite(*m_process, vaddr, size, context);
     }
 }
 

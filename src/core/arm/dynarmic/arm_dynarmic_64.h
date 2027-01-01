@@ -67,6 +67,7 @@ public:
         return CheckMemoryAccessSlow(addr, size, type);
     }
     bool CheckMemoryAccessSlow(u64 addr, u64 size, Kernel::DebugWatchpointType type);
+    void NoteNullWrite(u64 vaddr, size_t size);
     void ReturnException(u64 pc, Dynarmic::HaltReason hr);
 
     static constexpr size_t CodePageCacheSize = 64;
