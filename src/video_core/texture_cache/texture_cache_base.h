@@ -152,6 +152,8 @@ struct SampledTextureMemo {
 };
 
 struct AsyncDecodeContext {
+    virtual ~AsyncDecodeContext() = default;
+
     ImageId image_id;
     Common::ScratchBuffer<u8> decoded_data;
     boost::container::small_vector<BufferImageCopy, 16> copies;

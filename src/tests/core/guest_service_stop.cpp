@@ -1,17 +1,20 @@
 // SPDX-FileCopyrightText: Copyright 2026 Lichii contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <filesystem>
 #include <fstream>
 #include <future>
 #include <memory>
+#include <string>
 #include <thread>
 
 #include <catch2/catch_test_macros.hpp>
 
 #include "common/fs/path_util.h"
+#include "common/logging.h"
 #include "common/scope_exit.h"
 #include "common/settings.h"
 #include "core/core.h"
@@ -27,6 +30,7 @@
 #include "core/hle/service/sm/sm.h"
 #include "tests/common/host_memory_test_access.h"
 #include "tests/common/restore_eden_path.h"
+#include "tests/common/test_log.h"
 #include "tests/core/sleeping_nro.h"
 #include "tests/core/system_test_context.h"
 #include "video_core/gpu.h"
@@ -109,7 +113,15 @@ TEST_CASE("A game that stops keeps its renderer until a screenshot request is do
     using namespace std::chrono_literals;
     ScopedSystemTestContext environment;
     const auto backend = Settings::values.renderer_backend.GetValue();
+    Tests::InitializeTestLog();
+    Common::Log::SetGlobalFilter(Common::Log::Filter{Common::Log::Level::Info});
+    Common::Log::SetRingCapacity(0);
+    Common::Log::SetRingCapacity(1024);
     SCOPE_EXIT {
+        Common::Log::SetRingCapacity(0);
+        Common::Log::Filter filter;
+        filter.ParseFilterString(Settings::values.log_filter.GetValue());
+        Common::Log::SetGlobalFilter(filter);
         Settings::values.renderer_backend.SetValue(backend);
     };
     Settings::values.renderer_backend.SetValue(Settings::RendererBackend::Null);
@@ -128,13 +140,18 @@ TEST_CASE("A game that stops keeps its renderer until a screenshot request is do
         system.ShutdownMainProcess();
         stopped = true;
     }};
-    for (int i = 0; i < 100 && system.HoldRenderer(); ++i) {
-        std::this_thread::sleep_for(10ms);
+    // The stop says so in the log when it has to wait for the renderer.
+    const auto waits = [] {
+        return std::ranges::any_of(Common::Log::ReadRing(0), [](const auto& line) {
+            return line.text.find("users of the game's state") != std::string::npos;
+        });
+    };
+    while (!stopped && !waits()) {
+        std::this_thread::sleep_for(1ms);
     }
-    CHECK_FALSE(system.HoldRenderer());
-    std::this_thread::sleep_for(200ms);
     CHECK_FALSE(stopped);
-    if (renderer) {
+    CHECK_FALSE(system.HoldRenderer());
+    if (renderer && !stopped) {
         CHECK(renderer->RequestScreenshot(nullptr, [](bool) {}, window.GetFramebufferLayout()));
     }
     renderer.reset();

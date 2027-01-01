@@ -232,7 +232,9 @@ static void EnumerateDuring(libusb_context* ctx, enum Pause where, const char* n
     HANDLE thread = CreateThread(NULL, 0, EnumerateOnce, ctx, CREATE_SUSPENDED, &paused_thread);
     pause_at = where;
     ResumeThread(thread);
-    Check(WaitForSingleObject(paused, 5000) == WAIT_OBJECT_0, "the first thread came to its pause");
+    const HANDLE first[] = {paused, thread};
+    Check(WaitForMultipleObjects(2, first, FALSE, INFINITE) == WAIT_OBJECT_0,
+          "the first thread came to its pause");
     Enumerate(ctx);
     SetEvent(other_done);
     WaitForSingleObject(thread, INFINITE);

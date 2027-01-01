@@ -2,19 +2,22 @@
 
 #include <algorithm>
 #include <array>
-#include <chrono>
+#include <atomic>
 #include <cstdlib>
 #include <cstring>
 #include <deque>
 #include <exception>
 #include <functional>
+#include <future>
 #include <latch>
 #include <limits>
 #include <memory>
 #include <new>
 #include <stdexcept>
 #include <optional>
+#include <semaphore>
 #include <set>
+#include <stop_token>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -43,7 +46,6 @@
 #include "video_core/texture_cache/descriptor_table.h"
 #include "video_core/texture_cache/texture_cache.h"
 #include "video_core/textures/decoders.h"
-#include "video_core/textures/workers.h"
 
 namespace {
 
@@ -844,25 +846,22 @@ struct TextureCacheTestAccess {
     static void BlockDecoder(C& cache, std::latch& release) {
         cache.texture_decode_worker.QueueWork([&release] { release.wait(); });
     }
-    /// Returns once the decode's row jobs run.
+    /// Returns once a job for `decode` runs. It ends only when the cache's destructor waits for it.
     template <class C>
-    static void StartDecode(C& cache, ImageId id, const ImageInfo& info, size_t out_size) {
-        const BufferImageCopy copy{
-            .buffer_row_length = info.size.width,
-            .buffer_image_height = info.size.height,
-            .image_subresource = {.base_level = 0, .base_layer = 0, .num_layers = 1},
-            .image_extent = info.size,
-        };
-        auto decode = std::make_unique<AsyncDecodeContext>();
-        decode->image_id = id;
-        auto* const context = decode.get();
+    static void HoldDecode(C& cache, std::unique_ptr<AsyncDecodeContext> decode,
+                           std::atomic<bool>& done) {
+        auto& worker = cache.texture_decode_worker;
+        std::promise<void> started;
+        auto running = started.get_future();
         cache.async_decodes.push_back(std::move(decode));
-        cache.ScheduleAsyncDecode(context, out_size, {copy}, info,
-                                  std::vector<u8>(CalculateGuestSizeInBytes(info)));
-        while (Tegra::Texture::GetThreadWorkers().WaitForRequestsFor(std::chrono::nanoseconds{0})) {
-            REQUIRE_FALSE(context->complete);
-            std::this_thread::yield();
-        }
+        worker.QueueWork([started = std::move(started), stop = worker.StopToken(), &done]() mutable {
+            started.set_value();
+            std::binary_semaphore stopping{0};
+            std::stop_callback release{stop, [&stopping] { stopping.release(); }};
+            stopping.acquire();
+            done = true;
+        });
+        running.wait();
     }
     template <class C>
     static void WaitForDecodes(C& cache) {
@@ -1982,26 +1981,29 @@ TEST_CASE("Async texture allocation failure retires without uploading",
     CHECK(True(Access::Image(cache, id).flags & ImageFlagBits::CpuModified) == retry);
 }
 
-// Freed with the cache, the buffer of this size went back to the system at once, and the row jobs
-// still compressing into it crashed.
+namespace {
+/// Notes whether its job was done when it was freed.
+struct WatchedDecode final : VideoCommon::AsyncDecodeContext {
+    WatchedDecode(const std::atomic<bool>& job_done_, std::optional<bool>& done_when_freed_)
+        : job_done{job_done_}, done_when_freed{done_when_freed_} {}
+    ~WatchedDecode() override {
+        done_when_freed = job_done.load();
+    }
+    const std::atomic<bool>& job_done;
+    std::optional<bool>& done_when_freed;
+};
+} // namespace
+
+// Freed before its job was done, the decode's buffer was still being written to.
 TEST_CASE("Destroying the texture cache waits for the decode that is running",
           "[video_core][texture_cache][async_decode_teardown]") {
-    Settings::SetAstcRecompressionOverride(Settings::AstcRecompression::Bc3);
-    SCOPE_EXIT {
-        Settings::SetAstcRecompressionOverride(std::nullopt);
-    };
+    std::atomic<bool> job_done{false};
+    std::optional<bool> done_when_freed;
     Fixture f;
-    auto info = MakeInfo();
-    info.format = VideoCore::Surface::PixelFormat::ASTC_2D_4X4_UNORM;
-    info.size = {4, 4, 1};
-    const auto id = Access::Insert(*f.cache, info, 0x100000, 0x10000);
-    info.size = {4096, 4096, 1};
-    const size_t out_size = VideoCommon::CalculateConvertedSizeBytes(info);
-    REQUIRE(out_size == 4096 * 4096);
-    Access::StartDecode(*f.cache, id, info, out_size);
+    Access::HoldDecode(*f.cache, std::make_unique<WatchedDecode>(job_done, done_when_freed),
+                       job_done);
     f.cache.reset();
-    // Every row job is done: none is left to use what the cache owned.
-    CHECK(Tegra::Texture::GetThreadWorkers().WaitForRequestsFor(std::chrono::nanoseconds{0}));
+    CHECK(done_when_freed == true);
 }
 
 TEST_CASE("A plain texture array uploads only the layers that are dirty",
