@@ -308,6 +308,9 @@ public:
     /// Returns true while the live bindings are a temporary assignment not saved to settings.
     bool HasTemporaryInputParams() const;
 
+    /// Makes a temporary assignment the one SaveCurrentConfig saves.
+    void KeepTemporaryInputParams();
+
     /// Updates current colors with the ones stored in the configuration
     void ReloadColorsFromSettings();
 

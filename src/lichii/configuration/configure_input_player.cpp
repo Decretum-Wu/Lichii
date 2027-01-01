@@ -2561,6 +2561,8 @@ void ConfigureInputPlayer::CreateProfile() {
         return;
     }
 
+    // A profile gets the mapping this page shows.
+    emulated_controller->KeepTemporaryInputParams();
     ApplyConfiguration();
 
     if (!profiles->CreateProfile(profile_name.toStdString(), player_index)) {
@@ -2626,6 +2628,7 @@ void ConfigureInputPlayer::SaveProfile() {
         return;
     }
 
+    emulated_controller->KeepTemporaryInputParams();
     ApplyConfiguration();
 
     // When we're in handheld mode, only the handheld emulated controller bindings are updated

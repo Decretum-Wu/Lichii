@@ -568,6 +568,43 @@ private slots:
         QCOMPARE(Common::ParamPackage{players[0].buttons[A]}.Get("code", 0), int{Qt::Key_K});
     }
 
+    void SavingProfileKeepsTemporaryController() {
+        using namespace Common::FS;
+        QTemporaryDir temp;
+        QVERIFY(temp.isValid());
+        const auto old_config = GetEdenPath(EdenPath::ConfigDir);
+        SetEdenPath(EdenPath::ConfigDir, QDir(temp.path()).filesystemPath());
+        InputCommon::InputSubsystem input;
+        input.Initialize();
+        auto& players = Settings::values.players.GetValue();
+        const auto old_players = players;
+        SCOPE_EXIT {
+            input.Shutdown();
+            players = old_players;
+            SetEdenPath(EdenPath::ConfigDir, old_config);
+        };
+        constexpr auto A = Settings::NativeButton::A;
+        players[0].buttons[A] = InputCommon::GenerateKeyboardParam(Qt::Key_C);
+        InputProfiles profiles;
+        QVERIFY(profiles.CreateProfile("Pad", 0));
+        players[0].profile_name = "Pad";
+        Core::System system;
+        auto* const controller =
+            system.HIDCore().GetEmulatedController(Core::HID::NpadIdType::Player1);
+        controller->ReloadFromSettings();
+        Core::HID::ButtonParams buttons;
+        buttons[A] = Common::ParamPackage{InputCommon::GenerateKeyboardParam(Qt::Key_J)};
+        controller->SetTemporaryInputParams(buttons, {}, {});
+
+        QWidget parent;
+        ConfigureInputPlayer page(&parent, 0, nullptr, &input, &profiles, system.HIDCore(), false);
+        auto* const save = page.findChild<QPushButton*>(QStringLiteral("buttonProfilesSave"));
+        QVERIFY(save);
+        save->click();
+        QVERIFY(profiles.LoadProfile("Pad", 1));
+        QCOMPARE(Common::ParamPackage{players[1].buttons[A]}.Get("code", 0), int{Qt::Key_J});
+    }
+
     void MousePanningUsesPendingMouseMode_data() {
         QTest::addColumn<bool>("pending_mouse");
         QTest::newRow("disable emulated mouse") << false;

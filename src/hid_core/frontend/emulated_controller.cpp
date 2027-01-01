@@ -271,6 +271,10 @@ bool EmulatedController::HasTemporaryInputParams() const {
     return temporary_input.load();
 }
 
+void EmulatedController::KeepTemporaryInputParams() {
+    temporary_input = false;
+}
+
 void EmulatedController::ReloadColorsFromSettings() {
     const auto player_index = Service::HID::NpadIdTypeToIndex(npad_id_type);
     const auto& player = Settings::values.players.GetValue()[player_index];
