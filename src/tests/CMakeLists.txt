@@ -65,6 +65,7 @@ add_executable(tests
     video_core/present_submitted.cpp
     core/mii_database.cpp
     core/mii_model.cpp
+    core/ng_word.cpp
     core/news_msgpack.cpp
     core/mii_ver3_tables.cpp
     core/address_space.cpp
