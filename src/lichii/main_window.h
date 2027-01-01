@@ -101,6 +101,10 @@ class QtControllerSelectorDialog;
 class QtSoftwareKeyboardDialog;
 class QtNXWebEngineView;
 
+namespace FriendLink {
+class PartyBar;
+}
+
 namespace VideoCore {
 enum class FrameGenState : u8;
 class ShaderNotify;
@@ -669,6 +673,9 @@ private:
     GRenderWindow* render_window = nullptr;
     GameList* game_list = nullptr;
     Spotlight::Launcher* launcher = nullptr;
+#ifdef LICHII_FRIENDS
+    FriendLink::PartyBar* friend_bar = nullptr;
+#endif
     Spotlight::BigPictureNav* big_picture_nav = nullptr;
     Spotlight::RunningTitleBar* running_title_bar = nullptr;
     QAction* big_picture_action = nullptr;
