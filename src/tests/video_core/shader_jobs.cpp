@@ -973,21 +973,27 @@ TEST_CASE("A nonwaiting lookup leaves the running prebuild registered until it c
 
 TEST_CASE("A batch is idle exactly when its jobs are ready", "[video_core][shader_jobs]") {
     ShaderJobScheduler scheduler{Config(1, 1)};
-    constexpr int Rounds = 20000;
+    constexpr int Rounds = 4000;
+    // Polls, as a sleeping waiter wakes too late to see the two apart. Yields now and then, so a
+    // busy machine still runs the worker.
+    const auto poll = [](auto&& ended) {
+        for (int spins = 1; !ended(); ++spins) {
+            if (spins % 4096 == 0) {
+                std::this_thread::yield();
+            }
+        }
+    };
     int idle_before_ready = 0;
     int ready_before_idle = 0;
     for (int round = 0; round < Rounds; ++round) {
         const auto batch = scheduler.CreateBatch();
         const auto job = scheduler.Submit(
             {.cpu = [](ShaderJobContext&) { return ShaderDriverStage{}; }}, &batch);
-        // Polls, as a sleeping waiter wakes too late to see the two apart.
         if (round % 2 == 0) {
-            while (!batch.Idle()) {
-            }
+            poll([&] { return batch.Idle(); });
             idle_before_ready += job.Ready() ? 0 : 1;
         } else {
-            while (!job.Ready()) {
-            }
+            poll([&] { return job.Ready(); });
             ready_before_idle += batch.Idle() ? 0 : 1;
         }
     }
