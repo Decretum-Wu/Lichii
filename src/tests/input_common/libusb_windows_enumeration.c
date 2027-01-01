@@ -10,7 +10,7 @@
 #include <string.h>
 
 #include "libusbi.h"
-#include "windows_common.h"
+#include "os/windows_common.h"
 
 static char* HookedStrdup(const char* text);
 static void HookedFree(void* memory);
