@@ -425,6 +425,20 @@ private slots:
         entry("a dot at the end", "progress.");
         entry("a space at the end", "folder /x.bin");
         entry("a question mark", "what?.bin");
+        row("a name that is too long for Linux", ErrorCode::Unsupported, [](const fs::path& zip) {
+            auto entries = JksvEntries(Progress, Meta());
+            entries.push_back({QString(128, QChar(0xE9)), "a"});
+            WriteZip(zip, entries);
+        });
+        row("two records", ErrorCode::Damaged, [](const fs::path& zip) {
+            auto entries = JksvEntries(Progress, Meta());
+            entries.push_back({QString::fromStdString(MetaName),
+                               QByteArray::fromStdString(Meta(Title + 0x10000))});
+            WriteZip(zip, entries);
+        });
+        row("a record that is too long", ErrorCode::Damaged, [](const fs::path& zip) {
+            WriteZip(zip, JksvEntries(Progress, Meta() + std::string(5'000, '\0')));
+        });
         entry("a control character", "line\nbreak.bin");
         entry("only the case differs", "SLOT_00/Progress.sav");
         row("only the spelling of an accent differs", ErrorCode::Unsupported,
@@ -680,6 +694,16 @@ private slots:
         QVERIFY(space(0, 0) == std::tuple(u64{0}, u64{0}, false));
         QVERIFY(space(0x4000000, 0x1000000) == std::tuple(u64{0x4000000}, u64{0x1000000}, false));
         QVERIFY(space(0x80000, 0x80000) == std::tuple(u64{0x80000}, u64{0x80000}, true));
+    }
+
+    void exportLeavesOutAnOldRecordOnly() {
+        Write(save.path, Progress);
+        WriteFile(save.path / MetaName, Meta());
+        Console::Exported made;
+        QVERIFY(!Console::Export(world->folders, save, world->card, "old record", made));
+        WriteFile(save.path / MetaName, "progress");
+        QCOMPARE(Console::Export(world->folders, save, world->card, "game file", made).code,
+                 ErrorCode::Unsupported);
     }
 
     void failedExportLeavesNothing() {
