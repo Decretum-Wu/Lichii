@@ -52,6 +52,10 @@ public:
     bool IsSyncing() const {
         return syncing;
     }
+    /// Also while a save that the player picked comes down.
+    bool IsBusy() const {
+        return syncing || choosing != 0;
+    }
 
     /// Looks for a newer save, for a few seconds at most. Returns false if the player doesn't want
     /// to play after all.
@@ -65,8 +69,8 @@ public:
               std::function<void(Error, QtCommon::SaveSync::Preview)> done);
     void Connect(const Settings& next, std::function<void(Error)> done);
     void StartAgain(std::function<void(Error)> done);
-    void Choose(const Item& item, const std::string& contents, std::stop_token stop,
-                std::function<void(Error)> done);
+    std::stop_source Choose(const Item& item, const std::string& contents,
+                            std::function<void(Error)> done);
 
     /// What the last look found.
     const std::vector<Item>& Items() const {
@@ -110,6 +114,9 @@ private:
     s64 last_time = 0;
     QString progress;
     bool syncing = false;
+    int choosing = 0;
+    /// Stops what the player started, if syncing is turned off meanwhile.
+    std::stop_source change_stop;
     QtCommon::SaveSync::Direction sync_direction{};
     std::stop_source sync_stop;
     std::optional<QtCommon::SaveSync::Direction> next;

@@ -7,6 +7,7 @@
 #include <QCryptographicHash>
 #include <QDateTime>
 #include <QDir>
+#include <QElapsedTimer>
 #include <QEventLoop>
 #include <QHBoxLayout>
 #include <QLabel>
@@ -215,6 +216,7 @@ bool SaveSyncManager::ChangeSettings(const Settings& changed) {
     }
     if (!changed.on) {
         Stop();
+        change_stop.request_stop();
         items.clear();
         last_error = {};
         last_time = 0;
@@ -345,12 +347,19 @@ void SaveSyncManager::Look(const Settings& place,
 void SaveSyncManager::Connect(const Settings& place, std::function<void(Error)> done) {
     Stop();
     const auto error = std::make_shared<Error>();
-    Do(
-        [error, place, context = MakeContext(place, {})](std::stop_token stop) mutable {
+    const auto stopped = std::make_shared<std::stop_token>();
+    change_stop = Do(
+        [error, stopped, place, context = MakeContext(place, {})](std::stop_token stop) mutable {
+            *stopped = stop;
             context.stop = std::move(stop);
             *error = QtCommon::SaveSync::Connect(context, place);
         },
-        [this, error, place, done = std::move(done)] {
+        [this, error, stopped, place, done = std::move(done)] {
+            if (!*error && stopped->stop_requested()) {
+                // The player turned syncing off meanwhile, and this wrote that it is on.
+                QtCommon::SaveSync::WriteSettings(Files::StateFolder(), settings);
+                *error = {Problem::Cancelled};
+            }
             if (!*error) {
                 settings = place;
                 items.clear();
@@ -365,17 +374,25 @@ void SaveSyncManager::StartAgain(std::function<void(Error)> done) {
     Connect(settings, std::move(done));
 }
 
-void SaveSyncManager::Choose(const Item& item, const std::string& contents, std::stop_token stop,
-                             std::function<void(Error)> done) {
+std::stop_source SaveSyncManager::Choose(const Item& item, const std::string& contents,
+                                         std::function<void(Error)> done) {
     Stop();
+    ++choosing;
     const auto error = std::make_shared<Error>();
-    Do(
-        [error, item, contents, context = MakeContext(settings, std::move(stop))](
-            std::stop_token) { *error = QtCommon::SaveSync::Choose(context, item, contents); },
-        [error, done = std::move(done)] {
+    change_stop = Do(
+        [error, item, contents, context = MakeContext(settings, {})](std::stop_token stop) mutable {
+            context.stop = std::move(stop);
+            *error = QtCommon::SaveSync::Choose(context, item, contents);
+        },
+        [this, error, done = std::move(done)] {
+            --choosing;
             emit SaveManager::Instance() -> Changed();
             done(*error);
+            if (!IsBusy()) {
+                emit Idle();
+            }
         });
+    return change_stop;
 }
 
 bool SaveSyncManager::BeforePlay(QWidget* parent, u64 title_id) {
@@ -383,6 +400,8 @@ bool SaveSyncManager::BeforePlay(QWidget* parent, u64 title_id) {
         return true;
     }
     Stop();
+    QElapsedTimer waited;
+    waited.start();
     if (const auto error = QtCommon::SaveSync::NoteDeleted(MakeContext(settings, {}))) {
         LOG_WARNING(Frontend, "Save sync could not look for deleted saves: problem={}",
                     static_cast<int>(error.problem));
@@ -399,7 +418,8 @@ bool SaveSyncManager::BeforePlay(QWidget* parent, u64 title_id) {
                                parent);
         dialog.setWindowModality(Qt::ApplicationModal);
         dialog.setMinimumDuration(ShowProgressAfterMs);
-        QTimer::singleShot(LookLimitMs, &loop, &QEventLoop::quit);
+        QTimer::singleShot(std::max(LookLimitMs - static_cast<int>(waited.elapsed()), 0), &loop,
+                           &QEventLoop::quit);
         connect(&dialog, &QProgressDialog::canceled, &loop, &QEventLoop::quit);
         const auto result = std::make_shared<Found>();
         auto stop = Do(
@@ -486,13 +506,11 @@ bool SaveSyncManager::BeforePlay(QWidget* parent, u64 title_id) {
                                  0, parent);
             wait.setWindowModality(Qt::ApplicationModal);
             wait.setMinimumDuration(ShowProgressAfterMs);
-            std::stop_source stopped;
-            connect(&wait, &QProgressDialog::canceled, this,
-                    [&stopped] { stopped.request_stop(); });
-            Choose(*item, there.contents, stopped.get_token(), [&](const Error& result_error) {
+            auto stop = Choose(*item, there.contents, [&](const Error& result_error) {
                 error = result_error;
                 getting.quit();
             });
+            connect(&wait, &QProgressDialog::canceled, this, [&stop] { stop.request_stop(); });
             getting.exec();
             wait.reset();
         }
@@ -577,24 +595,25 @@ void SaveSyncManager::AskWhichSave(QWidget* parent, const Item& item, bool befor
                                            tr("Stop"), 0, 0, parent);
     wait->setWindowModality(Qt::ApplicationModal);
     wait->setMinimumDuration(ShowProgressAfterMs);
-    const auto stopped = std::make_shared<std::stop_source>();
-    connect(wait, &QProgressDialog::canceled, this, [stopped] { stopped->request_stop(); });
-    Choose(item, picked, stopped->get_token(),
-           [this, wait, parent = QPointer<QWidget>{parent}, done = std::move(done)](
-               const Error& error) {
-               wait->reset();
-               wait->deleteLater();
-               // The choice holds even if it can only go up later.
-               if (error && parent) {
-                   Ask(parent, {.icon = QStringLiteral("warning-circle"),
-                                .tint = Color::Warning(),
-                                .title = tr("That didn't work yet"),
-                                .text = Explain(error),
-                                .safe = tr("No save is lost. Lichii looks at them again the next "
-                                           "time."),
-                                .choices = {tr("OK")}});
-               }
-               Refresh();
-               done(!error);
-           });
+    auto stop = Choose(
+        item, picked,
+        [this, wait, parent = QPointer<QWidget>{parent}, done = std::move(done)](
+            const Error& error) {
+            wait->reset();
+            wait->deleteLater();
+            // The choice holds even if it can only go up later.
+            if (error && parent) {
+                Ask(parent, {.icon = QStringLiteral("warning-circle"),
+                             .tint = Color::Warning(),
+                             .title = tr("That didn't work yet"),
+                             .text = Explain(error),
+                             .safe = tr("No save is lost. Lichii looks at them again the next "
+                                        "time."),
+                             .choices = {tr("OK")}});
+            }
+            Refresh();
+            done(!error);
+        });
+    connect(wait, &QProgressDialog::canceled, this,
+            [stop = std::move(stop)]() mutable { stop.request_stop(); });
 }

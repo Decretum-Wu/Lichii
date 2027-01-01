@@ -9579,7 +9579,7 @@ void MainWindow::closeEvent(QCloseEvent* event) {
         }
         return;
     }
-    if (save_sync->IsSyncing() && !save_sync_given_up) {
+    if (save_sync->IsBusy() && !save_sync_given_up) {
         LOG_INFO(Frontend, "Waiting for the save sync before closing");
         event->ignore();
         if (!shutdown_dialog) {

@@ -54,6 +54,10 @@ class SaveSyncTest final : public QObject {
     Q_OBJECT
 
 private slots:
+    void cleanup() {
+        Files::SetStepHookForTest({});
+    }
+
     void offUntilThePlayerSetsItUp() {
         const Folder folder;
         auto a = folder.Make("Desktop");
@@ -732,6 +736,88 @@ private slots:
         QVERIFY(!a.Run());
         QVERIFY(!b.Run());
         QCOMPARE(ReadFile(newer / "slot" / "progress.sav"), std::string{"three"});
+    }
+
+    void theOtherSaveIsPinnedBeforeTheSwap() {
+        const Folder folder;
+        auto a = folder.Make("Desktop");
+        auto b = folder.Make("Laptop");
+        a.Play("one");
+        b.Play("mine");
+        QVERIFY(!a.Connect());
+        QVERIFY(!a.Run());
+        QVERIFY(!b.Connect());
+        QVERIFY(!b.Run());
+        QVERIFY(b.Is(State::TwoVersions));
+        const auto mine = b.ContentsOf("mine");
+        std::optional<bool> pinned;
+        Files::SetStepHookForTest([&](std::string_view step) {
+            if (step == "unpacked the version") {
+                pinned = std::ranges::any_of(
+                    Backups::List(b.context.folders, b.SaveOf().key),
+                    [&](const auto& each) { return each.contents == mine && each.pinned; });
+            }
+        });
+        QVERIFY(!b.ChooseThere());
+        QCOMPARE(pinned, std::optional{true});
+        QCOMPARE(b.Live(), std::string{"one"});
+    }
+
+    void stopAfterTheDownloadKeepsTheSave() {
+        const Folder folder;
+        auto a = folder.Make("Desktop");
+        auto b = folder.Make("Laptop");
+        a.Play("one");
+        QVERIFY(!a.Connect());
+        QVERIFY(!a.Run());
+        QVERIFY(!b.Connect());
+        QVERIFY(!b.Run());
+        a.Play("two");
+        QVERIFY(!a.Run());
+        std::stop_source stop;
+        b.context.stop = stop.get_token();
+        Files::SetStepHookForTest([&](std::string_view step) {
+            if (step == "published the backup") {
+                stop.request_stop();
+            }
+        });
+        QCOMPARE(b.Run().problem, Problem::Cancelled);
+        QCOMPARE(b.Live(), std::string{"one"});
+        b.context.stop = {};
+        QVERIFY(!b.Run());
+        QCOMPARE(b.Live(), std::string{"two"});
+    }
+
+    void saveDeletedDuringAnUploadStaysDeleted() {
+        const Folder folder;
+        auto a = folder.Make("Desktop");
+        a.Play("one");
+        QVERIFY(!a.Connect());
+        QVERIFY(!a.Run());
+        a.Play("two");
+        QVERIFY(!Sync::Run(a.context, Direction::Up, a.items,
+                           [&](const Sync::Item& item, std::size_t, std::size_t) {
+                               fs::remove_all(item.save.path);
+                           }));
+        QCOMPARE(a.Live(), std::string{});
+    }
+
+    void uploadDoesNotFollowALink() {
+        const Folder folder;
+        auto a = folder.Make("Desktop");
+        a.Play("one");
+        QVERIFY(!a.Connect());
+        const auto outside = a.root / "outside";
+        WriteFile(outside, "untouched");
+        auto part = folder.FileOfPc("Desktop");
+        part.replace_filename("." + part.filename().string() + ".part");
+        std::error_code ec;
+        fs::create_symlink(outside, part, ec);
+        if (ec) {
+            QSKIP("This system doesn't let the test make links");
+        }
+        QVERIFY(!a.Run());
+        QCOMPARE(ReadFile(outside), std::string{"untouched"});
     }
 
     void gamesOfACollectionStayApart() {

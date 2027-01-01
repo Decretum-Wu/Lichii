@@ -622,20 +622,43 @@ public:
         if (auto error = Fetch(item, head, version)) {
             return error;
         }
+        if (decision.state == State::TwoVersions && !item.here.contents.empty()) {
+            if (auto error = KeepOurs(item)) {
+                return error;
+            }
+        }
+        if (context.stop.stop_requested()) {
+            return {Problem::Cancelled};
+        }
         const auto outcome = Backups::Restore(context.folders, item.save, version.id, context.keep,
                                               item.here.contents);
         if (outcome.error) {
             return FromLocal(outcome.error);
         }
-        if (decision.state == State::TwoVersions && outcome.version) {
-            if (const auto error = Pin(item, *outcome.version, settings.pc_name)) {
-                return FromLocal(error);
-            }
-        }
         Base base{decision.vector, head.contents};
         Join(base.vector, head.vector);
         known.saves[item.id] = std::move(base);
-        return Store();
+        if (Store()) {
+            // The next look sees that both have the same save.
+            LOG_WARNING(Frontend, "Save sync could not note the save it took for {}", item.id);
+        }
+        return {};
+    }
+
+    /// Pins a backup of the save here, which the player did not choose.
+    Error KeepOurs(const Item& item) const {
+        const auto made = Backups::BackUpChanged(context.folders, item.save, context.keep,
+                                                 Backups::Kind::BeforeRestore);
+        if (made.error) {
+            return FromLocal(made.error);
+        }
+        for (const auto& version : Backups::List(context.folders, item.save.key)) {
+            if (version.contents == item.here.contents && !version.damaged) {
+                const auto error = Pin(item, version, settings.pc_name);
+                return error ? FromLocal(error) : Error{};
+            }
+        }
+        return {Problem::Outdated};
     }
 
     /// Gets every version that the player did not choose and pins it.
@@ -1034,7 +1057,11 @@ Error Run(const Context& context, Direction direction, std::vector<Item>& items,
         };
         for (auto& item : items) {
             if (!item.error && item.state == State::UpToDate) {
-                if (auto error = session.Agree(item, session.Compare(item))) {
+                const auto decision = session.Compare(item);
+                if (item.error || item.state != State::UpToDate) {
+                    continue;
+                }
+                if (auto error = session.Agree(item, decision)) {
                     return error;
                 }
             }
@@ -1051,7 +1078,11 @@ Error Run(const Context& context, Direction direction, std::vector<Item>& items,
             if (progress) {
                 progress(item, ++number, count);
             }
+            // The save can have changed since.
             const auto decision = session.Compare(item);
+            if (!has_turn(item)) {
+                continue;
+            }
             Error error;
             if (item.state == State::GoesUp) {
                 if (decision.changed) {
@@ -1062,7 +1093,7 @@ Error Run(const Context& context, Direction direction, std::vector<Item>& items,
                 if (!error) {
                     error = session.Send(item);
                 }
-            } else if (item.state == State::Newer) {
+            } else {
                 error = session.Take(item, decision, decision.heads.front());
             }
             if (!error) {

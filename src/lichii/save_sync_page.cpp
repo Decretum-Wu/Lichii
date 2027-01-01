@@ -486,6 +486,12 @@ void SaveSyncPage::ChooseFolder() {
 }
 
 void SaveSyncPage::Prepare(Sync::Settings next) {
+    if (!next.on) {
+        // The question only shows what the profile in use sends. The others join by themselves.
+        std::erase_if(next.players, [owner = CurrentSaveOwner()](const auto& player) {
+            return player.first != owner;
+        });
+    }
     busy = tr("Looking…");
     Rebuild();
     SaveSyncManager::Instance()->Look(
@@ -536,11 +542,18 @@ void SaveSyncPage::Confirm(Sync::Settings next, const Sync::Preview& preview, st
         rows->addWidget(MakeText(text, Spotlight::Font(13, 600), Color::TextSoft()));
     };
 
+    // Two profiles of this PC can't share the saves of one player.
+    auto there = preview.players;
+    std::erase_if(there, [&](const auto& found) {
+        return std::ranges::any_of(next.players, [&](const auto& player) {
+            return player.first != owner && player.second.id == found.player.id;
+        });
+    });
     // The one that this profile had before, else the one with its name.
-    int player = static_cast<int>(preview.players.size());
+    int player = static_cast<int>(there.size());
     QStringList players;
-    for (std::size_t i = 0; i < preview.players.size(); ++i) {
-        const auto& found = preview.players[i];
+    for (std::size_t i = 0; i < there.size(); ++i) {
+        const auto& found = there[i];
         QStringList pcs;
         for (const auto& pc : found.pcs) {
             pcs << QString::fromStdString(pc);
@@ -614,8 +627,8 @@ void SaveSyncPage::Confirm(Sync::Settings next, const Sync::Preview& preview, st
         next.pc_name = ThisPcName().toStdString();
     }
     const auto index = static_cast<std::size_t>(player);
-    if (index < preview.players.size()) {
-        next.players[owner] = {preview.players[index].player.id, profile.toStdString()};
+    if (index < there.size()) {
+        next.players[owner] = {there[index].player.id, profile.toStdString()};
     } else {
         // The id of the profile, unless somebody brought this very profile over from there.
         const bool taken = std::ranges::any_of(
@@ -637,7 +650,7 @@ void SaveSyncPage::Confirm(Sync::Settings next, const Sync::Preview& preview, st
             }
             self->busy.clear();
             self->Rebuild();
-            if (error) {
+            if (error && error.problem != Problem::Cancelled) {
                 self->ShowProblem(tr("Lichii can't use this place"), error);
             }
         });
@@ -673,7 +686,7 @@ void SaveSyncPage::StartAgain() {
 
 void SaveSyncPage::Get(const Sync::Item& item) {
     SaveSyncManager::Instance()->Choose(
-        item, item.there.front().contents, {},
+        item, item.there.front().contents,
         [self = QPointer<SaveSyncPage>{this}](const Sync::Error& error) {
             SaveSyncManager::Instance()->Refresh();
             if (self && error) {

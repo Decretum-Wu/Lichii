@@ -143,8 +143,11 @@ private:
             return {up ? Problem::Local : Problem::Failed, in.errorString().toStdString()};
         }
         const auto size = in.size();
+        // Never writes through a link that somebody left under this name.
+        std::error_code ec;
+        fs::remove(NativePath(to), ec);
         QFile out(PathText(to));
-        if (!out.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+        if (!out.open(QIODevice::WriteOnly | QIODevice::NewOnly)) {
             return write_problem(0, out.errorString());
         }
         QByteArray buffer(1024 * 1024, Qt::Uninitialized);
@@ -169,7 +172,6 @@ private:
             return write_problem(static_cast<u64>(size), out.errorString());
         }
         out.close();
-        std::error_code ec;
         if (total != size || !Files::Sync(to, false) ||
             fs::file_size(NativePath(to), ec) != static_cast<u64>(size) || ec) {
             return write_problem(static_cast<u64>(size), QStringLiteral("incomplete copy"));
