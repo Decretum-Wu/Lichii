@@ -229,7 +229,7 @@ private slots:
         constexpr u64 Base = 0x0400F2C0115B6000;
         const auto find = [&](bool in_library = true) {
             return FindSaveOf(root, Base, owner,
-                              in_library ? std::optional<u64>{Base | 1} : std::nullopt);
+                              in_library ? std::set<u64>{Base | 1} : std::set<u64>{});
         };
         const auto make = [&root](u64 title, const std::string& whose, bool used) {
             const auto save =
@@ -255,11 +255,14 @@ private slots:
         make(Base | 1, owner, false);
         make(Base, owner, true);
         QCOMPARE(find().title_id, Base);
+        QCOMPARE(FindSaveOf(root, Base | 1, owner, {Base | 1}).title_id, Base);
         make(Base | 1, owner, true);
         QCOMPARE(find().title_id, Base | 1);
 
         // The games of a collection have such ids too, and each has its own save.
-        QCOMPARE(FindSaveOf(root, Base | 2, owner, Base | 2).title_id, Base | 2);
+        const std::set<u64> collection{Base, Base | 1, Base | 2};
+        QCOMPARE(FindSaveOf(root, Base | 2, owner, collection).title_id, Base | 2);
+        QCOMPARE(FindSaveOf(root, Base, owner, collection).title_id, Base);
     }
 };
 
