@@ -551,6 +551,11 @@ void SaveSyncPage::Confirm(Sync::Settings next, const Sync::Preview& preview, st
     });
     // The one that this profile had before, else the one with its name.
     int player = static_cast<int>(there.size());
+    const auto before = next.players.find(owner);
+    const bool known = before != next.players.end() &&
+                       std::ranges::any_of(there, [&before](const auto& found) {
+                           return found.player.id == before->second.id;
+                       });
     QStringList players;
     for (std::size_t i = 0; i < there.size(); ++i) {
         const auto& found = there[i];
@@ -561,9 +566,7 @@ void SaveSyncPage::Confirm(Sync::Settings next, const Sync::Preview& preview, st
         const auto name = QString::fromStdString(found.player.name);
         players << tr("%1's saves from %2", "Mila's saves from Desktop")
                        .arg(name, QLocale().createSeparatedList(pcs));
-        const auto before = next.players.find(owner);
-        if (before != next.players.end() ? before->second.id == found.player.id
-                                         : name == profile) {
+        if (known ? before->second.id == found.player.id : name == profile) {
             player = static_cast<int>(i);
         }
     }
