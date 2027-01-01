@@ -232,6 +232,8 @@ private:
     std::size_t player_index;
     bool debug;
     bool is_powered_on;
+    /// UpdateUI is setting the widgets from a temporary controller.
+    bool showing_temporary{};
 
     InputCommon::InputSubsystem* input_subsystem;
 

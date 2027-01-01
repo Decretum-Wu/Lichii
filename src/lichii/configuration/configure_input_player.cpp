@@ -22,6 +22,7 @@
 #include <QVBoxLayout>
 #include "common/assert.h"
 #include "common/param_package.h"
+#include "common/scope_exit.h"
 #include "common/settings.h"
 #include "hid_core/frontend/emulated_controller.h"
 #include "hid_core/hid_core.h"
@@ -917,6 +918,9 @@ ConfigureInputPlayer::ConfigureInputPlayer(QWidget* parent, std::size_t player_i
     }
 
     connect(ui->sliderZLThreshold, &QSlider::valueChanged, [=, this] {
+        if (showing_temporary) {
+            return;
+        }
         Common::ParamPackage param =
             emulated_controller->GetButtonParam(Settings::NativeButton::ZL);
         if (param.Has("threshold")) {
@@ -927,6 +931,9 @@ ConfigureInputPlayer::ConfigureInputPlayer(QWidget* parent, std::size_t player_i
     });
 
     connect(ui->sliderZRThreshold, &QSlider::valueChanged, [=, this] {
+        if (showing_temporary) {
+            return;
+        }
         Common::ParamPackage param =
             emulated_controller->GetButtonParam(Settings::NativeButton::ZR);
         if (param.Has("threshold")) {
@@ -1116,6 +1123,9 @@ ConfigureInputPlayer::ConfigureInputPlayer(QWidget* parent, std::size_t player_i
 
         connect(analog_map_range_spinbox[analog_id], qOverload<int>(&QSpinBox::valueChanged),
                 [=, this] {
+                    if (showing_temporary) {
+                        return;
+                    }
                     Common::ParamPackage param = emulated_controller->GetStickParam(analog_id);
                     const auto spinbox_value = analog_map_range_spinbox[analog_id]->value();
                     param.Set("range", spinbox_value / 100.0f);
@@ -1123,6 +1133,9 @@ ConfigureInputPlayer::ConfigureInputPlayer(QWidget* parent, std::size_t player_i
                 });
 
         connect(analog_map_deadzone_slider[analog_id], &QSlider::valueChanged, [=, this] {
+            if (showing_temporary) {
+                return;
+            }
             Common::ParamPackage param = emulated_controller->GetStickParam(analog_id);
             const auto slider_value = analog_map_deadzone_slider[analog_id]->value();
             analog_map_deadzone_label[analog_id]->setText(tr("Deadzone: %1%").arg(slider_value));
@@ -1131,6 +1144,9 @@ ConfigureInputPlayer::ConfigureInputPlayer(QWidget* parent, std::size_t player_i
         });
 
         connect(analog_map_modifier_slider[analog_id], &QSlider::valueChanged, [=, this] {
+            if (showing_temporary) {
+                return;
+            }
             Common::ParamPackage param = emulated_controller->GetStickParam(analog_id);
             const auto slider_value = analog_map_modifier_slider[analog_id]->value();
             analog_map_modifier_label[analog_id]->setText(
@@ -1757,6 +1773,11 @@ void ConfigureInputPlayer::ClearAll() {
 }
 
 void ConfigureInputPlayer::UpdateUI() {
+    // Setting the sliders must not count as an edit, which would save the temporary controller.
+    showing_temporary = emulated_controller->HasTemporaryInputParams();
+    SCOPE_EXIT {
+        showing_temporary = false;
+    };
     for (int button = 0; button < Settings::NativeButton::NumButtons; ++button) {
         const Common::ParamPackage param = emulated_controller->GetButtonParam(button);
         button_map[button]->setText(ButtonToText(param));
