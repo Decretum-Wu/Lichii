@@ -51,6 +51,7 @@
 #include "lichii/bug_reporter.h"
 #include "lichii/sent_reports.h"
 #include "lichii/tools_dialog_layout.h"
+#include "lichii/unpack_progress.h"
 #include "lichii/game/game_list.h"
 #include "lichii/game/search_field.h"
 #include "lichii/graphics_start_message.h"
@@ -3360,8 +3361,11 @@ bool MainWindow::LoadROM(const QString& filename, Service::AM::FrontendAppletPar
     if (!PcTrial::Check(PcTrial::Stage::BeforeLoad, filename.toStdString())) {
         return false;
     }
+    std::optional<UnpackProgress> unpacking{std::in_place, this, [this] { return close_pending; }};
     const Core::SystemResultStatus result{
         QtCommon::system->TryLoad(*render_window, filename.toStdString(), params)};
+    const bool cancelled = unpacking->Cancelled();
+    unpacking.reset();
 
     if (result != Core::SystemResultStatus::Success) {
         // The failed boot may have made a surface on the render widget that never presented.
@@ -3369,6 +3373,10 @@ bool MainWindow::LoadROM(const QString& filename, Service::AM::FrontendAppletPar
         // whatever the desktop composes through it.
         render_window->ReleaseRenderTarget();
         QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+        if (cancelled) {
+            LOG_INFO(Frontend, "The launch was cancelled while the game was unpacked");
+            return false;
+        }
         // What automatic reports call it. Empty for a game file or key that is missing or bad.
         std::string_view reason;
         switch (result) {
@@ -3464,12 +3472,21 @@ bool MainWindow::ConfirmLowRamBoot(const QString& filename,
                                    const Service::AM::FrontendAppletParameters& params) {
     const auto ram = Common::GetHostRam();
     if (!UISettings::values.show_low_ram_warning.GetValue() ||
-        !Common::IsBelowSwitch2RamMinimum(ram) ||
-        !Core::FindSwitch2Program(
+        !Common::IsBelowSwitch2RamMinimum(ram)) {
+        return true;
+    }
+    {
+        const UnpackProgress unpacking{this, [this] { return close_pending; }};
+        const auto switch2 = Core::FindSwitch2Program(
             *QtCommon::system,
             Core::GetGameFileFromPath(QtCommon::vfs, filename.toUtf8().constData()),
-            params.program_id, params.program_index)) {
-        return true;
+            params.program_id, params.program_index);
+        if (unpacking.Cancelled()) {
+            return false;
+        }
+        if (!switch2) {
+            return true;
+        }
     }
 
     QMessageBox box(QMessageBox::Warning, tr("Not enough RAM"),
@@ -7066,7 +7083,14 @@ void MainWindow::OpenPerGameConfiguration(u64 title_id, const std::string& file_
         return;
     }
     ConfigurePerGame dialog(this, title_id, file_name, vk_device_records, *QtCommon::system);
-    dialog.LoadFromFile(Core::GetGameFileFromPath(QtCommon::vfs, file_name));
+    {
+        const UnpackProgress unpacking{this, [this] { return close_pending; }};
+        dialog.LoadFromFile(Core::GetGameFileFromPath(QtCommon::vfs, file_name));
+        if (unpacking.Cancelled()) {
+            Settings::RestoreGlobalState(QtCommon::system->IsPoweredOn());
+            return;
+        }
+    }
     connect(&dialog, &ConfigurePerGame::GlobalSettingsRequested, this, [this](bool profiles) {
         QTimer::singleShot(0, this, [this, profiles] { OpenGlobalConfiguration(profiles); });
     });

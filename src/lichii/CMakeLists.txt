@@ -349,6 +349,7 @@ add_executable(lichii
     spotlight/stopping_overlay.cpp spotlight/stopping_overlay.h
     spotlight/style.cpp spotlight/style.h
 
+    unpack_progress.h unpack_progress.cpp
     data_dialog.h data_dialog.cpp
     ryujinx_dialog.h ryujinx_dialog.cpp
     main_window.h main_window.cpp main.ui
