@@ -280,7 +280,7 @@ void DrawContext::ApplyMirrors(DrawPlan& plan, bool allow_create) {
         if (mirror == nullptr) {
             const Debug::Config& debug = Debug::Get();
             const bool copy_shadow =
-                impl.refused_shadow && !plan.raw_global && debug.shadow_storage &&
+                impl.refused_shadow && !plan.raw_global && impl.shadow_storage &&
                 use.size <= debug.refused_shadow_max_bytes && shadows.size() < MAX_LIVE_SHADOWS &&
                 std::ranges::count_if(shadows, [](const Shadow& entry) { return !entry.mirror; }) <
                     static_cast<std::ptrdiff_t>(MAX_LIVE_COPY_SHADOWS);
@@ -1023,7 +1023,7 @@ bool DrawContext::HasOverlappingShadow(const Pool& pool, u64 begin, u64 end) con
 
 void DrawContext::NoteExtraRead(const BufferRef& ref, u64 size) {
     if (ref.pool != nullptr && ref.pool->SharesGuestMemory() &&
-        (Debug::Get().shadow_storage || impl.pool_mirror_mode != 0)) {
+        (impl.shadow_storage || impl.pool_mirror_mode != 0)) {
         extra_uses.push_back({ref.pool, ref.pool_offset, size});
     }
 }

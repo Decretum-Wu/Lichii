@@ -55,6 +55,7 @@ struct ClearPipelineKey {
     bool stencil{};
     u32 stencil_mask{};
     u32 stencil_reference{};
+    u32 color_count{1};
     bool operator==(const ClearPipelineKey&) const = default;
 };
 

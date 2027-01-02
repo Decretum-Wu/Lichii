@@ -1441,6 +1441,8 @@ struct Context::Impl {
     void VtxCovOnPresent();
     [[nodiscard]] VtxCov ReadOnlyMirrorMiss(const Pool& pool) const;
     bool try_storage_vram{false};
+    /// Storage written by shaders goes to device-local copies, not to imported host memory.
+    bool shadow_storage{true};
     u64 try_storage_vram_max_bytes{u64{64} << 20};
     bool dispatch_order_by_barriers{false};
     std::atomic<bool> raw_split_import{true};

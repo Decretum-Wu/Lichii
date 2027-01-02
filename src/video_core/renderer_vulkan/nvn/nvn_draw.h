@@ -604,6 +604,9 @@ private:
     [[nodiscard]] bool ScissorCoversFullTarget(VkExtent2D native_extent) const;
     void FlushPendingClears(BreakCause cause);
     bool MaskedColorClear(const VC::ClearColorPayload& p, VkRect2D rect, bool gated);
+    void ForgetPassState();
+    bool GatedClearInPass(VkRect2D rect, const VkClearColorValue& push, u32 color_mask,
+                          VkImageAspectFlags aspects, u32 stencil_reference);
     bool DrawnDepthStencilClear(const VC::ClearDepthStencilPayload& p, VkImageAspectFlags aspects,
                                 VkRect2D rect, bool gated);
     [[nodiscard]] RenderPassKey MakePassKey() const;

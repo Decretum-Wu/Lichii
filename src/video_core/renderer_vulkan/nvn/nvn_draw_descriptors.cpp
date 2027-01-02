@@ -1320,7 +1320,7 @@ bool DrawContext::BuildDescriptors(PipelineBase& pipe, DrawPlan& plan, bool grap
                                    ref.pool->backing == Pool::Backing::Imported;
         const bool split_shared = !unsized && !layout.uses_raw_global_memory &&
                                   ref.direct_imported && impl.refused_shadow &&
-                                  debug.shadow_storage;
+                                  impl.shadow_storage;
         const bool split_candidate =
             split_shared && write && !uniform &&
             size <= (impl.pool_mirror_mode != 0 ? debug.refused_shadow_max_bytes
@@ -1329,7 +1329,7 @@ bool DrawContext::BuildDescriptors(PipelineBase& pipe, DrawPlan& plan, bool grap
             ubo_candidate || split_candidate ||
             (storage_candidate && (impl.pool_mirror_mode != 0
                                        ? true
-                                       : write && debug.shadow_storage && size <= debug.shadow_max_bytes));
+                                       : write && impl.shadow_storage && size <= debug.shadow_max_bytes));
         plan.shadow_candidates |= shadowable;
         const bool split_reader = split_shared && !write && impl.pool_mirror_mode != 0;
         plan.UseRange(ref.pool, ref.pool_offset, size, write,
@@ -1587,7 +1587,7 @@ bool DrawContext::BuildDescriptors(PipelineBase& pipe, DrawPlan& plan, bool grap
                     impl.NoteUse(*ref.pool, plan.flight->seq);
                     const bool shadowable = (!layout.uses_raw_global_memory || impl.try_storage_vram) &&
                                             (impl.pool_mirror_mode != 0 ||
-                                             (binding.is_written && Debug::Get().shadow_storage &&
+                                             (binding.is_written && impl.shadow_storage &&
                                               ref.range <= Debug::Get().shadow_max_bytes));
                     plan.shadow_candidates |= shadowable;
                     plan.UseRange(ref.pool, ref.pool_offset, ref.range, binding.is_written,

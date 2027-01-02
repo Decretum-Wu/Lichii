@@ -234,8 +234,11 @@ Context::Impl::Impl(const Device& device_, std::mutex& submit_mutex_,
     const bool storage_vram_supported = device.IsBufferDeviceAddressSupported() &&
                                         device.IsShaderInt64Supported() &&
                                         device.IsDescriptorAliasingSupported();
-    try_storage_vram = options.try_storage_vram.value_or(storage_vram_supported &&
-                                                         Debug::Get().try_storage_vram);
+    // With one memory for both processors, device-local copies of guest memory only cost passes.
+    const bool unified_memory = device.IsMoltenVK();
+    try_storage_vram = options.try_storage_vram.value_or(
+        storage_vram_supported && !unified_memory && Debug::Get().try_storage_vram);
+    shadow_storage = !unified_memory && Debug::Get().shadow_storage;
     try_storage_vram_max_bytes =
         options.try_storage_vram_max_bytes.value_or(Debug::Get().try_storage_vram_max_bytes);
     pool_mirror_mode = (std::min)(

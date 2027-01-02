@@ -1544,13 +1544,17 @@ bool DrawContext::BeginPass(bool read_only_depth) {
     if (impl.debug_capture) [[unlikely]] {
         CaptureOnPassBegin();
     }
-    dynamic_dirty |= DIRTY_VIEWPORT | DIRTY_SCISSOR;
-    bound_pipeline = VK_NULL_HANDLE;
-    bound_state.Reset();
+    ForgetPassState();
     if (costsplit) {
         CostSplitOnPass();
     }
     return true;
+}
+
+void DrawContext::ForgetPassState() {
+    dynamic_dirty |= DIRTY_VIEWPORT | DIRTY_SCISSOR;
+    bound_pipeline = VK_NULL_HANDLE;
+    bound_state.Reset();
 }
 
 void DrawContext::EndPass(BreakCause cause) {
@@ -2233,6 +2237,13 @@ void DrawContext::ClearColor(const VC::ClearColorPayload& p) {
     if (rect.extent.width == 0 || rect.extent.height == 0) {
         return finish();
     }
+    if (host->HostGatesDraws() && attachment == 0 && !p.is_integer) {
+        VkClearColorValue color;
+        std::memcpy(color.float32, p.color, sizeof(color.float32));
+        if (GatedClearInPass(rect, color, p.mask & 0xF, 0, 0)) {
+            return finish();
+        }
+    }
     if ((p.mask & 0xF) != 0xF || host->HostGatesDraws()) {
         const bool gated = host->HostSuspendCondition();
         if (!MaskedColorClear(p, rect, gated)) {
@@ -2321,7 +2332,13 @@ void DrawContext::ClearDepthStencil(const VC::ClearDepthStencilPayload& p) {
     }
     VkImageAspectFlags drawn = 0;
     if (host->HostGatesDraws()) {
-        drawn = std::exchange(aspects, 0);
+        drawn = aspects;
+        if (aspects != 0 &&
+            GatedClearInPass(rect, VkClearColorValue{.float32 = {p.depth, 0.0f, 0.0f, 0.0f}}, 0,
+                             aspects, static_cast<u32>(p.stencil) & 0xFF)) {
+            drawn = 0;
+        }
+        aspects = 0;
     }
     if (stencil_bits != 0 && stencil_bits != 0xFF && storage.host.stencil) {
         drawn |= VK_IMAGE_ASPECT_STENCIL_BIT;

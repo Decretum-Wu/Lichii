@@ -146,24 +146,16 @@ VkPipeline ClearPipelines::Get(const Device& device, const ClearPipelineKey& key
         .minDepthBounds = 0.0f,
         .maxDepthBounds = 0.0f,
     };
-    const VkPipelineColorBlendAttachmentState attachment{
-        .blendEnable = VK_FALSE,
-        .srcColorBlendFactor = VK_BLEND_FACTOR_ONE,
-        .dstColorBlendFactor = VK_BLEND_FACTOR_ZERO,
-        .colorBlendOp = VK_BLEND_OP_ADD,
-        .srcAlphaBlendFactor = VK_BLEND_FACTOR_ONE,
-        .dstAlphaBlendFactor = VK_BLEND_FACTOR_ZERO,
-        .alphaBlendOp = VK_BLEND_OP_ADD,
-        .colorWriteMask = key.color_mask,
-    };
+    std::array<VkPipelineColorBlendAttachmentState, MAX_COLOR_TARGETS> attachments{};
+    attachments[0].colorWriteMask = key.color_mask;
     const VkPipelineColorBlendStateCreateInfo blend{
         .sType = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO,
         .pNext = nullptr,
         .flags = 0,
         .logicOpEnable = VK_FALSE,
         .logicOp = VK_LOGIC_OP_COPY,
-        .attachmentCount = key.depth || key.stencil ? 0u : 1u,
-        .pAttachments = key.depth || key.stencil ? nullptr : &attachment,
+        .attachmentCount = key.color_count,
+        .pAttachments = attachments.data(),
         .blendConstants = {0.0f, 0.0f, 0.0f, 0.0f},
     };
     static constexpr std::array dynamic_states{VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR};
@@ -278,6 +270,53 @@ bool DrawClearTriangle(DrawHost& host, Context::Impl& impl, VkRenderPass render_
 
 }
 
+bool DrawContext::GatedClearInPass(VkRect2D rect, const VkClearColorValue& push, u32 color_mask,
+                                   VkImageAspectFlags aspects, u32 stencil_reference) {
+    if (!pass_open || framebuffer_layers != 1) {
+        return false;
+    }
+    u32 color_count = 0;
+    for (u32 slot = 0; slot < color_target_count; ++slot) {
+        if (!color_targets[slot].texture) {
+            continue;
+        }
+        if (color_count++ == 0 && color_mask != 0) {
+            const TargetBinding& target = color_targets[slot];
+            HostFormat format = target.texture->host;
+            if (target.ref.view.set_format) {
+                format = ResolveHostFormat(impl.device, target.ref.view.format).value_or(format);
+            }
+            if (VideoCore::Surface::IsPixelFormatInteger(format.pixel_format)) {
+                return false;
+            }
+        }
+    }
+    const RenderPassKey key = MakePassKey();
+    const VkRenderPass render_pass = resources.Cache().GetRenderPass(key);
+    if (!render_pass) {
+        return false;
+    }
+    const VkPipeline clear_pipeline = resources.clears.Get(
+        impl.device, {
+                         .render_pass = render_pass,
+                         .samples = static_cast<VkSampleCountFlagBits>((std::max)(key.samples, 1u)),
+                         .color_mask = color_mask,
+                         .depth = (aspects & VK_IMAGE_ASPECT_DEPTH_BIT) != 0,
+                         .stencil = (aspects & VK_IMAGE_ASPECT_STENCIL_BIT) != 0,
+                         .stencil_mask = 0xFF,
+                         .stencil_reference = stencil_reference,
+                         .color_count = color_count,
+                     });
+    const auto command = host->HostGateDraw({.count = 3, .instances = 1});
+    if (!command) {
+        return false;
+    }
+    host->HostPassEnding();
+    resources.clears.Draw(host->HostCmd(), clear_pipeline, rect, push, command);
+    ForgetPassState();
+    return true;
+}
+
 bool DrawContext::MaskedColorClear(const VC::ClearColorPayload& p, VkRect2D rect, bool gated) {
     const TargetBinding& target = color_targets[p.index];
     Texture& texture = *target.texture;
@@ -366,6 +405,7 @@ bool DrawContext::DrawnDepthStencilClear(const VC::ClearDepthStencilPayload& p,
         .stencil = (aspects & VK_IMAGE_ASPECT_STENCIL_BIT) != 0,
         .stencil_mask = static_cast<u32>(p.stencil_mask) & 0xFF,
         .stencil_reference = static_cast<u32>(p.stencil) & 0xFF,
+        .color_count = 0,
     };
     const VkPipeline clear_pipeline = resources.clears.Get(impl.device, pipeline_key);
     const VkClearColorValue depth{.float32 = {p.depth, 0.0f, 0.0f, 0.0f}};
