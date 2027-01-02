@@ -5064,10 +5064,14 @@ TEST_CASE("A frame that ends inside a draw leaves the texture buffer views alone
     };
     {
         std::scoped_lock draw{cache.mutex};
-        cache.FillImageViews(views, false, false);
-        for (u32 frame = 0; frame < 100; ++frame) {
+        // Too few for a sweep, until they are idle and the rest comes.
+        const auto first = std::span{views}.first(16000);
+        cache.FillImageViews(first, false, false);
+        for (u32 frame = 0; frame < 40; ++frame) {
             end_frame();
         }
+        cache.FillImageViews(std::span{views}.subspan(first.size()), false, false);
+        end_frame();
         CHECK(Access::CachedDescriptors(cache) == count);
         CHECK(std::ranges::all_of(views, [&](const ImageViewInOut& view) {
             return cache.TryGetImageView(view.id) != nullptr;
