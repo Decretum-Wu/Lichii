@@ -538,7 +538,7 @@ struct GuestTextures {
         system.Initialize();
         process = std::make_unique<Kernel::KProcess>(system.Kernel());
         auto& table = process->GetPageTable().GetImpl();
-        table.Resize(24, 12);
+        table.Resize(28, 12);
         u8* const backing = physical.GetPointerFromRaw<u8>(0x10000);
         std::memcpy(backing, bytes.data(), bytes.size());
         for (u64 page = 0; page < size / 0x1000; ++page) {
@@ -1048,6 +1048,55 @@ TEST_CASE("An ASTC array is transcoded in the batches the device has memory for"
     CHECK(array->Download(image) == expected);
     CHECK(watch.wrong == 0);
     CHECK(watch.copied_layers == batches);
+}
+
+TEST_CASE("A large ASTC array that's stored re-compressed takes a written layer",
+          "[video_core][vulkan][upload_staging_memory]") {
+    using Access = VideoCommon::UploadMemoryTestAccess;
+    using VideoCommon::ImageFlagBits;
+    constexpr u32 Layer = 5;
+    // 64 MiB: arrays from that size on note which layers were written.
+    constexpr auto Format = VideoCore::Surface::PixelFormat::ASTC_2D_4X4_UNORM;
+    const auto array = std::make_unique<AstcArray>(Format, 2048, 1, 16);
+    REQUIRE_FALSE(array->h.device->IsOptimalAstcSupported());
+    const auto guest = std::make_unique<GuestTextures>(array->h, array->guest);
+    auto& cache = *guest->cache;
+    const auto id =
+        Access::Insert(cache, array->info, GuestTextures::GpuAddr, GuestTextures::CpuAddr);
+    auto& image = Access::Get(cache, id);
+    Access::Refresh(cache, id);
+    REQUIRE(Access::Uploads(cache) == 1);
+    const std::vector<u8> before = array->Download(image);
+
+    // Each block gets another color.
+    const u32 stride = array->info.layer_stride;
+    const std::span<u8> written = std::span{array->guest}.subspan(u64{Layer} * stride, stride);
+    for (size_t i = 0; i < written.size(); ++i) {
+        written[i] = i % 16 < 8 ? written[i] : static_cast<u8>(~written[i]);
+    }
+    const DAddr address = GuestTextures::CpuAddr + u64{Layer} * stride;
+    guest->device.WriteBlockUnsafe(address, written.data(), written.size());
+    cache.WriteMemory(address, stride);
+    REQUIRE(image.dirty_layers == std::vector<u64>{u64{1} << Layer});
+    Access::Refresh(cache, id);
+    CHECK(False(image.flags & ImageFlagBits::CpuModified));
+    CHECK(image.dirty_layers.empty());
+    CHECK(Access::Uploads(cache) == 2);
+
+    const std::vector<u8> after = array->Download(image);
+    const size_t layer_bytes = after.size() / array->layers;
+    for (u32 layer = 0; layer < array->layers; ++layer) {
+        CAPTURE(layer);
+        const auto at = static_cast<std::ptrdiff_t>(layer * layer_bytes);
+        const bool same = std::equal(after.begin() + at,
+                                     after.begin() + at + static_cast<std::ptrdiff_t>(layer_bytes),
+                                     before.begin() + at);
+        CHECK(same == (layer != Layer));
+    }
+    // As the whole array uploaded at once
+    Vulkan::Image whole(*array->h.runtime, array->info, 0x10000000, 0);
+    array->Upload(whole, VK_WHOLE_SIZE);
+    CHECK((after == array->Download(whole)));
 }
 
 TEST_CASE("An ASTC array decoded a layer at a time asks for one layer's blocks",

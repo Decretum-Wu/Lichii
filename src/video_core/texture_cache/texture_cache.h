@@ -6027,7 +6027,7 @@ template <class P>
 bool TextureCache<P>::UploadWrittenLayers(Image& image) {
     if constexpr (requires { &Runtime::AccelerateImageUploadLayers; }) {
         const bool accelerated = True(image.flags & ImageFlagBits::AcceleratedUpload);
-        if (!accelerated && !UploadsByLayer(image)) {
+        if (accelerated ? !runtime.CanAccelerateImageUploadLayers(image) : !UploadsByLayer(image)) {
             return false;
         }
         const u32 num_layers = static_cast<u32>(image.info.resources.layers);
