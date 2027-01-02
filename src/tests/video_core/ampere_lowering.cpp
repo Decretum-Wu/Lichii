@@ -756,6 +756,52 @@ TEST_CASE("Ampere calls find a return address set ahead of them", "[video_core][
     REQUIRE(lowered.error == "native call linkage mode");
 }
 
+TEST_CASE("Ampere calls with a return address set ahead of them reach functions that branch",
+          "[video_core][ampere]") {
+    // The slow path of a square root: the argument is copied between the link's MOV and the call,
+    // and the function compares it and branches.
+    const std::array<Instruction, 8> original{{
+        {{0x00097802, 0x30, 0x00000f00, 0}}, // MOV R9, 0x30
+        {{0x00047a02, 0x00c00000, 0x00000f00, 0}}, // MOV R4, c[3][0]
+        {{0x00007944, 0x10, 0x03c00000, 0}}, // CALL.REL.NOINC 0x40
+        EXIT,
+        {{0x0400720b, 0xff, 0x03f01000, 0}}, // FSETP.LT P0, PT, R4, RZ, PT
+        {{0x00000947, 0x10, 0x03800000, 0}}, // @P0 BRA 0x70
+        {{0x00047802, 0x5, 0x00000f00, 0}},
+        {{0x09007950, 0xffffff80, 0x03c3ffff, 0}}, // RET.REL.NODEC R9
+    }};
+    const auto lowered = LowerToMaxwell(original);
+    INFO(lowered.error);
+    REQUIRE(static_cast<bool>(lowered));
+    CHECK(lowered.source_size == sizeof(original));
+
+    const auto refused = [](std::span<const Instruction> code) {
+        const auto result = LowerToMaxwell(code);
+        return !result && result.error == "native call linkage mode";
+    };
+    auto code = original;
+    code[5] = {{0x00007947, 0x10, 0x00000000, 0}}; // BRA P0, 0x70
+    CHECK(static_cast<bool>(LowerToMaxwell(code)));
+    // The function writes the link, on the path that its branch skips.
+    code = original;
+    code[6] = {{0x00097802, 0x5, 0x00000f00, 0}};
+    CHECK(refused(code));
+    // Something between the MOV and the call writes the link.
+    code = original;
+    code[1] = {{0x00097a02, 0x00c00000, 0x00000f00, 0}};
+    CHECK(refused(code));
+    // What comes before the function goes on into it.
+    code = original;
+    code[3] = {{0x00007918, 0, 0, 0}};
+    CHECK(refused(code));
+    // Another branch goes into the function, or between the MOV and the call.
+    for (const u32 target : {0x60U, 0x10U}) {
+        std::vector<Instruction> entered{original.begin(), original.end()};
+        entered.push_back({{0x00000947, target - 0x90, 0x0383ffff, 0}});
+        CHECK(refused(entered));
+    }
+}
+
 TEST_CASE("Ampere programs go on past an EXIT that a branch jumps over", "[video_core][ampere]") {
     // A call, then a branch over an EXIT to more of the program, with another call there.
     const std::array<Instruction, 8> code{{

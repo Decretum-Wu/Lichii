@@ -127,6 +127,7 @@ inline LoweredProgram LowerToMaxwellWith(std::span<const Instruction> code, u32 
     std::vector<u32> bounded_links(code.size(), ~0U), direct_targets(code.size(), ~0U);
     std::vector<std::pair<u32, u32>> control_edges;
     bool bounded_control = !geometry_stage;
+    bool direct_control = bounded_control; // every branch goes where control_edges says
     control_entries[0] = true;
     const auto write_count = [](const Instruction& instruction) -> std::optional<u32> {
         switch (instruction.Bits(0, 12)) {
@@ -143,6 +144,9 @@ inline LoweredProgram LowerToMaxwellWith(std::span<const Instruction> code, u32 
         case 0x223: case 0x423: case 0x623: case 0x823: case 0xa23:
         case 0x243: case 0x245: case 0x306: case 0x905:
         case 0x919: case 0xc12: case 0x300: case 0x210: case 0x308:
+        case 0xa02: case 0xc20: case 0x624: case 0xa24: case 0xc24: case 0xa10: case 0xc10:
+        case 0x20a: case 0x80a: case 0xa0a: case 0xc0a: case 0x326:
+        case 0x217: case 0x817: case 0xa17: case 0xc17:
             return instruction.Bits(16, 8) == 255 ? 0U : 1U;
         case 0x225: case 0x625: case 0x825: case 0xe25:
         case 0xa28: case 0x228: case 0x22b: case 0xa2b: case 0x62b: case 0x229: case 0x629:
@@ -162,6 +166,7 @@ inline LoweredProgram LowerToMaxwellWith(std::span<const Instruction> code, u32 
             if (width > 6) return std::nullopt;
             return width == 6 ? 4U : width == 5 ? 2U : 1U;
         }
+        case 0x20b: case 0x80b: case 0xa0b: case 0xc0b:
         case 0x20c: case 0x80c: case 0x81c: case 0x387: case 0x388: case 0xb1d: case 0x348: case 0x918:
         case 0x886: case 0x95b: case 0xf55: case 0xf56:
             return 0;
@@ -186,12 +191,16 @@ inline LoweredProgram LowerToMaxwellWith(std::span<const Instruction> code, u32 
             const u32 mode = instruction.words[2] & ~0x3ffffU;
             if (mode != (opcode == 0x944 ? 0x03c00000U : 0x03800000U) &&
                 !(opcode == 0x947 && mode == 0x0b800000)) bounded_control = false;
+            // Bits 87-90 are a branch's second predicate.
+            if (opcode == 0x947 ? (mode & ~0x0f800000U) != 0
+                                : mode != (opcode == 0x944 ? 0x03c00000U : 0x03800000U))
+                direct_control = false;
             const u64 raw = (instruction.words[1] & (opcode == 0x947 ? ~3U : ~0U)) |
                             (u64{instruction.words[2] & 0x3ffff} << 32);
             const s64 relative = static_cast<s64>(raw << 14) >> 14;
             const s64 target = s64{index} * 16 + 16 + relative;
             if (target < 0 || target % 16 || static_cast<u64>(target / 16) >= code.size()) {
-                bounded_control = false;
+                bounded_control = direct_control = false;
             } else {
                 direct_targets[index] = static_cast<u32>(target / 16);
                 control_entries[direct_targets[index]] = true;
@@ -205,12 +214,12 @@ inline LoweredProgram LowerToMaxwellWith(std::span<const Instruction> code, u32 
                    opcode != 0x941 && opcode != 0x942 && opcode != 0x948 &&
                    opcode != 0x348 && opcode != 0x94d && opcode != 0x950 && opcode != 0x95b &&
                    opcode != 0xf55 && opcode != 0xf56) {
-            bounded_control = false;
+            bounded_control = direct_control = false;
         }
     }
-    for (u32 index = 1; bounded_control && index < code.size(); ++index) {
+    for (u32 index = 1; direct_control && index < code.size(); ++index) {
         if (code[index].Bits(0, 12) != 0x944) continue;
-        if (code[index].words[0] != 0x7944) { bounded_control = false; break; }
+        if (code[index].words[0] != 0x7944) { bounded_control = false; continue; }
         std::array<bool, 256> overwritten{};
         u32 setup = index;
         for (u32 prior = index; prior-- > 0;) {
@@ -229,10 +238,57 @@ inline LoweredProgram LowerToMaxwellWith(std::span<const Instruction> code, u32 
             for (u32 component = 0; component < *count; ++component)
                 overwritten[destination + component] = true;
         }
-        if (bounded_links[index] == ~0U) { bounded_control = false; break; }
         for (u32 entry = setup + 1; entry <= index; ++entry)
-            if (control_entries[entry]) bounded_control = false;
+            if (control_entries[entry]) bounded_links[index] = ~0U;
+        if (bounded_links[index] == ~0U) bounded_control = false;
     }
+    // Whether a call whose link is set ahead of it goes to a function of its own: only calls enter
+    // it, and nothing in it writes the link. A function can branch inside, as the slow paths of
+    // divisions and square roots do (Animal Crossing's shoreline), which bounded_control can't.
+    const auto closed_callee = [&](u32 call) {
+        const u32 link = bounded_links[call], target = direct_targets[call];
+        if (link == ~0U || target == ~0U || target == 0) return false;
+        const auto unconditional = [](const Instruction& instruction) {
+            return instruction.Bits(12, 4) == 7 && instruction.Bits(87, 4) == 7;
+        };
+        const auto& previous = code[target - 1];
+        const u32 previous_opcode = previous.Bits(0, 12);
+        if (!unconditional(previous) ||
+            (previous_opcode != 0x947 && previous_opcode != 0x94d && previous_opcode != 0x950))
+            return false;
+        std::vector<bool> inside(code.size());
+        std::vector<u32> pending{target};
+        while (!pending.empty()) {
+            const u32 pc = pending.back();
+            pending.pop_back();
+            if (pc >= code.size()) return false;
+            if (inside[pc]) continue;
+            inside[pc] = true;
+            const auto& instruction = code[pc];
+            const u32 opcode = instruction.Bits(0, 12);
+            if (opcode == 0x950) {
+                if (!unconditional(instruction)) return false;
+                continue;
+            }
+            if (opcode == 0x945 || opcode == 0x947) {
+                if (direct_targets[pc] != ~0U) pending.push_back(direct_targets[pc]);
+                if (opcode == 0x947 && direct_targets[pc] != ~0U && unconditional(instruction))
+                    continue;
+            } else if (opcode != 0x941 && opcode != 0x942 && opcode != 0x948) {
+                const auto count = write_count(instruction);
+                const u32 destination = instruction.Bits(16, 8);
+                if (!count || !ordinary_operands(instruction) ||
+                    (destination <= link && link < destination + *count))
+                    return false;
+            }
+            pending.push_back(pc + 1);
+        }
+        return std::ranges::none_of(control_edges, [&](const auto& edge) {
+            const auto [source, destination] = edge;
+            return inside[destination] && !inside[source] &&
+                   (destination != target || code[source].Bits(0, 12) != 0x944);
+        });
+    };
     for (u32 index = 0; bounded_control && index < code.size(); ++index) {
         if (code[index].Bits(0, 12) != 0x944) continue;
         const u32 link = bounded_links[index], target = direct_targets[index];
@@ -4657,7 +4713,8 @@ inline LoweredProgram LowerToMaxwellWith(std::span<const Instruction> code, u32 
                 code[index - 1].words[1] == (index + 1) * 16 &&
                 code[index - 1].words[2] == 0xf00;
             if (index == 0 || insn.words[0] != 0x7944 ||
-                (insn.words[2] & ~0x3ffffU) != 0x03c00000 || (!adjacent && !bounded_control))
+                (insn.words[2] & ~0x3ffffU) != 0x03c00000 ||
+                (!adjacent && !bounded_control && !closed_callee(index)))
                 return fail(index, "native call linkage mode");
             const u64 raw = insn.words[1] | (u64{insn.words[2] & 0x3ffff} << 32);
             const s64 relative = static_cast<s64>(raw << 14) >> 14;
