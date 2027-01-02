@@ -638,6 +638,7 @@ private:
         u64 map_serial{};
         u64 tick{};
         u64 render_pass{};
+        u64 held_writes{};
         Maxwell::PrimitiveTopology topology{};
         bool is_indexed{};
     };

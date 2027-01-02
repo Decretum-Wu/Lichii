@@ -30,6 +30,7 @@
 #include "video_core/renderer_vulkan/vk_buffer_arena.h"
 #include "video_core/renderer_vulkan/vk_compute_buffer_copy.h"
 #include "video_core/renderer_vulkan/fragment_barrier_state.h"
+#include "video_core/renderer_vulkan/held_writes.h"
 #include "video_core/renderer_vulkan/frame_pacer.h"
 #include "video_core/renderer_vulkan/vk_master_semaphore.h"
 #include "video_core/vulkan_common/vulkan_wrapper.h"
@@ -171,6 +172,22 @@ public:
     /// of a renderpass.
     void RequestOutsideRenderPassOperationContext(
         std::source_location location = std::source_location::current());
+
+    /// Small writes left for the next work outside a render pass. `record` records the ones taken
+    /// from HeldWrites; RequestOutsideRenderPassOperationContext and submissions call it.
+    void SetHeldWriteRecorder(std::function<void()> record) {
+        record_held_writes = std::move(record);
+    }
+    [[nodiscard]] HeldWrites& Held() noexcept {
+        return held_writes;
+    }
+
+    /// A draw being prepared reads the bytes: ends the render pass if a held write changes them.
+    void NoteHeldRead(VkBuffer buffer, u64 offset, u64 size) {
+        if (!held_writes.Empty() && held_writes.Touches(buffer, offset, size)) [[unlikely]] {
+            RequestOutsideRenderPassOperationContext();
+        }
+    }
 
     void DeferFragmentBarrier() {
         JoinRecorders();
@@ -591,6 +608,12 @@ public:
     std::mutex submit_mutex;
 
 private:
+    void RecordHeldWrites() {
+        if (!held_writes.Empty()) {
+            record_held_writes();
+        }
+    }
+
     std::chrono::steady_clock::time_point last_flush{};
     std::chrono::steady_clock::time_point next_idle_gpu_check{};
     bool flush_pending{};
@@ -936,6 +959,8 @@ private:
     bool upload_cmdbuf_has_writes{};
 
     DeferredClear deferred_clear;
+    HeldWrites held_writes;
+    std::function<void()> record_held_writes;
 
     std::unique_ptr<CommandChunk> chunk;
     std::function<void()> on_submit;

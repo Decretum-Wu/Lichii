@@ -761,8 +761,13 @@ StagingBufferRef BufferCacheRuntime::DownloadStagingBuffer(size_t size, bool def
     return staging_pool.Request(size, MemoryUsage::Download, deferred);
 }
 
+void BufferCacheRuntime::NoteRead(VkBuffer buffer, u64 offset, u64 size) {
+    scheduler.NoteHeldRead(buffer, offset, size);
+}
+
 void BufferCacheRuntime::BindTexelBuffer(const TexelSource& buffer, u32 offset, u32 size,
                                          VideoCore::Surface::PixelFormat format, bool is_image) {
+    NoteRead(buffer.handle, offset, size);
     const bool is_null = buffer.is_null;
     if (is_null && device.HasNullDescriptor()) {
         guest_descriptor_queue->AddTexelBuffer(VK_NULL_HANDLE, 0, 0, 0, VK_FORMAT_R8_UNORM);
@@ -1499,6 +1504,8 @@ bool BufferCacheRuntime::BindMultiRangeTextureBuffer(u64 key, u32 offset, u32 si
 void BufferCacheRuntime::BindIndexBuffer(PrimitiveTopology topology, IndexFormat index_format,
                                          u32 first, u32 num_indices, VkBuffer buffer,
                                          u32 offset, u32 size, u32 restart) {
+    NoteRead(buffer, offset, size);
+    scheduler.Held().NoteIndexBinding(buffer, offset, size);
     VkIndexType vk_index_type = MaxwellToVK::IndexFormat(index_format);
     VkDeviceSize vk_offset = offset;
     VkBuffer vk_buffer = buffer;
@@ -1584,6 +1591,8 @@ void BufferCacheRuntime::BindVertexBuffer(u32 index, VkBuffer buffer, u32 offset
     if (index >= device.GetMaxVertexInputBindings()) {
         return;
     }
+    NoteRead(buffer, offset, size);
+    scheduler.Held().NoteVertexBinding(index, buffer, offset, size);
     if (buffer != VK_NULL_HANDLE && size != 0 && IsVertexRepacked(index)) {
         const BufferArena::ImmediateScope immediate{arena};
         const auto repacked =
@@ -1613,6 +1622,9 @@ void BufferCacheRuntime::BindVertexBuffers(VideoCommon::HostBindings<Buffer>& bi
         bindings.buffers.size(), boost::container::default_init);
     for (u32 i = 0; i < bindings.buffers.size(); ++i) {
         auto handle = bindings.buffers[i]->Handle();
+        NoteRead(handle, bindings.offsets[i], bindings.sizes[i]);
+        scheduler.Held().NoteVertexBinding(bindings.min_index + i, handle, bindings.offsets[i],
+                                           bindings.sizes[i]);
         if (handle == VK_NULL_HANDLE) {
             bindings.offsets[i] = 0;
             bindings.sizes[i] = VK_WHOLE_SIZE;

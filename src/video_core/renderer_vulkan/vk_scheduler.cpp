@@ -686,6 +686,7 @@ void Scheduler::RequestOutsideRenderPassOperationContext(std::source_location lo
         CountRenderPassEnd(location.file_name(), location.line());
     }
     EndRenderPass();
+    RecordHeldWrites();
 }
 
 bool Scheduler::UpdateGraphicsPipeline(GraphicsPipeline* pipeline) {
@@ -1494,6 +1495,7 @@ void Scheduler::EndPendingOperations() {
         query_cache->CounterClose(VideoCommon::QueryType::ZPassPixelCount64);
     }
     EndRenderPass();
+    RecordHeldWrites();
 }
 
 void Scheduler::EndRenderPass()

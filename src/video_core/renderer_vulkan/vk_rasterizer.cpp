@@ -890,6 +890,10 @@ GraphicsPipeline* RasterizerVulkan::TakeReusableDraw(bool is_indexed, bool is_in
         scheduler.BoundGraphicsPipeline() != draw.pipeline) {
         return full(FullDraw::RenderPass);
     }
+    // The bindings it keeps could read a write held since.
+    if (draw.held_writes != scheduler.Held().Serial()) {
+        return full(FullDraw::RenderPass);
+    }
     if (!draw.pipeline->TakesDeltaDraws()) {
         ++fast_draw_stats.delta_blockers[static_cast<size_t>(draw.pipeline->DeltaDrawBlocker())];
         return full(FullDraw::DeltaPipeline);
@@ -997,6 +1001,7 @@ void RasterizerVulkan::NoteResolvedDraw(GraphicsPipeline* pipeline, bool is_inde
         .map_serial = map_serial,
         .tick = scheduler.CurrentTick(),
         .render_pass = scheduler.RenderPassSerial(),
+        .held_writes = scheduler.Held().Serial(),
         .topology = topology,
         .is_indexed = is_indexed,
     };
@@ -2785,6 +2790,10 @@ void RasterizerVulkan::DrawIndirect() {
         ++trace_indirect;
     }
     buffer_cache.SetDrawIndirect(&params);
+    // Its argument buffers are found only once the render pass is requested.
+    if (!scheduler.Held().Empty()) {
+        scheduler.RequestOutsideRenderPassOperationContext();
+    }
     PrepareDraw(params.is_indexed, [this, &params](GraphicsPipeline&) {
         if (VideoCommon::RenderTrace::SampleFrame(render_trace_frame) && render_trace_draws <= 2048) {
             LOG_DEBUG(Render_Vulkan,
