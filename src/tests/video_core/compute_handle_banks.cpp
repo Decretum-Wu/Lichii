@@ -21,6 +21,7 @@
 
 #include "shader_recompiler/environment.h"
 #include "shader_recompiler/exception.h"
+#include "shader_recompiler/frontend/ampere/lower_to_maxwell.h"
 #include "shader_recompiler/frontend/maxwell/control_flow.h"
 #include "shader_recompiler/frontend/maxwell/translate_program.h"
 #include "shader_recompiler/host_translate_info.h"
@@ -228,4 +229,29 @@ TEST_CASE("A refusal no register value changes is not retried",
     HandWrittenEnvironment native_env{program, 9};
     native_env.native = true;
     CHECK(!VideoCommon::RetryableComputeHandleBank(native_env, 9).has_value());
+}
+
+TEST_CASE("Surface loads from two descriptor buffers bind an image of each",
+          "[video_core][compute_handle_banks]") {
+    using Shader::Ampere::Instruction;
+    // Red only, 2D: R2 from c[4][0x20], then R3 from c[2][0x120]
+    constexpr Instruction FromBank4{{0x22027b97, 0x61000800, 0x001e0100, 0}};
+    constexpr Instruction FromBank2{{0x18037b97, 0x60804800, 0x001e0100, 0}};
+    constexpr Instruction NativeExit{{0x0000794d, 0x03800000, 0x03800000, 0x000fea00}};
+    const auto lowered = Shader::Ampere::LowerToMaxwell(std::array{FromBank4, FromBank2, NativeExit});
+    INFO(lowered.error);
+    REQUIRE(lowered);
+    std::vector<u64> instructions{lowered.instructions.begin(), lowered.instructions.end() - 1};
+    instructions.insert(instructions.end(), {StoreR2, StoreR2 | 1, Exit});
+    const Translated translated{Translate(instructions, lowered.required_texture_buffer)};
+    REQUIRE(translated.refusal.empty());
+    const auto& images{translated.info.image_descriptors};
+    REQUIRE(images.size() == 2);
+    const auto binds = [&](u32 bank, u32 offset) {
+        return std::ranges::any_of(images, [&](const auto& image) {
+            return image.cbuf_index == bank && image.cbuf_offset == offset;
+        });
+    };
+    CHECK(binds(4, 0x20));
+    CHECK(binds(2, 0x120));
 }

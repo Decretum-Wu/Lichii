@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include <algorithm>
 #include <array>
 #include <catch2/catch_test_macros.hpp>
 
@@ -45,6 +46,31 @@ TEST_CASE("Ampere captured bindless formatted surfaces preserve operands", "[vid
         REQUIRE(lowered.instructions.front() == test.expected);
         REQUIRE(lowered.required_texture_buffer == ~0U);
     }
+}
+
+TEST_CASE("A surface load from a second descriptor buffer loads its handle",
+          "[video_core][ampere]") {
+    // SULD.P.2D.IGN R28, [R34], c[4][0x20] (Indiana Jones and the Great Circle), then .STRONG.SYS,
+    // red only, R28, [R24], c[2][0x120] (51 Worldwide Games, #4481).
+    constexpr Instruction First{{0x221c7b97, 0x61000800, 0x001e0f00, 0x000f6200}};
+    constexpr Instruction Second{{0x181c7b97, 0x60804800, 0x001f4100, 0x001f6200}};
+    constexpr u64 LoadFirst = 0xeb00000000070000ULL | 28 | (34ULL << 8) | (15ULL << 20) |
+                              (3ULL << 33) | (8ULL << 36) | (1ULL << 51);
+    constexpr u64 Fence = 0xef98000000070100ULL;
+    const auto lowered = LowerToMaxwell(std::array{First, Second, First, Exit});
+    INFO(lowered.error);
+    REQUIRE(lowered);
+    CHECK(lowered.required_texture_buffer == 4);
+    const std::array<u64, 6> expected{
+        LoadFirst,
+        0x4c98000000070000ULL | 250 | (15ULL << 39) | (72ULL << 20) | (2ULL << 34),
+        Fence,
+        0xeb00000000070000ULL | 28 | (24ULL << 8) | (1ULL << 20) | (3ULL << 33) | (250ULL << 39),
+        Fence,
+        LoadFirst,
+    };
+    REQUIRE(lowered.instructions.size() == expected.size() + 1);
+    CHECK(std::equal(expected.begin(), expected.end(), lowered.instructions.begin()));
 }
 
 TEST_CASE("Ampere register-handle surface atomics and reductions", "[video_core][ampere]") {
