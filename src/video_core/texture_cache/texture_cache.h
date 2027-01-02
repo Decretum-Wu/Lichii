@@ -2363,6 +2363,9 @@ void TextureCache<P>::TickFrame() {
     sentenced_image_bytes[sentenced_image_index] = 0;
     sentenced_framebuffers.Tick();
     sentenced_image_view.Tick();
+    if (buffer_views.size() >= buffer_view_sweep_size) {
+        SweepBufferViews();
+    }
     TickAsyncDecode();
     TickAsyncUnswizzle();
     if (frame_tick % 600 == 0 && !uploaded_ranges.empty()) {
@@ -2749,8 +2752,12 @@ bool TextureCache<P>::ResolveMemoizedTextures(SampledTextureMemo& memo,
             continue;
         }
         prev_view = entry.view;
+        ImageViewBase& view = slot_image_views[entry.view];
+        if (view.IsBuffer()) {
+            view.last_used_frame = frame_tick;
+        }
         if (PreparesImage(slot_image_views, entry.view)) {
-            const ImageId image_id = slot_image_views[entry.view].image_id;
+            const ImageId image_id = view.image_id;
             Image& image = slot_images[image_id];
             if (prepare_log == nullptr &&
                 False(image.flags &
@@ -3596,6 +3603,9 @@ ImageViewId TextureCache<P>::VisitImageViewPrepared(u32 index, bool compute, boo
             // sampling the copy at the old scale, which is no longer written.
             const ImageViewId view_id = pair->second;
             BindImageViewTicSlot(table, index, view_id, compute);
+            if (ImageViewBase& view = slot_image_views[view_id]; view.IsBuffer()) {
+                view.last_used_frame = frame_tick;
+            }
             PrepareImageView(view_id, false, false);
             return view_id;
         }
@@ -3606,7 +3616,10 @@ ImageViewId TextureCache<P>::VisitImageViewPrepared(u32 index, bool compute, boo
     if (id == NULL_IMAGE_VIEW_ID) {
         return NULL_IMAGE_VIEW_ID;
     }
-    const ImageView& view = slot_image_views[id];
+    ImageView& view = slot_image_views[id];
+    if (view.IsBuffer()) {
+        view.last_used_frame = frame_tick;
+    }
     const ImageId image_id = view.image_id;
     if (image_id) {
         Image& image = slot_images[image_id];
@@ -6390,7 +6403,10 @@ ImageViewId TextureCache<P>::CreateImageView(const TICEntry& raw_config, bool& r
     ImageInfo info(config);
     if (info.type == ImageType::Buffer) {
         const ImageViewInfo view_info(config, 0);
-        return slot_image_views.insert(runtime, info, view_info, config.Address());
+        const ImageViewId view_id =
+            slot_image_views.insert(runtime, info, view_info, config.Address());
+        buffer_views.push_back(view_id);
+        return view_id;
     }
     const u64 layer_offset = u64{config.BaseLayer()} * info.layer_stride;
     const GPUVAddr image_gpu_addr = config.Address() - layer_offset;
@@ -8839,6 +8855,35 @@ void TextureCache<P>::EvictImageViewTicSlots(std::span<const ImageViewId> remove
             channel_info.compute_image_table.Invalidate();
         }
     }
+}
+
+template <class P>
+void TextureCache<P>::SweepBufferViews() {
+    std::vector<ImageViewId> idle;
+    std::erase_if(buffer_views, [&](ImageViewId id) {
+        if (frame_tick - slot_image_views[id].last_used_frame < BUFFER_VIEW_IDLE_FRAMES) {
+            return false;
+        }
+        idle.push_back(id);
+        return true;
+    });
+    buffer_view_sweep_size = (std::max)(buffer_views.size() * 2, MIN_BUFFER_VIEW_SWEEP_SIZE);
+    if (idle.empty()) {
+        return;
+    }
+    RemoveImageViewReferences(idle);
+    EvictImageViewTicSlots(idle);
+    for (const ImageViewId id : idle) {
+        // Holds no host handle: the buffer cache makes and frees those.
+        slot_image_views.erase(id);
+    }
+    ++image_view_removal_serial;
+    // The next views take the freed ids: a texture memo must not take one for the view it kept.
+    for (const size_t channel : active_channel_ids) {
+        ++channel_storage[channel].graphics_image_table.changes;
+        ++channel_storage[channel].compute_image_table.changes;
+    }
+    VideoCommon::Nx2FastDraw::Break(VideoCommon::Nx2FastDraw::Reason::Invalidation);
 }
 
 template <class P>
