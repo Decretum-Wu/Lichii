@@ -309,6 +309,7 @@ add_executable(tests
     video_core/phi_identity_operand.cpp
     video_core/mesh_fallback.cpp
     video_core/mesh_fallback_distribution.cpp
+    video_core/mesh_store_order.cpp
     video_core/mesh_vertex_input.cpp
     video_core/multi_range_refresh.cpp
     video_core/command_fetch_order.cpp

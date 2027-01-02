@@ -27,6 +27,7 @@
 #include "video_core/engines/maxwell_3d.h"
 #include "video_core/evicted_pointer_slots.h"
 #include "video_core/renderer_vulkan/fixed_pipeline_state.h"
+#include "video_core/renderer_vulkan/mesh_store_order.h"
 #include "video_core/renderer_vulkan/pipeline_build.h"
 #include "video_core/renderer_vulkan/pipeline_helper.h"
 #include "video_core/renderer_vulkan/vk_buffer_cache.h"
@@ -625,8 +626,9 @@ private:
                                 std::span<const std::vector<VideoCommon::ImageViewInOut>* const>
                                     fragment_arrays = {});
 
-    /// `mesh_reads_target`: the draw samples one of its own render targets, so its emulated mesh
-    /// dispatch must stay in its place (only asked where HoistsMeshDispatches).
+    /// `mesh_reads_target`: the draw samples one of its own render targets and its emulated mesh
+    /// dispatch, which samples images too, must stay in its place (only asked where
+    /// HoistsMeshDispatches).
     bool ConfigureDraw(const RescalingPushConstant& rescaling,
                        const RenderAreaPushConstant& render_area,
                        std::optional<PreparedBinding>* deferred, bool mesh_reads_target);
@@ -779,6 +781,9 @@ private:
     u32 vertex_generic_loads{};
     u32 static_vertex_reads{};
     bool writes_storage{};
+    bool mesh_samples{}; ///< The mesh or task program samples or loads images
+    /// Set where the emulated mesh dispatches write buffers and may still be hoisted.
+    std::optional<MeshStoreOrder> mesh_stores;
     /// Every texture is sampled with a handle read from a constant buffer: ConfigureImpl can
     /// resolve them from texture_memo.
     bool texture_memo_eligible{};

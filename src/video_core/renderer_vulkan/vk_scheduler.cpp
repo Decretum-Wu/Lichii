@@ -413,7 +413,7 @@ std::optional<double> Scheduler::GpuBusyMs() const {
     return gpu_busy->ms;
 }
 
-void Scheduler::OpenHoistSlot() {
+void Scheduler::OpenHoistSlot(const GraphicsPipeline* pipeline) {
     JoinRecorders();
     hoist_slot.reset();
     hoist_awaits_pass = false;
@@ -430,6 +430,7 @@ void Scheduler::OpenHoistSlot() {
     hoist_slot = std::move(slot);
     hoist_record_serial = record_serial;
     hoist_awaits_pass = true;
+    hoist_pipeline = pipeline;
 }
 
 bool Scheduler::ContinuesActivePass(const Framebuffer* framebuffer) const {
@@ -700,6 +701,9 @@ bool Scheduler::UpdateGraphicsPipeline(GraphicsPipeline* pipeline) {
     }
 
     state.graphics_pipeline = pipeline;
+    if (hoist_pipeline != pipeline) {
+        hoist_pipeline = nullptr;
+    }
 
     if (!pipeline) {
         return true;

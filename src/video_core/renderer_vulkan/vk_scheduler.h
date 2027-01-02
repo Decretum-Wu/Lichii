@@ -195,8 +195,14 @@ public:
 
     /// Call outside a render pass, right before requesting one: leaves a slot at this point of the
     /// command buffer. While the pass that begins next stays the active one, Hoist runs commands
-    /// at the slot, before that pass, so they need not end it.
-    void OpenHoistSlot();
+    /// at the slot, before that pass, so they need not end it. `pipeline` draws first in it.
+    void OpenHoistSlot(const GraphicsPipeline* pipeline);
+
+    /// Whether every draw since the slot was of this pipeline.
+    [[nodiscard]] bool HoistPassDrawsOnly(const GraphicsPipeline* pipeline) const {
+        JoinRecorders();
+        return hoist_pipeline == pipeline;
+    }
 
     /// Drops the slot: what is recorded next may write what a hoisted command would read.
     void CloseHoistSlot() {
@@ -600,6 +606,7 @@ private:
     u64 hoist_pass_serial{};   ///< render_pass_serial of the pass the slot precedes
     u64 hoist_record_serial{}; ///< record_serial right after the slot was recorded
     bool hoist_awaits_pass{};  ///< The pass after the slot has not begun yet
+    const GraphicsPipeline* hoist_pipeline{}; ///< The only one drawn with since the slot, if any
     u64 record_serial{};    ///< Commands recorded
     u64 submitted_serial{}; ///< record_serial at the last Flush or Finish
     u64 recording_chunk{};
