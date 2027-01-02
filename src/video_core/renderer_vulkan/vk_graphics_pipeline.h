@@ -658,18 +658,14 @@ private:
 
     void RecordBinding(const PreparedBinding& binding, const DescriptorUpdateEntry* descriptor_data);
 
-    using ShaderModules = std::array<vk::ShaderModule, NUM_STAGES>;
-
-    [[nodiscard]] ShaderModules MakeModules(
-        const std::array<std::vector<u32>, NUM_STAGES>& code) const;
-
     [[nodiscard]] std::vector<VideoCommon::ShaderCacheV2::FinishedStage> FinishedStages(
         const std::array<std::vector<u32>, NUM_STAGES>& code) const;
 
-    /// Null for a mesh pipeline the device can't draw
-    [[nodiscard]] vk::Pipeline MakePipeline(VkRenderPass render_pass,
-                                            Common::ThreadWorker* fragment_workers,
-                                            const ShaderModules& modules);
+    /// Null for a mesh pipeline the device can't draw. The first build and UpdateShaders both ask
+    /// the driver here, so that its cache answers the next start with what an update compiled.
+    [[nodiscard]] vk::Pipeline MakePipeline(
+        VkRenderPass render_pass, Common::ThreadWorker* fragment_workers,
+        const std::array<std::vector<u32>, NUM_STAGES>& code);
 
     /// Compiles kept_spirv and binds it from then on, in place of an earlier build's.
     void UpdateShaders(VkRenderPass render_pass);
@@ -899,7 +895,6 @@ private:
     VkPipelineLayout pipeline_layout{}; ///< Owned by the PipelineLayoutCache
     vk::DescriptorUpdateTemplate descriptor_update_template;
     GraphicsPipelineLibraryCache* const library_cache;
-    std::array<u128, NUM_STAGES> spirv_hashes{};
     std::array<std::shared_ptr<const GplLibrary>, 4> gpl_libraries;
     vk::Pipeline pipeline; ///< Only for the build and the update, which draws don't wait for
     std::atomic<VkPipeline> bound_pipeline{}; ///< What draws bind

@@ -1187,22 +1187,9 @@ GraphicsPipeline::GraphicsPipeline(
                     spirv[present[index].index] = std::move(found.older[index]);
                 }
             }
-            for (size_t stage = 0; stage < NUM_STAGES; ++stage) {
-                if (spirv[stage].empty()) {
-                    continue;
-                }
-                if (library_cache) {
-                    spirv_hashes[stage] =
-                        Common::CityHash128(reinterpret_cast<const char*>(spirv[stage].data()),
-                                            spirv[stage].size() * sizeof(u32));
-                }
-            }
             render_pass = render_pass_cache.Get(MakeRenderPassKey(key.state, device));
             Validate();
-            // Nothing reads the shader modules once the pipeline exists, and the driver keeps a
-            // copy of each one's SPIR-V while it lives (title 1: ~1,500 pipelines, 2-5 modules
-            // each).
-            pipeline = MakePipeline(render_pass, fragment_workers, MakeModules(spirv));
+            pipeline = MakePipeline(render_pass, fragment_workers, spirv);
         } catch (const Shader::Exception& exception) {
             LOG_ERROR(Render_Vulkan, "Graphics pipeline {:016x}: {}", key.Hash(), exception.what());
             throw;
@@ -4201,12 +4188,20 @@ void GraphicsPipeline::RecordBinding(const PreparedBinding& binding,
 
 /// Creates the Vulkan pipeline for `render_pass`. A mesh pipeline without VK_EXT_mesh_shader is
 /// built from the mesh emulation's vertex shader as a point, line or triangle list.
-vk::Pipeline GraphicsPipeline::MakePipeline(VkRenderPass render_pass,
-                                            Common::ThreadWorker* fragment_workers,
-                                            const ShaderModules& modules) {
+vk::Pipeline GraphicsPipeline::MakePipeline(
+    VkRenderPass render_pass, Common::ThreadWorker* fragment_workers,
+    const std::array<std::vector<u32>, NUM_STAGES>& code) {
     vk::Pipeline made;
     if (IsMeshPipeline() && !device.IsExtMeshShaderSupported() && !mesh_emulation) {
         return made;
+    }
+    // Nothing reads the shader modules once the pipeline exists, and the driver keeps a copy of
+    // each one's SPIR-V while it lives (title 1: ~1,500 pipelines, 2-5 modules each).
+    std::array<vk::ShaderModule, NUM_STAGES> modules;
+    for (size_t stage = 0; stage < NUM_STAGES; ++stage) {
+        if (!code[stage].empty()) {
+            modules[stage] = BuildGuestShader(device, code[stage], key.unique_hashes[stage + 1]);
+        }
     }
     if (mesh_emulation) {
         // The mesh program (stage 0, or mesh_stage after a task program in stage 0) is built as
@@ -4689,7 +4684,10 @@ vk::Pipeline GraphicsPipeline::MakePipeline(VkRenderPass render_pass,
             .pName = "main",
             .pSpecializationInfo = nullptr,
         });
-        stage_spirv_hashes.push_back(spirv_hashes[stage]);
+        stage_spirv_hashes.push_back(
+            library_cache ? Common::CityHash128(reinterpret_cast<const char*>(code[stage].data()),
+                                                code[stage].size() * sizeof(u32))
+                          : u128{});
         stage_shader_names.push_back(key.unique_hashes[stage + 1]);
     }
     // Mesh emulation draws a plain point, line or triangle list without vertex attributes.
@@ -4762,12 +4760,12 @@ vk::Pipeline GraphicsPipeline::MakePipeline(VkRenderPass render_pass,
          (shader_stages.size() == 3 && shader_stages[0].stage == VK_SHADER_STAGE_TASK_BIT_EXT &&
           shader_stages[1].stage == VK_SHADER_STAGE_MESH_BIT_EXT &&
           shader_stages[2].stage == VK_SHADER_STAGE_FRAGMENT_BIT));
-    if (fragment_workers && !binaries && !mesh_emulation && key.state.xfb_enabled == 0 &&
+    if (library_cache && !binaries && !mesh_emulation && key.state.xfb_enabled == 0 &&
         (!rasterization_ci.rasterizerDiscardEnable || key.state.extended_dynamic_state_2) &&
         (gpl_vertex_fragment || gpl_mesh_fragment)) {
         try {
             auto linked = BuildFastLinkedGraphicsPipeline(
-                logical, *pipeline_cache, pipeline_ci, *fragment_workers, library_cache,
+                logical, *pipeline_cache, pipeline_ci, fragment_workers, library_cache,
                 std::span<const u128>{stage_spirv_hashes.data(), stage_spirv_hashes.size()},
                 std::span<const u64>{stage_shader_names.data(), stage_shader_names.size()},
                 is_mesh);
@@ -4777,9 +4775,7 @@ vk::Pipeline GraphicsPipeline::MakePipeline(VkRenderPass render_pass,
             if (exception.GetResult() == VK_ERROR_DEVICE_LOST) {
                 throw;
             }
-            if (library_cache) {
-                library_cache->RecordFallback();
-            }
+            library_cache->RecordFallback();
             LOG_WARNING(Render_Vulkan,
                         "Fast-linking graphics pipeline {:016x} failed ({}); building it whole",
                         key.Hash(), exception.what());
@@ -4808,17 +4804,6 @@ vk::Pipeline GraphicsPipeline::MakePipeline(VkRenderPass render_pass,
     return made;
 }
 
-GraphicsPipeline::ShaderModules GraphicsPipeline::MakeModules(
-    const std::array<std::vector<u32>, NUM_STAGES>& code) const {
-    ShaderModules modules;
-    for (size_t stage = 0; stage < NUM_STAGES; ++stage) {
-        if (!code[stage].empty()) {
-            modules[stage] = BuildGuestShader(device, code[stage], key.unique_hashes[stage + 1]);
-        }
-    }
-    return modules;
-}
-
 std::vector<VideoCommon::ShaderCacheV2::FinishedStage> GraphicsPipeline::FinishedStages(
     const std::array<std::vector<u32>, NUM_STAGES>& code) const {
     std::vector<VideoCommon::ShaderCacheV2::FinishedStage> stages;
@@ -4836,7 +4821,7 @@ void GraphicsPipeline::UpdateShaders(VkRenderPass render_pass) {
         code[stage] = DecompressSpirv(kept_spirv[stage]);
     }
     try {
-        vk::Pipeline made = MakePipeline(render_pass, nullptr, MakeModules(code));
+        vk::Pipeline made = MakePipeline(render_pass, nullptr, code);
         bound_pipeline.store(*made, std::memory_order_release);
         update.updates->Replaced(update.key, FinishedStages(code),
                                  std::exchange(pipeline, std::move(made)));

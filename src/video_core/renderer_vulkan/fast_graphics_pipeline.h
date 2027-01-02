@@ -283,9 +283,10 @@ inline void HashStageCreateInfo(GplKeyWriter& writer, const VkPipelineShaderStag
 
 } // namespace Detail
 
+/// The fragment library is built on `fragment_workers` beside the others, or after them when null.
 [[nodiscard]] inline FastLinkedGraphicsPipeline BuildFastLinkedGraphicsPipeline(
     const vk::Device& device, VkPipelineCache cache, const VkGraphicsPipelineCreateInfo& whole,
-    Common::ThreadWorker& fragment_workers, GraphicsPipelineLibraryCache* library_cache,
+    Common::ThreadWorker* fragment_workers, GraphicsPipelineLibraryCache* library_cache,
     std::span<const u128> stage_spirv_hashes, std::span<const u64> stage_shader_names,
     bool is_mesh = false) {
     FastLinkedGraphicsPipeline result;
@@ -514,7 +515,7 @@ inline void HashStageCreateInfo(GplKeyWriter& writer, const VkPipelineShaderStag
     auto task = std::make_shared<std::packaged_task<std::shared_ptr<const GplLibrary>()>>(
         get_fragment);
     auto fragment = task->get_future();
-    if (!fragment_workers.TryQueueWork([task] { (*task)(); })) {
+    if (!fragment_workers || !fragment_workers->TryQueueWork([task] { (*task)(); })) {
         fragment = {};
     }
     SCOPE_EXIT {
