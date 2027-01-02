@@ -3228,7 +3228,7 @@ void LogSkippedPipelineLookup(bool mesh) {
 }
 } // Anonymous namespace
 
-GraphicsPipeline* PipelineCache::CurrentGraphicsPipelineSlowPath() {
+GraphicsPipeline* PipelineCache::CurrentGraphicsPipelineSlowPath(bool synchronous_retry) {
     namespace StutterTrace = VideoCommon::StutterTrace;
     const auto bind_pipeline = [this](GraphicsPipeline* pipeline) noexcept -> GraphicsPipeline* {
         if (!pipeline) {
@@ -3254,6 +3254,16 @@ GraphicsPipeline* PipelineCache::CurrentGraphicsPipelineSlowPath() {
         async_runtime_builds.erase(async_it);
         return entry;
     };
+    // The programs written over the ones this lookup began with can have a pipeline already, or
+    // one being built. Replacing it would destroy it under the draws that use it.
+    const auto retry_with_new_stages = [this]() -> GraphicsPipeline* {
+        if (!RefreshStages(graphics_key.unique_hashes)) {
+            current_pipeline = nullptr;
+            return nullptr;
+        }
+        RefreshCoverage();
+        return CurrentGraphicsPipelineSlowPath(true);
+    };
 
     if (const auto cache_it = graphics_cache.find(graphics_key);
         cache_it != graphics_cache.end()) {
@@ -3264,7 +3274,7 @@ GraphicsPipeline* PipelineCache::CurrentGraphicsPipelineSlowPath() {
         return bind_pipeline(pipeline);
     }
 
-    bool synchronous_retry = synchronous_runtime_retries.erase(graphics_key.Hash()) != 0;
+    synchronous_retry |= synchronous_runtime_retries.erase(graphics_key.Hash()) != 0;
     if (const auto async_it = async_runtime_builds.find(graphics_key);
         async_it != async_runtime_builds.end()) {
         const auto wait_for_translation = [&] {
@@ -3307,11 +3317,7 @@ GraphicsPipeline* PipelineCache::CurrentGraphicsPipelineSlowPath() {
             return bind_pipeline(pipeline);
         }
         if (invalidated) {
-            if (!RefreshStages(graphics_key.unique_hashes)) {
-                current_pipeline = nullptr;
-                return nullptr;
-            }
-            RefreshCoverage();
+            return retry_with_new_stages();
         }
     }
 
@@ -3399,11 +3405,7 @@ GraphicsPipeline* PipelineCache::CurrentGraphicsPipelineSlowPath() {
                     return bind_pipeline(pipeline);
                 }
                 if (invalidated) {
-                    if (!RefreshStages(graphics_key.unique_hashes)) {
-                        current_pipeline = nullptr;
-                        return nullptr;
-                    }
-                    RefreshCoverage();
+                    return retry_with_new_stages();
                 }
                 const auto retry_keep = evicted_pointer_slots.Take(graphics_key.Hash());
                 const bool retry_evicted = evicted_hashes.erase(graphics_key.Hash()) != 0;
