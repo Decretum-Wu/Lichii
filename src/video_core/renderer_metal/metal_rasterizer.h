@@ -400,12 +400,11 @@ private:
     /// Records the copies of the command list pages the dispatch just encoded wrote, and commits
     /// them at once (the front waits on them), as Vulkan's SubmitNx2ListCopies.
     void SubmitListCopies();
-    /// What the render target memos compare: new on each call, so they never match. They can keep
-    /// more once the texture cache says when an image or view they hold changed.
-    [[nodiscard]] u64 NextBindingClock() noexcept {
-        return ++binding_clock;
+    /// What the render target memos compare: grows when the targets, a view or a scale changed.
+    [[nodiscard]] u64 BindingClock() const noexcept {
+        return texture_cache.RenderTargetsSerial() + texture_cache.ImageViewRemovalSerial() +
+               texture_cache.ScaleEpoch();
     }
-    u64 binding_clock{};
     bool FlushSplitIdle(bool requested);
 
     /// Builds the index rewrite and indirect argument kernels on first use.

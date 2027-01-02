@@ -1249,8 +1249,6 @@ Result SpirvToMslOnThisStack(std::span<const u32> spirv, Stage stage, const Opti
             msl.fixed_subgroup_size = 32;
             msl.sample_dref_lod_array_as_grad = options.ios && options.msl_major < 3;
         }
-        // Metal vertex functions have no SIMD group built-ins: each vertex is a group of its own.
-        msl.emulate_subgroups = stage == Stage::Vertex;
         msl.enable_point_size_builtin = options.point_size_builtin && !options.drop_point_size;
         const bool tess_vertex = stage == Stage::VertexForTessellation;
         const bool tess_control = stage == Stage::TessellationControl;

@@ -2751,7 +2751,7 @@ void RasterizerMetal::PrepareSampleGrids(const Shader::Info& info, u32 texel_buf
         !texture_cache_runtime.CanUploadMSAA()) {
         return;
     }
-    const u64 cur_clock = NextBindingClock();
+    const u64 cur_clock = BindingClock();
     if (cur_clock != sample_grid_clock) {
         for (const u32 w : sample_grid_active_words) {
             if (w < sample_grid_checked_views.size()) {
@@ -4153,8 +4153,9 @@ bool RasterizerMetal::PrepareDraw(GraphicsPipeline& pipeline, bool is_indexed, u
         rt_draw_memo.channel == maxwell3d && rt_draw_memo.frame == oot_frame &&
         rt_draw_memo.pass_serial == scheduler.RenderPassSerial() &&
         rt_draw_memo.segment_serial == scheduler.SegmentSerial() &&
-        rt_draw_memo.binding_clock == NextBindingClock() &&
-        (cur_rt_written_mask & ~rt_draw_memo.written_mask) == 0;
+        rt_draw_memo.binding_clock == BindingClock() &&
+        (cur_rt_written_mask & ~rt_draw_memo.written_mask) == 0 &&
+        texture_cache.TargetsStayPrepared(cur_rt_written_mask);
     // A program that picks its viewport can use every scissor, other draws use the first
     // (TextureCache::NextAttachmentlessSize).
     const bool picks_viewport = std::ranges::any_of(programs, [](const StageProgram* program) {
@@ -4173,7 +4174,7 @@ bool RasterizerMetal::PrepareDraw(GraphicsPipeline& pipeline, bool is_indexed, u
         if (!no_rt && pre_fb != nullptr) {
             const u64 cur_pass = scheduler.IsRendering() ? scheduler.RenderPassSerial() : ~u64{0};
             const u64 cur_seg = scheduler.SegmentSerial();
-            const u64 cur_clk = NextBindingClock();
+            const u64 cur_clk = BindingClock();
             const u16 accum_mask =
                 (rt_draw_memo.valid && rt_draw_memo.channel == maxwell3d &&
                  rt_draw_memo.frame == oot_frame && rt_draw_memo.pass_serial == cur_pass &&
@@ -4199,7 +4200,7 @@ bool RasterizerMetal::PrepareDraw(GraphicsPipeline& pipeline, bool is_indexed, u
         pre_fb != nullptr && scheduler.IsRendering() && attachment_fit_memo.valid &&
         attachment_fit_memo.pass_serial == scheduler.RenderPassSerial() &&
         attachment_fit_memo.fb == pre_fb &&
-        attachment_fit_memo.binding_clock == NextBindingClock();
+        attachment_fit_memo.binding_clock == BindingClock();
     RenderTargetSet pre_targets_storage{};
     const RenderTargetSet* pre_targets_ptr = nullptr;
     if (same_open_pass_fb) {
@@ -4224,9 +4225,9 @@ bool RasterizerMetal::PrepareDraw(GraphicsPipeline& pipeline, bool is_indexed, u
     if (maxwell3d->dirty.flags[VideoCommon::Dirty::RenderTargets]) {
         rt_reupdated = true;
         rt_draw_memo.valid = false;
-        const u64 clock_before = NextBindingClock();
+        const u64 clock_before = BindingClock();
         texture_cache.UpdateRenderTargets(false, 1, bounding_scissors);
-        if (NextBindingClock() != clock_before) {
+        if (BindingClock() != clock_before) {
             pre_fb = texture_cache.GetFramebuffer();
             if (pre_fb != nullptr) {
                 pre_targets_storage = build_targets(*pre_fb);
@@ -4237,11 +4238,11 @@ bool RasterizerMetal::PrepareDraw(GraphicsPipeline& pipeline, bool is_indexed, u
             ResolveStageBindings(false, has_storage_images, views, sampler_handles,
                                  samplers);
         }
-    } else if (skipped_rt_update && NextBindingClock() != rt_draw_memo.binding_clock) {
+    } else if (skipped_rt_update && BindingClock() != rt_draw_memo.binding_clock) {
         texture_cache.UpdateRenderTargets(false, 1, bounding_scissors);
         pre_fb = texture_cache.GetFramebuffer();
         if (!texture_cache.HasNoRenderTargets() && pre_fb != nullptr) {
-            rt_draw_memo.binding_clock = NextBindingClock();
+            rt_draw_memo.binding_clock = BindingClock();
             rt_draw_memo.fb = pre_fb;
             rt_draw_memo.written_mask |= cur_rt_written_mask;
         } else {
@@ -4269,7 +4270,7 @@ bool RasterizerMetal::PrepareDraw(GraphicsPipeline& pipeline, bool is_indexed, u
         !rt_reupdated && same_open_pass_fb && framebuffer == pre_fb &&
         scheduler.IsRendering() &&
         attachment_fit_memo.pass_serial == scheduler.RenderPassSerial() &&
-        attachment_fit_memo.binding_clock == NextBindingClock() &&
+        attachment_fit_memo.binding_clock == BindingClock() &&
         scheduler.SegmentSerial() == pre_split_segment;
     RenderTargetSet targets_storage{};
     if (!fast_fitted_hit) {
@@ -4503,7 +4504,7 @@ bool RasterizerMetal::PrepareDraw(GraphicsPipeline& pipeline, bool is_indexed, u
             targets_storage = attachment_fit_memo.fitted_targets;
             if (!used_subset_open) {
                 attachment_fit_memo.fb = framebuffer;
-                attachment_fit_memo.binding_clock = NextBindingClock();
+                attachment_fit_memo.binding_clock = BindingClock();
                 attachment_fit_memo.raw_guest_color_mask = raw_guest_color_mask;
             }
         } else {
@@ -4527,7 +4528,7 @@ bool RasterizerMetal::PrepareDraw(GraphicsPipeline& pipeline, bool is_indexed, u
                 .valid = true,
                 .pass_serial = scheduler.IsRendering() ? scheduler.RenderPassSerial() : ~u64{0},
                 .fb = used_subset_open ? nullptr : framebuffer,
-                .binding_clock = NextBindingClock(),
+                .binding_clock = BindingClock(),
                 .raw_guest_color_mask = raw_guest_color_mask,
                 .raw_targets = raw_targets,
                 .raw_color_formats = base_color_formats,
@@ -6533,7 +6534,7 @@ bool RasterizerMetal::PrepareDraw(GraphicsPipeline& pipeline, bool is_indexed, u
     if (rt_draw_memo.valid && rt_draw_memo.fb == framebuffer && !rt_reupdated) {
         rt_draw_memo.pass_serial = open_pass_serial;
         rt_draw_memo.segment_serial = scheduler.SegmentSerial();
-        rt_draw_memo.binding_clock = NextBindingClock();
+        rt_draw_memo.binding_clock = BindingClock();
     }
     if (writes_storage) {
         pass_stores = open_pass_serial;

@@ -944,7 +944,11 @@ PipelineTranslator::PipelineTranslator(bool ios, u32 apple_family, bool native_m
         // reports VK_SUBGROUP_FEATURE_SHUFFLE_RELATIVE_BIT: without, every relative shuffle
         // computed its source lane and went through the absolute shuffle.
         .support_shuffle_relative = ShuffleRelativeEnabled(),
-        .supported_subgroup_stages = ~0U,
+        // Metal vertex functions, and so the evaluation stage's, have no SIMD group operations.
+        .supported_subgroup_stages =
+            ~((1U << static_cast<u32>(Shader::Stage::VertexA)) |
+              (1U << static_cast<u32>(Shader::Stage::VertexB)) |
+              (1U << static_cast<u32>(Shader::Stage::TessellationEval))),
         .support_viewport_index_layer_non_geometry = true,
         .support_viewport_mask = false,
         // MSL reads a storage texture of any format (the view is the image's own, StorageHandle):

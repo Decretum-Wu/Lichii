@@ -685,6 +685,11 @@ public:
 
     [[nodiscard]] bool RenderTargetsDirty() const noexcept;
 
+    /// Whether UpdateRenderTargets has nothing left to do for a draw that follows another one into
+    /// the same targets and writes those in `written_mask` (bit NUM_RT: depth). A target a draw
+    /// only tests against is not modified by it, so what samples it through an alias needs no copy.
+    [[nodiscard]] bool TargetsStayPrepared(u32 written_mask) const noexcept;
+
     /// Return true when the caller should wait for async downloads
     [[nodiscard]] bool ShouldWaitAsyncFlushes() const noexcept;
 
