@@ -1173,11 +1173,9 @@ constexpr size_t MaxPipelinesWithoutUsedList = 3000;
 // compute pipelines synchronously at boot and move the rest to background prebuild.
 constexpr size_t MaxComputeWithoutUsedList = 512;
 
-// Shader cache v2: bytes a job's stage is taken to hold for the scheduler's budget. EGLA-80
-// measured ~100 MiB of commit per driver compile in flight (24 at once held ~2.5 GB more than
-// idle). A translation's IR pools grow with the program; calibrated so large caches saturate
-// multi-core CPUs without exceeding the scheduler memory budget.
-
+// Shader cache v2: bytes a job's translation is taken to hold for the scheduler's budget. Its IR
+// pools grow with the program; calibrated so large caches saturate multi-core CPUs without
+// exceeding the budget.
 u64 TranslationBytes(u64 record_bytes) {
     return std::clamp<u64>(record_bytes * 64, u64{4} << 20, u64{128} << 20);
 }

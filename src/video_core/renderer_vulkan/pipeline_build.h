@@ -69,7 +69,8 @@ private:
     std::atomic_bool logged{};
 };
 
-/// Estimate of what the driver holds while it compiles a pipeline
+/// Shader cache v2: bytes a driver compile is taken to hold for the scheduler's budget. EGLA-80
+/// measured ~100 MiB of commit per compile in flight (24 at once held ~2.5 GB more than idle).
 inline constexpr u64 DriverCompileBytes = u64{96} << 20;
 
 /// How a pipeline takes part in starting with an earlier build's shaders (PipelineUpdates)
