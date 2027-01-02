@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include <atomic>
 #include <memory>
 
 #include "video_core/fence_manager.h"
@@ -13,21 +14,30 @@ namespace Metal {
 
 class Scheduler;
 
-/// Host queries are not recorded yet (milestone 4): the rasterizer writes query results at
-/// once, so the fence manager has nothing of theirs to wait for.
+/// What the fence manager asks of a query cache. The rasterizer keeps the occlusion reports
+/// (RasterizerMetal::Query); a fence sent after one must wait for the host GPU, or the fence
+/// manager runs the report's write at once and blocks the GPU thread on the draws it counts.
 class QueryCache {
 public:
-    void CommitAsyncFlushes() {}
-    bool HasUncommittedFlushes() const {
-        return false;
+    void NoteReport() noexcept {
+        uncommitted_reports.store(true, std::memory_order_release);
     }
-    bool ShouldWaitAsyncFlushes() const {
+    void CommitAsyncFlushes() noexcept {
+        uncommitted_reports.store(false, std::memory_order_release);
+    }
+    [[nodiscard]] bool HasUncommittedFlushes() const noexcept {
+        return uncommitted_reports.load(std::memory_order_acquire);
+    }
+    [[nodiscard]] bool ShouldWaitAsyncFlushes() const noexcept {
         return false;
     }
     [[nodiscard]] bool HasPendingFenceWork() const noexcept {
-        return false;
+        return HasUncommittedFlushes();
     }
     void PopAsyncFlushes() {}
+
+private:
+    std::atomic_bool uncommitted_reports{};
 };
 
 /// A guest fence: the scheduler tick of the command buffer that ends with it.

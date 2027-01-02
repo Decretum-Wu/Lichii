@@ -8379,6 +8379,7 @@ void RasterizerMetal::Query(GPUVAddr gpu_addr, VideoCommon::QueryType type,
     }
     fence_manager.SyncOperation(
         [this, report_address, serial] { WritePendingReport(report_address, serial); });
+    query_cache.NoteReport();
 }
 
 bool RasterizerMetal::WritePendingReport(DAddr address, u64 serial) {
@@ -8466,7 +8467,9 @@ void RasterizerMetal::NoteUnmappedReport(GPUVAddr gpu_addr, VideoCommon::QueryTy
 }
 
 void RasterizerMetal::WriteQueryResult(DAddr address, bool wide, u64 value) {
+    FinishRead(address, wide ? 16 : 4);
     u8* const pointer = device_memory.GetPointer<u8>(address);
+    Tegra::Nx2AcquiredWords::Get().OnGpuWrite(address, wide ? 16 : 4);
     if (pointer == nullptr) {
         return;
     }
@@ -8511,16 +8514,34 @@ void RasterizerMetal::QueryFallback(GPUVAddr gpu_addr, VideoCommon::QueryType ty
     }
     const bool wide = True(flags & VideoCommon::QueryPropertiesFlags::HasTimeout);
     InvalidatePendingReports(*address, wide ? 16ULL : 4ULL);
-    std::function<void()> func([this, report_addr = *address, wide, value] {
+    const bool is_fence = True(flags & VideoCommon::QueryPropertiesFlags::IsAFence);
+    const bool is_payload = type == VideoCommon::QueryType::Payload;
+    const bool mirrored =
+        is_payload && True(flags & VideoCommon::QueryPropertiesFlags::Nx2Mirror);
+    if (is_fence || Settings::IsGPULevelHigh()) {
+        VideoCommon::GpuSplit::Get().NoteFencedWrite(*address, wide ? 16 : 4);
+    }
+    std::function<void()> func([this, gpu_addr, report_addr = *address, wide, value, is_payload,
+                                mirrored] {
         InvalidatePendingReports(report_addr, wide ? 16ULL : 4ULL);
+        // As the query cache: a mirrored release stays off a word that got a release of its own.
+        auto& direct_words = Tegra::Nx2DirectReleaseWords::Get();
+        if (mirrored && direct_words.Contains(gpu_addr)) {
+            return;
+        }
         WriteQueryResult(report_addr, wide, value);
+        if (is_payload && !mirrored) {
+            direct_words.Note(gpu_addr);
+        }
     });
-    if (True(flags & VideoCommon::QueryPropertiesFlags::IsAFence)) {
+    if (is_fence) {
         // A counter's own fence waits too, but the draw of its byte count reads it on the CPU.
         if (type == VideoCommon::QueryType::StreamingByteCount) {
             WriteQueryResult(*address, wide, value);
         }
+        VideoCore::g_signaling_query_report_fence = true;
         SignalFence(std::move(func));
+        VideoCore::g_signaling_query_report_fence = false;
         return;
     }
     func();
