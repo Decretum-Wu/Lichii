@@ -1494,11 +1494,14 @@ u64 ComputeCopyMax() {
     return max_bytes;
 }
 
-// EDEN_NX2_METAL_MESH_WAVE_BATCH=0: ahead emulated task-mesh draws emit task->dist->mesh per draw
-// instead of batching all wave-0 tasks, then all distributions, then all mesh kernels.
+// EDEN_NX2_METAL_MESH_WAVE_BATCH=1: batches all wave-0 tasks, then all distributions, then all mesh
+// kernels of the ahead emulated task-mesh draws, instead of task->dist->mesh per draw. Off: Ocarina
+// of Time's Hyrule Field draws stray triangles with it.
 bool MeshWaveBatchEnabled() {
-    static const bool enabled =
-        SwitchOn("EDEN_NX2_METAL_MESH_WAVE_BATCH", "ahead emulated mesh wave batching");
+    static const bool enabled = [] {
+        const char* const value = std::getenv("EDEN_NX2_METAL_MESH_WAVE_BATCH");
+        return value != nullptr && value[0] == '1';
+    }();
     return enabled;
 }
 

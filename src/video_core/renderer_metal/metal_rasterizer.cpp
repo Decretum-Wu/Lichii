@@ -4155,6 +4155,13 @@ bool RasterizerMetal::PrepareDraw(GraphicsPipeline& pipeline, bool is_indexed, u
          (regs.stencil_enable != 0 && regs.stencil_front_mask != 0))) {
         cur_rt_written_mask |= static_cast<u16>(1U << NUM_RT);
     }
+    // Before the targets, as Vulkan: marking a target written first would bring its old contents
+    // into the sampled image that shares its memory, and leave that image looking up to date.
+    if (samplers.size() < sampler_handles.size()) {
+        samplers.resize(sampler_handles.size());
+    }
+    ResolveStageBindings(false, has_storage_images, views, sampler_handles, samplers);
+    const u64 views_serial = texture_cache.ImageViewRemovalSerial();
     const bool skipped_rt_update =
         !maxwell3d->dirty.flags[VideoCommon::Dirty::RenderTargets] &&
         !maxwell3d->dirty.flags[VideoCommon::Dirty::RenderTargetControl] &&
@@ -4225,37 +4232,19 @@ bool RasterizerMetal::PrepareDraw(GraphicsPipeline& pipeline, bool is_indexed, u
         SubmitWhileWaited();
     }
     const u64 pre_split_segment = scheduler.SegmentSerial();
-    if (samplers.size() < sampler_handles.size()) {
-        samplers.resize(sampler_handles.size());
-    }
-    ResolveStageBindings(false, has_storage_images, views, sampler_handles,
-                         samplers);
     bool rt_reupdated = false;
-    if (maxwell3d->dirty.flags[VideoCommon::Dirty::RenderTargets]) {
+    if (!views.empty() && texture_cache.ImageViewRemovalSerial() != views_serial) {
+        // Updating the targets retired a view: resolve again, then mark the targets written again.
         rt_reupdated = true;
         rt_draw_memo.valid = false;
-        const u64 clock_before = BindingClock();
-        texture_cache.UpdateRenderTargets(false, 1, bounding_scissors);
-        if (BindingClock() != clock_before) {
-            pre_fb = texture_cache.GetFramebuffer();
-            if (pre_fb != nullptr) {
-                pre_targets_storage = build_targets(*pre_fb);
-                pre_targets_ptr = &pre_targets_storage;
-            } else {
-                pre_targets_ptr = nullptr;
-            }
-            ResolveStageBindings(false, has_storage_images, views, sampler_handles,
-                                 samplers);
-        }
-    } else if (skipped_rt_update && BindingClock() != rt_draw_memo.binding_clock) {
+        ResolveStageBindings(false, has_storage_images, views, sampler_handles, samplers);
         texture_cache.UpdateRenderTargets(false, 1, bounding_scissors);
         pre_fb = texture_cache.GetFramebuffer();
-        if (!texture_cache.HasNoRenderTargets() && pre_fb != nullptr) {
-            rt_draw_memo.binding_clock = BindingClock();
-            rt_draw_memo.fb = pre_fb;
-            rt_draw_memo.written_mask |= cur_rt_written_mask;
+        if (pre_fb != nullptr) {
+            pre_targets_storage = build_targets(*pre_fb);
+            pre_targets_ptr = &pre_targets_storage;
         } else {
-            rt_draw_memo.valid = false;
+            pre_targets_ptr = nullptr;
         }
     }
     if (!views.empty() && tex_mask != 0 && texture_cache_runtime.CanUploadMSAA()) {
