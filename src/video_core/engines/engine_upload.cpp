@@ -195,14 +195,30 @@ void State::ProcessData(std::span<const u8> read_buffer) {
             return;
         }
 
-        Tegra::Memory::GpuGuestMemoryScoped<u8,
-                                            Tegra::Memory::GuestMemoryFlags::SafeReadCachedWrite>
-            tmp(memory_manager, address, *dst_size, &tmp_buffer);
-
-        Tegra::Texture::SwizzleSubrect(
-            tmp, read_buffer, bytes_per_pixel, width, regs.dest.height, regs.dest.depth, x_offset,
-            regs.dest.y, x_elements, lines, regs.dest.BlockHeight(), regs.dest.BlockDepth(),
-            regs.line_length_in, memory_manager.UsesNativeGobOrder(), origin_z);
+        const bool native_gobs = memory_manager.UsesNativeGobOrder();
+        {
+            Tegra::Memory::GpuGuestMemoryScoped<
+                u8, Tegra::Memory::GuestMemoryFlags::SafeReadCachedWrite>
+                tmp(memory_manager, address, *dst_size, &tmp_buffer);
+            Tegra::Texture::SwizzleSubrect(
+                tmp, read_buffer, bytes_per_pixel, width, regs.dest.height, regs.dest.depth,
+                x_offset, regs.dest.y, x_elements, lines, regs.dest.BlockHeight(),
+                regs.dest.BlockDepth(), regs.line_length_in, native_gobs, origin_z);
+        }
+        if (native_gobs) {
+            memory_manager.NoteNativeGobWrite({.address = address,
+                                               .bytes_per_pixel = bytes_per_pixel,
+                                               .width = width,
+                                               .height = regs.dest.height,
+                                               .depth = regs.dest.depth,
+                                               .origin_x = x_offset,
+                                               .origin_y = regs.dest.y,
+                                               .origin_z = origin_z,
+                                               .extent_x = x_elements,
+                                               .extent_y = lines,
+                                               .block_height = regs.dest.BlockHeight(),
+                                               .block_depth = regs.dest.BlockDepth()});
+        }
     }
 }
 
