@@ -63,6 +63,7 @@
 namespace VideoCommon {
 
 inline constexpr u64 DkbProgramId = 0x040074A01BF12000ULL;
+inline constexpr u64 OotProgramId = 0x0400486024DEC000ULL;
 inline constexpr u64 TotkNs2eProgramId = 0x0400F2C0115B6001ULL;
 inline constexpr u64 BotwNs2eProgramId = 0x04007EF00011E001ULL;
 inline constexpr u64 Mp4Ns2eProgramId = 0x040019A01E2F2001ULL;
@@ -7563,8 +7564,10 @@ std::optional<typename TextureCache<P>::BlitImages> TextureCache<P>::GetBlitImag
     if (can_be_depth_blit) {
         try_options |= RelaxedOptions::Format;
     }
-    const bool try_padded = src_addr != dst_addr && UsePaddedTargetWidths() &&
-                            copy.filter == Tegra::Engines::Fermi2D::Filter::Point;
+    // A filtered copy that has no software path (Ocarina's No sharpening) also looks there.
+    const bool try_padded =
+        src_addr != dst_addr && UsePaddedTargetWidths() &&
+        (copy.filter == Tegra::Engines::Fermi2D::Filter::Point || copy.must_accelerate);
     const auto find_image = [&](const ImageInfo& info, GPUVAddr addr, s32 x0, s32 x1) {
         const ImageId exact = FindImage(info, addr, try_options);
         if (exact || !try_padded || GetFormatType(info.format) != SurfaceType::ColorTexture) {
@@ -7768,8 +7771,9 @@ ImageViewId TextureCache<P>::FindColorBufferPending(size_t index, PendingRenderT
 
 template <class P>
 bool TextureCache<P>::UsePaddedTargetWidths() const {
+    const u64 current_program = Settings::GetCurrentProgramID();
     return gpu_memory && gpu_memory->UsesNativeTiling() &&
-           Settings::GetCurrentProgramID() == DkbProgramId;
+           (current_program == DkbProgramId || current_program == OotProgramId);
 }
 
 template <class P>
