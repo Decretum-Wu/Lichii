@@ -18,9 +18,8 @@ No MoltenVK release pins it yet: the fork's last release is that same November 2
 KhronosGroup/MoltenVK 1.4.2 pins SPIRV-Cross `6c09849f` (July 2026). So the pin points at a release
 asset this repository builds: the pinned MoltenVK tag, rebuilt with only
 `ExternalRevisions/SPIRV-Cross_repo_revision` moved to `95fe5ad403`, the deployment target at
-12.0, which Xcode 27 requires, and patches `0001` to `0007` below: two pipeline cache fixes
-and `VK_KHR_cooperative_matrix`. Recipe `651bae27` predates `0008` and `0009`. The eight-set limit takes
-effect only in a rebuilt dylib, not by changing the recipe under an existing pin.
+12.0, which Xcode 27 requires, and patches `0001` to `0009` below (recipe `7c7331a2`). A patch takes effect
+only in a rebuilt dylib, not by changing the recipe under an existing pin.
 
 Before moving to a MoltenVK release with that SPIRV-Cross fix, check the patches below, including
 the tessellation slot budget. Leave the pre-release asset in place: older commits and branches
