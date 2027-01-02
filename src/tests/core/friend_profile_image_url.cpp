@@ -22,6 +22,10 @@
 #include "tests/audio_core/sysmix_test_context.h"
 #include "tests/core/lobby_test_context.h"
 
+#ifdef SendMessage
+#undef SendMessage
+#endif
+
 namespace {
 
 using Words = std::array<u32_le, IPC::COMMAND_BUFFER_LENGTH>;
