@@ -105,6 +105,7 @@ struct State {
     Progress code;
     Progress shaders;       ///< total is 0 when shaders aren't part of this build
     s64 seconds_left{-1};   ///< From the speed so far, -1 until it can be told
+    bool paused_by_user{};  ///< Pause() and not a closed Lichii: don't go on without being asked
     Failure failure{Failure::None};
     std::string error;      ///< For the log and a report; the app words its own message
     Build build;
@@ -148,7 +149,8 @@ public:
     /// Whether this Lichii and this PC can build games at all. The app shows nothing otherwise.
     virtual bool Supported() const = 0;
 
-    /// Reads the game's program: call it off the app's thread.
+    /// Reads the game's program and brings State::build up to date with it: call it off the app's
+    /// thread.
     virtual Check CheckGame(u64 title_id, const FileSys::VirtualFile& game) = 0;
 
     /// Starts a build, goes on with a paused or failed one, or brings an old one up to date.
@@ -166,6 +168,10 @@ public:
 
     virtual StartWith GetStart(u64 title_id) const = 0;
     virtual void SetStart(u64 title_id, StartWith start) = 0;
+    /// For the next start only, instead of the saved choice. It is never written to disk.
+    virtual void SetStartOnce(u64 title_id, StartWith start) = 0;
+    /// For the start of the game itself: the choice for this start, and forgets SetStartOnce's.
+    virtual StartWith TakeStart(u64 title_id) = 0;
     /// Repeats the console's exact results for unusual numbers: slower, for a game that needs it.
     /// A change makes the whole build out of date.
     virtual bool GetExactMath(u64 title_id) const = 0;

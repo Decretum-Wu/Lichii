@@ -31,6 +31,10 @@ public:
         return StartWith::Emulation;
     }
     void SetStart(u64, StartWith) override {}
+    void SetStartOnce(u64, StartWith) override {}
+    StartWith TakeStart(u64) override {
+        return StartWith::Emulation;
+    }
     bool GetExactMath(u64) const override {
         return false;
     }
