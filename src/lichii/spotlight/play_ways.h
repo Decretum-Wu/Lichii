@@ -4,6 +4,7 @@
 #pragma once
 
 #include <QAbstractButton>
+#include <QPointer>
 
 #include "lichii/spotlight/game_build_view.h"
 #include "lichii/spotlight/widgets.h"
@@ -39,7 +40,7 @@ private:
 
     GameBuildView view;
     int height = 44;
-    bool open = false;
+    QPointer<QWidget> open;
     HoverFade hover{this};
 };
 

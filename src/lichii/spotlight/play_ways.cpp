@@ -82,7 +82,11 @@ PlayWays::PlayWays(QWidget* parent) : QAbstractButton(parent) {
 }
 
 void PlayWays::SetView(const GameBuildView& next) {
+    const bool outdated = next.state != view.state || next.way != view.way;
     view = next;
+    if (outdated && open) {
+        open->close();
+    }
 }
 
 void PlayWays::SetButtonHeight(int next_height) {
@@ -184,12 +188,11 @@ void PlayWays::Open(QWidget* anchor) {
     if (open || view.state == GameBuildView::State::Hidden) {
         return;
     }
-    open = true;
-    update();
-    OpenBelow(MakeMenu(), anchor, 8, [this] {
-        open = false;
+    open = OpenBelow(MakeMenu(), anchor, 8, [this] {
+        open = nullptr;
         update();
     });
+    update();
 }
 
 void PlayWays::paintEvent(QPaintEvent*) {

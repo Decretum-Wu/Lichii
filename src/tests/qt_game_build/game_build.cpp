@@ -168,6 +168,14 @@ private slots:
         QCOMPARE(build.count(), 1);
     }
 
+    void AnOutdatedMenuCloses() {
+        QVERIFY(OpenMenu({.state = State::Building}) != nullptr);
+        hero.SetBuild({.state = State::Building});
+        QVERIFY(QApplication::activePopupWidget() != nullptr);
+        hero.SetBuild({.state = State::Ready, .way = PlayWay::Build});
+        QVERIFY(QApplication::activePopupWidget() == nullptr);
+    }
+
     void SaysWhyAGameCannotBeBuilt() {
         const auto why = QStringLiteral("This is a 32-bit game.");
         QWidget* menu = OpenMenu({.state = State::Unavailable, .why_not = why});
