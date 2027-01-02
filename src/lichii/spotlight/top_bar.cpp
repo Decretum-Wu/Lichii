@@ -29,6 +29,7 @@
 #endif
 
 #include "lichii/game/search_field.h"
+#include "lichii/spotlight/build_background.h"
 #include "lichii/spotlight/dialog.h"
 #include "lichii/spotlight/theme.h"
 #include "lichii/spotlight/top_bar.h"
@@ -828,6 +829,9 @@ TopBar::TopBar(GameListSearchField* search, QMenu* multiplayer, QMenu* add, QAct
                 [button = multiplayer_button] { button->SetKind(PillButton::Kind::Control); });
         link_menu(multiplayer_button, multiplayer, true);
     }
+    builds = new BuildBackground(this);
+    row->addWidget(builds);
+    connect(builds, &BuildBackground::Resized, this, [this] { UpdateResponsiveLayout(width()); });
 
     row->addStretch();
     row->addWidget(search);
@@ -908,6 +912,7 @@ void TopBar::SetFormFactor(BigPictureFormFactor factor, qreal next_scale) {
         multiplayer_button->SetButtonHeight(ctrl_h, action_px);
         multiplayer_button->setText(phone ? QString{} : tr("Multiplayer"));
     }
+    builds->SetButtonHeight(ctrl_h, action_px);
     if (settings_button != nullptr) {
         settings_button->SetButtonHeight(ctrl_h, action_px);
         settings_button->setText(phone ? QString{} : tr("Settings"));
@@ -967,7 +972,9 @@ QSize TopBar::minimumSizeHint() const {
     if (form_factor == BigPictureFormFactor::Phone) {
         return {320, height()};
     }
-    return {compact_minimum, height()};
+    return {compact_minimum +
+                (builds->HasWork() ? builds->sizeHint().height() + row->spacing() : 0),
+            height()};
 }
 
 void TopBar::UpdateResponsiveLayout(int width) {
@@ -994,8 +1001,16 @@ void TopBar::UpdateResponsiveLayout(int width) {
                  (more_button != nullptr ? more_button->sizeHint().width() : 0) +
                  qRound(120.0 * tv_scale)
            : wide_minimum;
-    const bool needs_compact =
-        bp ? (phone || tablet || width < live_wide_min) : (width < wide_minimum);
+    const auto with_builds = [this](int room, bool ring_only) {
+        if (!builds->HasWork()) {
+            return room;
+        }
+        return room + row->spacing() +
+               (ring_only ? builds->sizeHint().height() : builds->FullWidth());
+    };
+    const int wide = bp ? live_wide_min : wide_minimum;
+    const bool needs_compact = phone || tablet || width < with_builds(wide, true);
+    builds->SetRingOnly(phone || width < with_builds(needs_compact ? compact_minimum : wide, false));
     const bool want_phone_layout = needs_compact && phone;
 
     if (needs_compact != compact || want_phone_layout != compact_phone_layout) {
@@ -1011,6 +1026,8 @@ void TopBar::UpdateResponsiveLayout(int width) {
             row->removeWidget(multiplayer_button);
             compact_row->removeWidget(multiplayer_button);
         }
+        row->removeWidget(builds);
+        compact_row->removeWidget(builds);
         row->removeWidget(search_field);
         compact_row->removeWidget(search_field);
         while (QLayoutItem* item = compact_row->takeAt(0)) {
@@ -1028,6 +1045,7 @@ void TopBar::UpdateResponsiveLayout(int width) {
                     compact_row->addWidget(multiplayer_button);
                 }
             }
+            compact_row->addWidget(builds);
             if (!want_phone_layout) {
                 compact_row->addStretch(1);
             }
@@ -1042,6 +1060,7 @@ void TopBar::UpdateResponsiveLayout(int width) {
             if (multiplayer_button != nullptr) {
                 row->insertWidget(4, multiplayer_button);
             }
+            row->insertWidget(multiplayer_button != nullptr ? 5 : 4, builds);
             const int add_index = add_button != nullptr ? row->indexOf(add_button) : -1;
             row->insertWidget(add_index >= 0 ? add_index : row->count(), search_field);
         }

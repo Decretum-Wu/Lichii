@@ -20,6 +20,7 @@ class QMenu;
 
 namespace Spotlight {
 
+class BuildBackground;
 class CircleButton;
 class PillButton;
 class SegmentedControl;
@@ -140,6 +141,10 @@ public:
     /// There is something new in the settings.
     void SetSettingsDot(bool on);
     void SetPhoneViews(QWidget* views, QAction* search);
+    /// What Lichii builds in the background. It hides itself while there is nothing.
+    BuildBackground* Builds() const {
+        return builds;
+    }
     QRect BrandMarkRectIn(const QWidget* target) const;
     QRect BrandWordmarkRectIn(const QWidget* target) const;
     int BrandWordmarkPixelSize() const;
@@ -163,6 +168,7 @@ private:
     QLabel* wordmark = nullptr;
     SegmentedControl* platforms;
     PillButton* multiplayer_button = nullptr;
+    BuildBackground* builds = nullptr;
     CircleButton* add_button = nullptr;
     PillButton* settings_button = nullptr;
     PillButton* more_button = nullptr;

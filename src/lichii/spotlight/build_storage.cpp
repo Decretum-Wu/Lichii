@@ -8,7 +8,6 @@
 
 #include <QHBoxLayout>
 #include <QPainter>
-#include <QPainterPath>
 #include <QScrollArea>
 #include <QScrollBar>
 #include <QVBoxLayout>
@@ -60,27 +59,6 @@ private:
     bool asks;
 };
 
-class RowIcon final : public QWidget {
-public:
-    explicit RowIcon(const QPixmap& icon_) : icon(icon_) {
-        setFixedSize(38, 38);
-    }
-
-protected:
-    void paintEvent(QPaintEvent*) override {
-        QPainter painter(this);
-        if (!icon.isNull()) {
-            PaintWholeIcon(painter, rect(), icon, Radius::Small);
-            return;
-        }
-        painter.drawPixmap(9, 9,
-                           IconPixmap(u"desktop", 20, Color::TextSecondary(), devicePixelRatioF()));
-    }
-
-private:
-    QPixmap icon;
-};
-
 } // namespace
 
 BuildStorageDialog::BuildStorageDialog(std::vector<StoredBuild> builds_, IconOf icon_of_,
@@ -107,6 +85,7 @@ BuildStorageDialog::BuildStorageDialog(std::vector<StoredBuild> builds_, IconOf 
     column->addLayout(foot);
     Fill();
     done->setFocus(Qt::OtherFocusReason);
+    ClickOnReturn(this);
 }
 
 QWidget* BuildStorageDialog::MakeRow(const StoredBuild& build) {
@@ -115,7 +94,7 @@ QWidget* BuildStorageDialog::MakeRow(const StoredBuild& build) {
     auto* line = new QHBoxLayout(row);
     line->setContentsMargins(16, 0, 12, 0);
     line->setSpacing(14);
-    line->addWidget(new RowIcon(icon_of ? icon_of(build.id) : QPixmap{}));
+    line->addWidget(new GameIcon(icon_of ? icon_of(build.id) : QPixmap{}, 38, Radius::Small));
     auto* words = new QVBoxLayout;
     words->setSpacing(1);
     words->addStretch();

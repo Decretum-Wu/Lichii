@@ -3,15 +3,13 @@
 
 #include "lichii/spotlight/build_line.h"
 
-#include <algorithm>
 #include <cmath>
 
 #include <QHBoxLayout>
-#include <QKeyEvent>
 #include <QPainter>
-#include <QScreen>
 #include <QVBoxLayout>
 
+#include "lichii/spotlight/big_picture.h"
 #include "lichii/spotlight/build_parts.h"
 #include "lichii/spotlight/theme.h"
 #include "lichii/spotlight/widgets.h"
@@ -23,22 +21,17 @@ using namespace BuildParts;
 class BuildLine::Details final : public QWidget {
 public:
     explicit Details(BuildLine* line)
-        : QWidget(line, Qt::Popup | Qt::FramelessWindowHint | Qt::NoDropShadowWindowHint),
-          title(Text({}, Font(16, 600), Color::Text(), true)),
+        : title(Text({}, Font(16, 600), Color::Text(), true)),
           code(new PartLine(QStringLiteral("cpu"), tr("Game code"),
                             tr("Only what the update changed is built again"))),
           shaders(new PartLine(QStringLiteral("stack"), tr("Shaders"),
                                tr("Only the new ones are prepared"))),
           pause(new PillButton({}, {}, PillButton::Kind::Control, 36)) {
-        setAttribute(Qt::WA_TranslucentBackground);
-        setAttribute(Qt::WA_NoMouseReplay);
-        setAttribute(Qt::WA_DeleteOnClose);
-        setFocusPolicy(Qt::StrongFocus);
         setFixedWidth(520);
-        FadeInOnShow(this, Motion::Hover);
 
         auto* column = new QVBoxLayout(this);
-        column->setContentsMargins(20, 20, 20, 20);
+        const int margin = IsBigPictureActive() ? 0 : 20;
+        column->setContentsMargins(margin, margin, margin, margin);
         column->setSpacing(18);
         auto* words = new QVBoxLayout;
         words->setSpacing(3);
@@ -75,27 +68,7 @@ public:
         }
         pause->setText(update.paused ? tr("Continue") : tr("Pause"));
         pause->SetIcon(update.paused ? QStringLiteral("play") : QStringLiteral("pause"));
-        resize(width(), layout()->totalHeightForWidth(width()));
-    }
-
-protected:
-    void paintEvent(QPaintEvent*) override {
-        QPainter painter(this);
-        painter.setRenderHint(QPainter::Antialiasing);
-        painter.setPen(Color::Stroke());
-        painter.setBrush(Color::MenuPanel());
-        painter.drawRoundedRect(QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5), Radius::Panel,
-                                Radius::Panel);
-    }
-
-    void keyPressEvent(QKeyEvent* event) override {
-        if (event->key() == Qt::Key_Escape) {
-            close();
-        } else if (event->key() == Qt::Key_Return || event->key() == Qt::Key_Enter) {
-            pause->click();
-        } else {
-            QWidget::keyPressEvent(event);
-        }
+        FitBelow(this);
     }
 
 private:
@@ -121,7 +94,7 @@ void BuildLine::SetView(const GameBuildView& next) {
     setCursor(progress ? Qt::PointingHandCursor : Qt::ArrowCursor);
     if (!progress) {
         if (details) {
-            details->close();
+            details->window()->close();
         }
         setText(view.way == PlayWay::Build ? tr("Built for this PC") : QString{});
     } else {
@@ -145,12 +118,19 @@ void BuildLine::SetView(const GameBuildView& next) {
     update();
 }
 
+void BuildLine::SetScale(qreal next) {
+    scale = next;
+    setFont(Font(qRound(13 * scale), 600));
+    updateGeometry();
+}
+
 QSize BuildLine::sizeHint() const {
-    return {fontMetrics().horizontalAdvance(text()) + (view.update ? 72 : 54), 34};
+    return {fontMetrics().horizontalAdvance(text()) + qRound((view.update ? 72 : 54) * scale),
+            qRound(34 * scale)};
 }
 
 QSize BuildLine::minimumSizeHint() const {
-    return {44, 34};
+    return {qRound(44 * scale), qRound(34 * scale)};
 }
 
 void BuildLine::Open() {
@@ -159,14 +139,7 @@ void BuildLine::Open() {
     }
     details = new Details(this);
     details->Set(*view.update);
-    const QPoint below = mapToGlobal(QPoint{0, height() + 13});
-    const QRect area = screen()->availableGeometry();
-    details->move(std::clamp(below.x(), area.left(),
-                             std::max(area.left(), area.right() - details->width() + 1)),
-                  std::clamp(below.y(), area.top(),
-                             std::max(area.top(), area.bottom() - details->height() + 1)));
-    details->show();
-    details->setFocus(Qt::PopupFocusReason);
+    OpenBelow(details, this, 13);
 }
 
 void BuildLine::paintEvent(QPaintEvent*) {
@@ -174,28 +147,25 @@ void BuildLine::paintEvent(QPaintEvent*) {
     painter.setRenderHint(QPainter::Antialiasing);
     painter.setPen(HasKeyboardFocus(this) ? QPen(Color::Accent(), 2) : QPen(Qt::NoPen));
     painter.setBrush(view.update && underMouse() ? Color::ControlHover() : Color::Control());
-    painter.drawRoundedRect(QRectF(rect()).adjusted(1, 1, -1, -1), 16, 16);
+    const qreal radius = Radius::Pill(height());
+    painter.drawRoundedRect(QRectF(rect()).adjusted(1, 1, -1, -1), radius, radius);
     const qreal ratio = devicePixelRatioF();
+    const int left = qRound(14 * scale);
+    const int side = qRound(16 * scale);
     if (view.update) {
-        constexpr qreal stroke = 2.5;
-        const QRectF ring =
-            QRectF(14, (height() - 16) / 2.0, 16, 16)
-                .adjusted(stroke / 2, stroke / 2, -stroke / 2, -stroke / 2);
-        painter.setBrush(Qt::NoBrush);
-        painter.setPen(QPen(Color::Ink(0x38, 0x33), stroke));
-        painter.drawEllipse(ring);
-        painter.setPen(QPen(Color::Accent(), stroke, Qt::SolidLine, Qt::RoundCap));
-        painter.drawArc(ring, 90 * 16,
-                        -qRound(std::clamp(view.update->fraction, 0.0, 1.0) * 360 * 16));
-        painter.drawPixmap(width() - 24, (height() - 12) / 2,
-                           IconPixmap(u"caret-right", 12, Color::TextSecondary(), ratio));
+        PaintSmallRing(painter, QRectF(left, (height() - side) / 2.0, side, side),
+                       view.update->fraction);
+        const int caret = qRound(12 * scale);
+        painter.drawPixmap(width() - 2 * caret, (height() - caret) / 2,
+                           IconPixmap(u"caret-right", caret, Color::TextSecondary(), ratio));
     } else {
-        painter.drawPixmap(14, (height() - 16) / 2,
-                           IconPixmap(u"desktop", 16, Color::Success(), ratio));
+        painter.drawPixmap(left, (height() - side) / 2,
+                           IconPixmap(u"desktop", side, Color::Success(), ratio));
     }
     painter.setPen(Color::Text());
     painter.setFont(font());
-    const QRect area(38, 0, width() - (view.update ? 70 : 52), height());
+    const QRect area(qRound(38 * scale), 0,
+                     width() - qRound((view.update ? 70 : 52) * scale), height());
     painter.drawText(area, Qt::AlignLeft | Qt::AlignVCenter,
                      fontMetrics().elidedText(text(), Qt::ElideRight, area.width()));
 }

@@ -72,6 +72,7 @@
 #include <QAbstractItemView>
 #include "lichii/spotlight/big_picture_nav.h"
 #include "lichii/spotlight/build_choice.h"
+#include "lichii/spotlight/build_mark.h"
 #include "lichii/spotlight/build_storage.h"
 #include "lichii/spotlight/confirm.h"
 #include "lichii/spotlight/controller_keyboard.h"
@@ -5247,13 +5248,42 @@ void MainWindow::ConnectGameBuilds() {
                           Qt::MatchExactly | Qt::MatchRecursive)) {
             library.push_back(game_of(index));
         }
+        // What was played last is ready first.
+        const auto& recent = UISettings::values.recent_files;
+        std::ranges::stable_sort(library, {}, [&](const GameBuilds::Game& game) {
+            const auto row = recent.indexOf(game.path);
+            return row < 0 ? recent.size() : row;
+        });
         game_builds->CatchUp(library);
     });
+    const auto find = [this](u64 id) {
+        const auto* const model = game_list->GetModel();
+        const auto found =
+            model->match(model->index(0, 0), GameListItemPath::ProgramIdRole,
+                         QVariant::fromValue(qulonglong{id}), 1, Qt::MatchExactly | Qt::MatchRecursive);
+        return found.isEmpty() ? QModelIndex{} : found.first();
+    };
+    const auto icon_of = [find](u64 id) {
+        const auto index = find(id);
+        return index.data(GameListItemPath::HasIconRole).toBool()
+                   ? index.data(Qt::DecorationRole).value<QPixmap>()
+                   : QPixmap{};
+    };
+    launcher->SetBuildIcons(icon_of);
     connect(game_builds, &GameBuilds::Changed, this, [this, selected](quint64 id) {
-        if (id == selected().id) {
+        Spotlight::BuildMarks::Instance().Set(id, game_builds->MarkOf(id));
+        const auto open = selected().id;
+        if (id == open) {
             UpdateGameBuild();
         }
+        launcher->SetBuildWork(game_builds->Work(open));
     });
+    connect(game_builds, &GameBuilds::Finished, this,
+            [this](quint64, const QString& title, double built) {
+                launcher->ShowBuildReady(title, built);
+            });
+    connect(launcher, &Launcher::BuildWorkPauseRequested, game_builds, &GameBuilds::PauseAll);
+    connect(launcher, &Launcher::BuildWorkContinueRequested, game_builds, &GameBuilds::ContinueAll);
     connect(game_builds, &GameBuilds::ChoiceReady, this,
             [this](const GameBuilds::Game& game, const Spotlight::BuildPlan& plan) {
                 const auto index = game_list->SelectedGame();
@@ -5301,18 +5331,11 @@ void MainWindow::ConnectGameBuilds() {
             game_builds->Cancel(game);
         }
     });
-    connect(launcher, &Launcher::BuildStorageRequested, this, [this] {
-        game_builds->List([this](const std::vector<Core::GameBuild::Stored>& stored) {
+    connect(launcher, &Launcher::BuildStorageRequested, this, [this, find, icon_of] {
+        game_builds->List([this, find, icon_of](const std::vector<Core::GameBuild::Stored>& stored) {
             if (emulation_running) {
                 return;
             }
-            const auto find = [this](u64 id) {
-                const auto* const model = game_list->GetModel();
-                const auto found = model->match(
-                    model->index(0, 0), GameListItemPath::ProgramIdRole,
-                    QVariant::fromValue(qulonglong{id}), 1, Qt::MatchExactly | Qt::MatchRecursive);
-                return found.isEmpty() ? QModelIndex{} : found.first();
-            };
             std::vector<Spotlight::StoredBuild> builds;
             for (const auto& build : stored) {
                 const QString title =
@@ -5323,15 +5346,7 @@ void MainWindow::ConnectGameBuilds() {
                      .size = build.size_on_disk,
                      .complete = build.complete});
             }
-            Spotlight::BuildStorageDialog dialog(
-                std::move(builds),
-                [find](u64 id) {
-                    const auto index = find(id);
-                    return index.data(GameListItemPath::HasIconRole).toBool()
-                               ? index.data(Qt::DecorationRole).value<QPixmap>()
-                               : QPixmap{};
-                },
-                this);
+            Spotlight::BuildStorageDialog dialog(std::move(builds), icon_of, this);
             connect(&dialog, &Spotlight::BuildStorageDialog::RemoveRequested, game_builds,
                     &GameBuilds::Remove);
             dialog.exec();
@@ -5351,6 +5366,8 @@ void MainWindow::UpdateGameBuild() {
         .path = index.data(GameListItemPath::FullPathRole).toString(),
     });
     launcher->SetBuild(page.view, page.progress, page.message);
+    launcher->SetBuildWork(
+        game_builds->Work(index.data(GameListItemPath::ProgramIdRole).toULongLong()));
 }
 
 void MainWindow::RefreshSaveLine() {

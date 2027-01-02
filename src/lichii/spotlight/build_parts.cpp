@@ -6,12 +6,18 @@
 #include <algorithm>
 #include <cmath>
 
+#include <QAbstractButton>
 #include <QCoreApplication>
 #include <QHBoxLayout>
+#include <QKeyEvent>
 #include <QLocale>
 #include <QPainter>
+#include <QScreen>
+#include <QShortcut>
 #include <QVBoxLayout>
 
+#include "lichii/spotlight/big_picture.h"
+#include "lichii/spotlight/dialog.h"
 #include "lichii/spotlight/theme.h"
 #include "lichii/spotlight/widgets.h"
 
@@ -22,7 +28,130 @@ QString Tr(const char* text) {
     return QCoreApplication::translate("Spotlight::BuildParts", text);
 }
 
+class Popup final : public QWidget {
+public:
+    explicit Popup(QWidget* parent)
+        : QWidget(parent, Qt::Popup | Qt::FramelessWindowHint | Qt::NoDropShadowWindowHint) {
+        setAttribute(Qt::WA_TranslucentBackground);
+        setAttribute(Qt::WA_NoMouseReplay);
+        setAttribute(Qt::WA_DeleteOnClose);
+        setFocusPolicy(Qt::StrongFocus);
+        FadeInOnShow(this, Motion::Hover);
+    }
+
+    std::function<void()> closed;
+
+protected:
+    void hideEvent(QHideEvent* event) override {
+        QWidget::hideEvent(event);
+        if (!event->spontaneous() && closed) {
+            closed();
+        }
+    }
+
+    void paintEvent(QPaintEvent*) override {
+        QPainter painter(this);
+        painter.setRenderHint(QPainter::Antialiasing);
+        painter.setPen(Color::Stroke());
+        painter.setBrush(Color::MenuPanel());
+        painter.drawRoundedRect(QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5), Radius::Panel,
+                                Radius::Panel);
+    }
+
+    void keyPressEvent(QKeyEvent* event) override {
+        if (event->key() == Qt::Key_Escape) {
+            close();
+        } else if (event->key() == Qt::Key_Return || event->key() == Qt::Key_Enter) {
+            if (auto* button = qobject_cast<QAbstractButton*>(focusWidget())) {
+                button->click();
+            }
+        } else {
+            QWidget::keyPressEvent(event);
+        }
+    }
+};
+
 } // namespace
+
+QWidget* OpenBelow(QWidget* content, QWidget* anchor, int gap, std::function<void()> closed) {
+    if (IsBigPictureActive()) {
+        auto* dialog = new Dialog(anchor->window(), Dialog::Chrome::Content);
+        dialog->setAttribute(Qt::WA_DeleteOnClose);
+        dialog->setWindowTitle(content->windowTitle());
+        dialog->SetCardWidth(content->width());
+        content->setMinimumWidth(0);
+        content->setMaximumWidth(QWIDGETSIZE_MAX);
+        auto* column = new QVBoxLayout(dialog);
+        column->addWidget(content);
+        if (closed) {
+            QObject::connect(dialog, &QDialog::finished, anchor, closed);
+        }
+        dialog->open();
+        return dialog;
+    }
+    auto* popup = new Popup(anchor);
+    popup->setObjectName(content->objectName());
+    auto* column = new QVBoxLayout(popup);
+    column->setContentsMargins(0, 0, 0, 0);
+    column->addWidget(content);
+    popup->setFixedWidth(content->width());
+    popup->resize(popup->width(), column->totalHeightForWidth(popup->width()));
+    const QPoint below = anchor->mapToGlobal(QPoint{0, anchor->height() + gap});
+    const QRect area = anchor->screen()->availableGeometry();
+    popup->move(std::clamp(below.x(), area.left(),
+                           std::max(area.left(), area.right() - popup->width() + 1)),
+                std::clamp(below.y(), area.top(),
+                           std::max(area.top(), area.bottom() - popup->height() + 1)));
+    popup->closed = std::move(closed);
+    popup->show();
+    popup->setFocus(Qt::PopupFocusReason);
+    return popup;
+}
+
+void FitBelow(QWidget* content) {
+    auto* window = content->window();
+    if (window != content && window->windowType() == Qt::Popup) {
+        window->layout()->invalidate();
+        window->resize(window->width(), window->layout()->totalHeightForWidth(window->width()));
+    }
+}
+
+void ClickOnReturn(QDialog* dialog) {
+    for (const int key : {Qt::Key_Return, Qt::Key_Enter}) {
+        auto* shortcut = new QShortcut(QKeySequence(key), dialog);
+        QObject::connect(shortcut, &QShortcut::activated, dialog, [dialog] {
+            if (auto* button = qobject_cast<QAbstractButton*>(dialog->focusWidget())) {
+                button->click();
+            }
+        });
+    }
+}
+
+void PaintSmallRing(QPainter& painter, const QRectF& rect, double fraction) {
+    const qreal stroke = rect.width() * 0.16;
+    const QRectF circle = rect.adjusted(stroke / 2, stroke / 2, -stroke / 2, -stroke / 2);
+    painter.setBrush(Qt::NoBrush);
+    painter.setPen(QPen(Color::Ink(0x38, 0x33), stroke));
+    painter.drawEllipse(circle);
+    painter.setPen(QPen(Color::Accent(), stroke, Qt::SolidLine, Qt::RoundCap));
+    painter.drawArc(circle, 90 * 16, -qRound(std::clamp(fraction, 0.0, 1.0) * 360 * 16));
+}
+
+GameIcon::GameIcon(const QPixmap& icon_, int side, qreal radius_, QWidget* parent)
+    : QWidget(parent), icon(icon_), radius{radius_} {
+    setFixedSize(side, side);
+}
+
+void GameIcon::paintEvent(QPaintEvent*) {
+    QPainter painter(this);
+    if (!icon.isNull()) {
+        PaintWholeIcon(painter, rect(), icon, radius);
+        return;
+    }
+    const int size = width() / 2;
+    painter.drawPixmap((width() - size) / 2, (height() - size) / 2,
+                       IconPixmap(u"desktop", size, Color::TextSecondary(), devicePixelRatioF()));
+}
 
 QLabel* Text(const QString& text, const QFont& font, const QColor& color, bool wrap) {
     auto* label = new QLabel(text);
@@ -49,6 +178,10 @@ QWidget* Line() {
     line->setAttribute(Qt::WA_StyledBackground);
     line->setStyleSheet(QStringLiteral("background: %1;").arg(CssColor(Color::Divider())));
     return line;
+}
+
+qreal TextScale(BigPictureFormFactor factor, qreal tv_scale) {
+    return factor == BigPictureFormFactor::TV ? std::max(1.0, tv_scale * 1.4) : 1.0;
 }
 
 QString Size(u64 bytes) {
@@ -143,20 +276,35 @@ private:
     BuildPart part;
 };
 
-PartLine::PartLine(const QString& icon, const QString& name, const QString& about, QWidget* parent)
-    : QWidget(parent), bar(new Bar), state(Text({}, Font(13, 600), Color::TextSoft())) {
-    setAccessibleName(name);
+PartLine::PartLine(const QString& icon_, const QString& name_, const QString& about_,
+                   QWidget* parent)
+    : QWidget(parent), icon_name(icon_), bar(new Bar),
+      icon(Picture(icon_, 16, Color::TextSecondary())),
+      name(Text(name_, Font(14, 600), Color::Text())),
+      about(Text(about_, Font(13, 400), Color::TextSecondary(), true)),
+      state(Text({}, Font(13, 600), Color::TextSoft())) {
+    setAccessibleName(name_);
     auto* column = new QVBoxLayout(this);
     column->setContentsMargins(0, 0, 0, 0);
     column->setSpacing(8);
     auto* heading = new QHBoxLayout;
     heading->setSpacing(8);
-    heading->addWidget(Picture(icon, 16, Color::TextSecondary()));
-    heading->addWidget(Text(name, Font(14, 600), Color::Text()), 1);
+    heading->addWidget(icon);
+    heading->addWidget(name, 1);
     heading->addWidget(state);
     column->addLayout(heading);
     column->addWidget(bar);
-    column->addWidget(Text(about, Font(13, 400), Color::TextSecondary(), true));
+    column->addWidget(about);
+}
+
+void PartLine::SetHandheld(bool on, qreal scale) {
+    about->setVisible(!on);
+    name->setFont(Font(qRound(14 * scale), 600));
+    state->setFont(Font(qRound(13 * scale), 600));
+    bar->setFixedHeight(qRound(6 * scale));
+    const int side = qRound(16 * scale);
+    icon->setFixedSize(side, side);
+    icon->setPixmap(IconPixmap(icon_name, side, Color::TextSecondary(), devicePixelRatioF()));
 }
 
 void PartLine::SetPart(const BuildPart& next) {

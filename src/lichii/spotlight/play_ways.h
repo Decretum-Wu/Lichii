@@ -19,7 +19,7 @@ public:
     void SetView(const GameBuildView& next);
     void SetButtonHeight(int next_height);
     /// Opens the menu with its left edge at `anchor`'s.
-    void Open(const QWidget* anchor);
+    void Open(QWidget* anchor);
     QSize sizeHint() const override;
 
 signals:

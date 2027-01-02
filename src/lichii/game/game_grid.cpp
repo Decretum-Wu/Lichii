@@ -8,6 +8,7 @@
 
 #include "lichii/game/game_card.h"
 #include "lichii/game/game_grid.h"
+#include "lichii/spotlight/build_mark.h"
 #include "lichii/spotlight/nextendo_live.h"
 
 GameGrid::GameGrid(QWidget* parent, Mode mode_)
@@ -33,6 +34,8 @@ GameGrid::GameGrid(QWidget* parent, Mode mode_)
                                      : QStringLiteral("spotlightCarousel"));
     UpdateIconSize();
     connect(&Spotlight::NextendoLive::Instance(), &Spotlight::NextendoLive::Changed, viewport(),
+            qOverload<>(&QWidget::update));
+    connect(&Spotlight::BuildMarks::Instance(), &Spotlight::BuildMarks::Changed, viewport(),
             qOverload<>(&QWidget::update));
 }
 

@@ -328,9 +328,12 @@ add_executable(lichii
     spotlight/big_picture_nav.cpp spotlight/big_picture_nav.h
     spotlight/controller_keyboard.cpp spotlight/controller_keyboard.h
     spotlight/reduced_motion.cpp spotlight/reduced_motion.h
+    spotlight/build_background.cpp spotlight/build_background.h
     spotlight/build_choice.cpp spotlight/build_choice.h
     spotlight/build_line.cpp spotlight/build_line.h
+    spotlight/build_mark.cpp spotlight/build_mark.h
     spotlight/build_parts.cpp spotlight/build_parts.h
+    spotlight/build_ready.cpp spotlight/build_ready.h
     spotlight/build_storage.cpp spotlight/build_storage.h
     spotlight/build_strip.cpp spotlight/build_strip.h
     spotlight/file_picker.cpp

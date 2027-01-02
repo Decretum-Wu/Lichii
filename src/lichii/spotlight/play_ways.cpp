@@ -3,66 +3,19 @@
 
 #include "lichii/spotlight/play_ways.h"
 
-#include <algorithm>
 #include <functional>
+#include <utility>
 
 #include <QHBoxLayout>
-#include <QKeyEvent>
 #include <QPainter>
-#include <QScreen>
 #include <QVBoxLayout>
 
+#include "lichii/spotlight/big_picture.h"
 #include "lichii/spotlight/build_parts.h"
 #include "lichii/spotlight/theme.h"
 
 namespace Spotlight {
 namespace {
-
-class WaysMenu final : public QWidget {
-public:
-    explicit WaysMenu(QWidget* parent)
-        : QWidget(parent, Qt::Popup | Qt::FramelessWindowHint | Qt::NoDropShadowWindowHint) {
-        setObjectName(QStringLiteral("playWaysMenu"));
-        setAttribute(Qt::WA_TranslucentBackground);
-        setAttribute(Qt::WA_NoMouseReplay);
-        setAttribute(Qt::WA_DeleteOnClose);
-        setFocusPolicy(Qt::StrongFocus);
-        FadeInOnShow(this, Motion::Hover);
-    }
-
-    std::function<void()> closed;
-
-protected:
-    void hideEvent(QHideEvent* event) override {
-        QWidget::hideEvent(event);
-        if (!event->spontaneous() && closed) {
-            closed();
-        }
-    }
-
-    void paintEvent(QPaintEvent*) override {
-        QPainter painter(this);
-        painter.setRenderHint(QPainter::Antialiasing);
-        painter.setPen(Color::Stroke());
-        painter.setBrush(Color::MenuPanel());
-        painter.drawRoundedRect(QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5), Radius::Panel,
-                                Radius::Panel);
-    }
-
-    void keyPressEvent(QKeyEvent* event) override {
-        if (event->key() == Qt::Key_Escape) {
-            close();
-            return;
-        }
-        if (event->key() == Qt::Key_Return || event->key() == Qt::Key_Enter) {
-            if (auto* button = qobject_cast<QAbstractButton*>(focusWidget())) {
-                button->click();
-            }
-            return;
-        }
-        QWidget::keyPressEvent(event);
-    }
-};
 
 using namespace BuildParts;
 
@@ -143,17 +96,24 @@ QSize PlayWays::sizeHint() const {
 }
 
 QWidget* PlayWays::MakeMenu() {
-    auto* menu = new WaysMenu(this);
+    const bool window = IsBigPictureActive();
+    auto* menu = new QWidget;
+    menu->setObjectName(QStringLiteral("playWaysMenu"));
+    menu->setWindowTitle(tr("How to play"));
     auto* column = new QVBoxLayout(menu);
-    column->setContentsMargins(8, 8, 8, 8);
-    column->setSpacing(2);
-    auto* heading = Text(tr("How to play"), Font(12, 600), Color::TextMuted());
-    heading->setContentsMargins(12, 6, 12, 6);
+    const int margin = window ? 0 : 8;
+    column->setContentsMargins(margin, margin, margin, margin);
+    column->setSpacing(window ? 10 : 2);
+    auto* heading = Text(menu->windowTitle(), window ? DisplayFont(26) : Font(12, 600),
+                         window ? Color::Text() : Color::TextMuted());
+    if (!window) {
+        heading->setContentsMargins(12, 6, 12, 6);
+    }
     column->addWidget(heading);
 
     const auto close_then = [menu](std::function<void()> action) {
         return [menu, action = std::move(action)] {
-            menu->close();
+            menu->window()->close();
             action();
         };
     };
@@ -220,26 +180,16 @@ QWidget* PlayWays::MakeMenu() {
     return menu;
 }
 
-void PlayWays::Open(const QWidget* anchor) {
+void PlayWays::Open(QWidget* anchor) {
     if (open || view.state == GameBuildView::State::Hidden) {
         return;
     }
-    auto* menu = static_cast<WaysMenu*>(MakeMenu());
-    menu->resize(menu->width(), menu->layout()->totalHeightForWidth(menu->width()));
-    const QPoint below = anchor->mapToGlobal(QPoint{0, anchor->height() + 8});
-    const QRect area = screen()->availableGeometry();
-    menu->move(std::clamp(below.x(), area.left(),
-                          std::max(area.left(), area.right() - menu->width() + 1)),
-               std::clamp(below.y(), area.top(),
-                          std::max(area.top(), area.bottom() - menu->height() + 1)));
     open = true;
-    menu->closed = [this] {
+    update();
+    OpenBelow(MakeMenu(), anchor, 8, [this] {
         open = false;
         update();
-    };
-    update();
-    menu->show();
-    menu->setFocus(Qt::PopupFocusReason);
+    });
 }
 
 void PlayWays::paintEvent(QPaintEvent*) {

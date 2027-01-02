@@ -18,6 +18,7 @@ class BuildLine final : public QAbstractButton {
 public:
     explicit BuildLine(QWidget* parent = nullptr);
     void SetView(const GameBuildView& next);
+    void SetScale(qreal next);
     QSize sizeHint() const override;
     QSize minimumSizeHint() const override;
 
@@ -33,6 +34,7 @@ private:
     void Open();
 
     GameBuildView view;
+    qreal scale = 1.0;
     QPointer<Details> details;
 };
 

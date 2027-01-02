@@ -55,22 +55,6 @@ private:
     QVBoxLayout* column;
 };
 
-class GameIcon final : public QWidget {
-public:
-    explicit GameIcon(const QPixmap& icon_) : icon(icon_) {
-        setFixedSize(60, 60);
-    }
-
-protected:
-    void paintEvent(QPaintEvent*) override {
-        QPainter painter(this);
-        PaintWholeIcon(painter, rect(), icon, Radius::Row);
-    }
-
-private:
-    QPixmap icon;
-};
-
 } // namespace
 
 BuildChoiceDialog::BuildChoiceDialog(const BuildPlan& plan, const QPixmap& icon, QWidget* parent)
@@ -85,7 +69,7 @@ BuildChoiceDialog::BuildChoiceDialog(const BuildPlan& plan, const QPixmap& icon,
     auto* heading = new QHBoxLayout;
     heading->setSpacing(16);
     if (!icon.isNull()) {
-        heading->addWidget(new GameIcon(icon), 0, Qt::AlignTop);
+        heading->addWidget(new GameIcon(icon, 60, Radius::Row), 0, Qt::AlignTop);
     }
     auto* words = new QVBoxLayout;
     words->setSpacing(6);
@@ -125,6 +109,7 @@ BuildChoiceDialog::BuildChoiceDialog(const BuildPlan& plan, const QPixmap& icon,
     connect(later, &QAbstractButton::clicked, this, &QDialog::reject);
     connect(build, &QAbstractButton::clicked, this, &QDialog::accept);
     build->setFocus(Qt::OtherFocusReason);
+    ClickOnReturn(this);
     for (auto* const child : findChildren<QWidget*>()) {
         child->ensurePolished();
     }

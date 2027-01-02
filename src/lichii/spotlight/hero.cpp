@@ -11,6 +11,7 @@
 #include <QVBoxLayout>
 
 #include "lichii/spotlight/build_line.h"
+#include "lichii/spotlight/build_parts.h"
 #include "lichii/spotlight/hero.h"
 #include "lichii/spotlight/nextendo_live.h"
 #include "lichii/spotlight/play_ways.h"
@@ -333,6 +334,8 @@ void Hero::SetFormFactor(BigPictureFormFactor factor, qreal next_scale) {
     play->SetButtonHeight(button_h, action_px);
     play->SetExternalFocusRing(bp);
     play->SetTrailingGlyph(tv ? std::optional<ControllerGlyph>{ControllerGlyph::A} : std::nullopt);
+    ways->SetButtonHeight(button_h);
+    built->SetScale(BuildParts::TextScale(factor, tv_scale));
     menu->SetDiameter(button_h);
     add->SetButtonHeight(button_h, action_px);
     buttons_row->setSpacing(tv ? qRound(15.0 * tv_scale) : 10);
@@ -402,8 +405,7 @@ void Hero::UpdateDetails() {
     details->setVisible(has_game && (!compact || form_factor != BigPictureFormFactor::Desktop));
     save->setVisible(has_game && !save->text().isEmpty() &&
                      form_factor == BigPictureFormFactor::Desktop && width() >= 620);
-    const bool choose = has_game && build.state != GameBuildView::State::Hidden &&
-                        form_factor == BigPictureFormFactor::Desktop;
+    const bool choose = has_game && build.state != GameBuildView::State::Hidden;
     built->setVisible(choose && build.state == GameBuildView::State::Ready &&
                       !built->text().isEmpty() && width() >= 620);
     ways->setVisible(choose);
@@ -417,7 +419,8 @@ void Hero::paintEvent(QPaintEvent*) {
     QPainter painter(this);
     painter.setRenderHint(QPainter::Antialiasing);
     painter.setPen(Qt::NoPen);
-    const QRectF pill = play->geometry();
+    const QRectF pill =
+        ways->isHidden() ? play->geometry() : play->geometry().united(ways->geometry());
     const qreal scale = pill.height() / 66.0;
     const auto surround = [&](qreal spread, QColor color) {
         const qreal radius = pill.height() / 2 + spread;

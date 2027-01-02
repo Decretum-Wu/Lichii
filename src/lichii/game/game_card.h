@@ -30,6 +30,9 @@ public:
     QRect ArtworkRect(const QRect& cell, const QModelIndex& index) const;
     QRect PlayRect(const QRect& cell, const QModelIndex& index = {}) const;
     bool HitTest(const QPoint& point, const QRect& cell, const QModelIndex& index = {}) const;
+    /// The mark of a game that is built for this PC, in the tile's top-right corner; empty when it
+    /// shows none.
+    QRect BuildMarkRect(const QRect& tile, u64 program_id, bool favorite) const;
     /// The Nextendo player pill in the tile's top-right corner; empty when it shows none.
     QRect OnlineBadgeRect(const QRect& tile, u64 program_id, bool favorite) const;
     /// The console badge in the artwork's bottom-left corner, or beside the name without artwork.

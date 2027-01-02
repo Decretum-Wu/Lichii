@@ -33,9 +33,12 @@
 #include "lichii/game/game_grid.h"
 #include "lichii/game/game_list.h"
 #include "lichii/game/search_field.h"
+#include "lichii/spotlight/build_background.h"
+#include "lichii/spotlight/build_parts.h"
+#include "lichii/spotlight/build_ready.h"
+#include "lichii/spotlight/build_strip.h"
 #include "lichii/spotlight/dither.h"
 #include "lichii/spotlight/game_overlay_scale.h"
-#include "lichii/spotlight/build_strip.h"
 #include "lichii/spotlight/hero.h"
 #include "lichii/spotlight/hero_art.h"
 #include "lichii/spotlight/launcher.h"
@@ -715,6 +718,11 @@ Launcher::Launcher(QMainWindow* window, GameList* games_, GameListPlaceholder* p
     connect(build_strip, &BuildStrip::CancelRequested, this, &Launcher::BuildCancelRequested);
     connect(build_notice, &BuildNotice::ActionRequested, this, &Launcher::BuildMessageAccepted);
     connect(build_notice, &BuildNotice::Dismissed, this, &Launcher::BuildMessageDismissed);
+    hero->installEventFilter(this);
+    connect(top->Builds(), &BuildBackground::PauseRequested, this,
+            &Launcher::BuildWorkPauseRequested);
+    connect(top->Builds(), &BuildBackground::ContinueRequested, this,
+            &Launcher::BuildWorkContinueRequested);
     connect(hero, &Hero::MenuRequested, games, &GameList::ShowSelectedGameMenu);
     connect(hero, &Hero::AddDirectoryRequested, games, &GameList::AddDirectory);
     connect(hero, &Hero::HeightDragged, this, &Launcher::SetBannerHeight);
@@ -1170,6 +1178,9 @@ bool Launcher::eventFilter(QObject* watched, QEvent* event) {
             return true;
         }
     }
+    if (watched == hero && event->type() == QEvent::Resize && big_picture) {
+        PlaceBuild();
+    }
     if (watched == owner) {
         switch (event->type()) {
         case QEvent::Resize:
@@ -1261,7 +1272,54 @@ void Launcher::SetBuild(const GameBuildView& view, const std::optional<BuildProg
 void Launcher::UpdateBuild() {
     build_strip->setVisible(build_working);
     build_notice->setVisible(build_message && !build_working);
-    build_area->setVisible((build_working || build_message) && showing_game && !big_picture);
+    build_area->setVisible((build_working || build_message) && showing_game);
+    PlaceBuild();
+}
+
+void Launcher::PlaceBuild() {
+    // Beside the game's name where there is room, as on a handheld, and below it otherwise.
+    const bool beside = big_picture && form_factor != BigPictureFormFactor::Phone && width() >= 900;
+    const bool inside = root_column->indexOf(build_area) >= 0;
+    const qreal scale = big_picture ? BuildParts::TextScale(form_factor, tv_scale) : 1.0;
+    build_strip->SetHandheld(big_picture, scale);
+    build_notice->SetHandheld(big_picture, scale);
+    if (beside == inside) {
+        if (beside) {
+            root_column->removeWidget(build_area);
+        } else {
+            root_column->insertWidget(root_column->indexOf(library_container), build_area);
+        }
+    }
+    const int side = form_factor == BigPictureFormFactor::TV ? qRound(96.0 * tv_scale)
+                     : big_picture ? (form_factor == BigPictureFormFactor::Phone ? 20 : 48)
+                                   : 40;
+    auto* const column = build_area->layout();
+    column->setContentsMargins(beside ? 0 : side, 0, beside ? 0 : side, beside ? 0 : 12);
+    if (beside) {
+        const int card = std::min(qRound(500 * scale), width() * 2 / 5);
+        column->invalidate();
+        const int tall = column->totalHeightForWidth(card);
+        const int bottom = form_factor == BigPictureFormFactor::TV ? qRound(30.0 * tv_scale) : 20;
+        build_area->setGeometry(width() - side - card, hero->geometry().bottom() + 1 - bottom - tall,
+                                card, tall);
+        build_area->raise();
+    }
+}
+
+void Launcher::SetBuildIcons(std::function<QPixmap(u64 id)> icon_of) {
+    top->Builds()->SetIcons(std::move(icon_of));
+}
+
+void Launcher::SetBuildWork(const BuildWorkList& work) {
+    top->Builds()->SetWork(work);
+}
+
+void Launcher::ShowBuildReady(const QString& game, double built) {
+    if (!build_ready) {
+        build_ready = new BuildReady(this);
+    }
+    build_ready->SetBottomMargin(bp_footer->isVisible() ? bp_footer->height() : 0);
+    build_ready->Show(game, built);
 }
 
 void Launcher::UpdateSelection(const QModelIndex& game, int count) {

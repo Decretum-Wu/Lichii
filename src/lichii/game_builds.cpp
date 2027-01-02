@@ -3,6 +3,7 @@
 
 #include "lichii/game_builds.h"
 
+#include <algorithm>
 #include <utility>
 
 #include <QCoreApplication>
@@ -241,6 +242,57 @@ GameBuilds::Page GameBuilds::PageOf(const Game& game) const {
     return page;
 }
 
+Spotlight::BuildMark GameBuilds::MarkOf(u64 id) const {
+    using Kind = Spotlight::BuildMark::Kind;
+    const State state = manager->GetState(id);
+    if (Works(state.phase) || state.phase == Phase::Paused) {
+        return {.kind = Kind::Working, .fraction = Fraction(state)};
+    }
+    return {.kind = state.build.complete && manager->GetStart(id) == StartWith::Build ? Kind::Built
+                                                                                     : Kind::None};
+}
+
+Spotlight::BuildWorkList GameBuilds::Work(u64 open_id) const {
+    using Stage = Spotlight::BuildWork::Stage;
+    Spotlight::BuildWorkList list;
+    bool unfinished = false;
+    bool all_lichii = true;
+    bool all_shaders = true;
+    for (const Game& game : batch) {
+        const State state = manager->GetState(game.id);
+        if (state.phase == Phase::Failed) {
+            continue;
+        }
+        const bool ready = state.phase == Phase::Idle;
+        const bool read =
+            state.code.total != 0 && state.phase != Phase::Waiting && state.phase != Phase::Reading;
+        list.games.push_back({
+            .id = game.id,
+            .game = game.title,
+            .stage = ready                            ? Stage::Ready
+                     : state.phase == Phase::Paused  ? Stage::Paused
+                     : state.phase == Phase::Waiting ? Stage::Waiting
+                                                     : Stage::Working,
+            .update = !first_builds.contains(game.id),
+            .fraction = Fraction(state),
+            .seconds_left = SecondsLeft(state),
+            .code = read ? std::optional{PartOf(state.code)} : std::nullopt,
+            .shaders = read ? ShadersOf(state) : std::nullopt,
+        });
+        if (!ready) {
+            unfinished = true;
+            all_lichii &= state.reason == Reason::LichiiUpdate;
+            all_shaders &= read && state.code.KeptFraction() >= 1.0f && state.shaders.total != 0;
+        }
+    }
+    if (!unfinished || (list.games.size() == 1 && list.games.front().id == open_id)) {
+        return {};
+    }
+    using Cause = Spotlight::BuildWorkList::Cause;
+    list.cause = all_lichii ? Cause::LichiiUpdate : all_shaders ? Cause::Shaders : Cause::Any;
+    return list;
+}
+
 void GameBuilds::Check(const Game& game, std::function<void(const Core::GameBuild::Check&)> then) {
     QThreadPool::globalInstance()->start([self = QPointer(this), builds = manager, open_file = open,
                                           game, then = std::move(then)] {
@@ -278,25 +330,39 @@ void GameBuilds::CatchUp(const std::vector<Game>& library) {
     for (const auto& build : manager->List()) {
         stored.insert(build.title_id);
     }
+    to_check.clear();
     for (const Game& game : library) {
-        if (!stored.erase(game.id)) {
-            continue;
+        if (stored.erase(game.id)) {
+            to_check.push_back(game);
         }
-        Check(game, [this, game](const auto& check) {
-            const State state = manager->GetState(game.id);
-            const bool able = check.availability == Availability::Available;
-            if (able && !state.paused_by_user) {
-                if (state.phase == Phase::Paused) {
-                    stopped_at.insert_or_assign(game.id, Fraction(state));
-                    Start(game);
-                } else if (state.phase == Phase::Idle &&
-                           !(state.build.current && state.build.complete)) {
-                    Start(game);
-                }
-            }
-            emit Changed(game.id);
-        });
     }
+    if (!checking) {
+        CatchUpNext();
+    }
+}
+
+void GameBuilds::CatchUpNext() {
+    checking = !to_check.empty();
+    if (!checking) {
+        return;
+    }
+    const Game game = to_check.front();
+    to_check.erase(to_check.begin());
+    Check(game, [this, game](const auto& check) {
+        const State state = manager->GetState(game.id);
+        const bool able = check.availability == Availability::Available;
+        if (able && !state.paused_by_user) {
+            if (state.phase == Phase::Paused) {
+                stopped_at.insert_or_assign(game.id, Fraction(state));
+                Start(game);
+            } else if (state.phase == Phase::Idle &&
+                       !(state.build.current && state.build.complete)) {
+                Start(game);
+            }
+        }
+        emit Changed(game.id);
+        CatchUpNext();
+    });
 }
 
 void GameBuilds::Ask(const Game& game) {
@@ -329,6 +395,16 @@ void GameBuilds::Start(const Game& game) {
     if (!manager->GetState(game.id).build.complete) {
         first_builds.insert(game.id);
     }
+    const auto done = [this](const Game& other) {
+        const Phase phase = manager->GetState(other.id).phase;
+        return !Works(phase) && phase != Phase::Paused;
+    };
+    if (std::ranges::all_of(batch, done)) {
+        batch.clear();
+    }
+    if (std::ranges::find(batch, game.id, &Game::id) == batch.end()) {
+        batch.push_back(game);
+    }
     manager->Start(game.id, file, true);
 }
 
@@ -336,13 +412,31 @@ void GameBuilds::Pause(const Game& game) {
     manager->Pause(game.id);
 }
 
+void GameBuilds::PauseAll() {
+    for (const Game& game : batch) {
+        if (Works(manager->GetState(game.id).phase)) {
+            manager->Pause(game.id);
+        }
+    }
+}
+
+void GameBuilds::ContinueAll() {
+    for (const Game& game : std::vector{batch}) {
+        if (manager->GetState(game.id).phase == Phase::Paused) {
+            Start(game);
+        }
+    }
+}
+
 void GameBuilds::Cancel(const Game& game) {
+    std::erase_if(batch, [&](const Game& other) { return other.id == game.id; });
     first_builds.erase(game.id);
     stopped_at.erase(game.id);
     manager->Cancel(game.id);
 }
 
 void GameBuilds::Remove(u64 id) {
+    std::erase_if(batch, [&](const Game& game) { return game.id == id; });
     first_builds.erase(id);
     stopped_at.erase(id);
     manager->SetStart(id, StartWith::Emulation);
@@ -409,7 +503,10 @@ void GameBuilds::Update(u64 id) {
         stopped_at.erase(id);
         if (first_builds.erase(id)) {
             manager->SetStart(id, StartWith::Build);
-            emit Finished(id);
+            const auto game = std::ranges::find(batch, id, &Game::id);
+            const double functions = state.build.functions;
+            emit Finished(id, game == batch.end() ? QString{} : game->title,
+                          functions > 0 ? 1.0 - state.build.emulated_functions / functions : 1.0);
         }
     }
     emit Changed(id);

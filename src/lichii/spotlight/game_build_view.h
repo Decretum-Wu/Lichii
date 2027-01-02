@@ -4,6 +4,7 @@
 #pragma once
 
 #include <optional>
+#include <vector>
 
 #include <QString>
 
@@ -71,6 +72,38 @@ struct StoredBuild {
     QString game;
     u64 size = 0;
     bool complete = false;
+};
+
+/// A game in the list of what Lichii builds in the background.
+struct BuildWork {
+    enum class Stage { Waiting, Working, Paused, Ready };
+    u64 id = 0;
+    QString game{};
+    Stage stage = Stage::Waiting;
+    bool update = false; ///< It was built before, and is brought up to date.
+    double fraction = 0;
+    std::optional<u64> seconds_left{};
+    std::optional<BuildPart> code{}; ///< Unset until the game's program is read.
+    std::optional<BuildPart> shaders{};
+};
+
+/// What Lichii builds in the background, in the order it does.
+struct BuildWorkList {
+    enum class Cause {
+        Any,
+        LichiiUpdate, ///< A new Lichii builds every one of these games again.
+        Shaders,      ///< Their code is all kept, as after a graphics driver update.
+    };
+    Cause cause = Cause::Any;
+    std::vector<BuildWork> games;
+};
+
+/// The mark in the corner of a game's tile.
+struct BuildMark {
+    enum class Kind { None, Built, Working };
+    Kind kind = Kind::None;
+    double fraction = 0;
+    bool operator==(const BuildMark&) const = default;
 };
 
 struct BuildProgress {

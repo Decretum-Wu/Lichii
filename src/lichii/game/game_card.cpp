@@ -11,6 +11,7 @@
 #include "lichii/game/console_badge.h"
 #include "lichii/game/folder_badge.h"
 #include "lichii/game/game_card.h"
+#include "lichii/spotlight/build_mark.h"
 #include "lichii/spotlight/nextendo_live.h"
 #include "lichii/spotlight/theme.h"
 #include "qt_common/config/uisettings.h"
@@ -286,12 +287,26 @@ QRect GameCard::PlayRect(const QRect& cell, const QModelIndex& index) const {
     return {tile.right() - 7 - side, tile.bottom() - 7 - side, side, side};
 }
 
+QRect GameCard::BuildMarkRect(const QRect& tile, u64 program_id, bool favorite) const {
+    if (icon_size < 60 ||
+        Spotlight::BuildMarks::Instance().Of(program_id).kind == Spotlight::BuildMark::Kind::None) {
+        return {};
+    }
+    const int side =
+        form_factor == BigPictureFormFactor::TV
+            ? std::max(Spotlight::BuildMarkSize, qRound(Spotlight::BuildMarkSize * 1.5 * tv_scale))
+            : Spotlight::BuildMarkSize;
+    return {tile.right() - 9 - (favorite ? 24 : 0) - side, tile.top() + 10, side, side};
+}
+
 QRect GameCard::OnlineBadgeRect(const QRect& tile, u64 program_id, bool favorite) const {
     const QSize size = icon_size >= 60 ? Spotlight::OnlineBadgeSize(program_id) : QSize{};
     if (size.isEmpty()) {
         return {};
     }
-    return {QPoint(tile.right() - 12 - (favorite ? 22 : 0) - size.width(), tile.top() + 12), size};
+    const QRect mark = BuildMarkRect(tile, program_id, favorite);
+    const int right = mark.isEmpty() ? tile.right() - 12 - (favorite ? 22 : 0) : mark.left() - 6;
+    return {QPoint(right - size.width(), tile.top() + 12), size};
 }
 
 QRect GameCard::ConsoleBadgeRect(const QRect& cell, const QModelIndex& index) const {
@@ -338,6 +353,9 @@ QString GameCard::ToolTip(const QPoint& point, const QRect& cell, const QModelIn
     const bool favorite = program_id != 0 && UISettings::values.favorited_ids.contains(program_id);
     if (OnlineBadgeRect(CardRect(cell, index), program_id, favorite).contains(point)) {
         return Spotlight::OnlineBadgeToolTip(program_id);
+    }
+    if (BuildMarkRect(CardRect(cell, index), program_id, favorite).contains(point)) {
+        return Spotlight::BuildMarkToolTip(Spotlight::BuildMarks::Instance().Of(program_id));
     }
     if (ConsoleBadgeRect(cell, index).contains(point)) {
         return ConsoleBadge::Name(Lichii::PlatformOf(index));
@@ -459,6 +477,8 @@ void GameCard::paint(QPainter* painter, const QStyleOptionViewItem& option,
     }
     const QRect online = OnlineBadgeRect(tile, program_id, favorite);
     PaintOnlineBadge(*painter, online, program_id);
+    Spotlight::PaintBuildMark(*painter, BuildMarkRect(tile, program_id, favorite),
+                              Spotlight::BuildMarks::Instance().Of(program_id));
     const QRect console = ConsoleBadgeRect(option.rect, index);
     ConsoleBadge::Paint(*painter, console, Lichii::PlatformOf(index));
     FolderBadge::Paint(*painter, FolderBadgeRect(option.rect, index, hover),

@@ -7,6 +7,7 @@
 
 #include "lichii/spotlight/game_build_view.h"
 
+class QBoxLayout;
 class QLabel;
 
 namespace Spotlight {
@@ -25,6 +26,8 @@ class BuildNotice final : public QWidget {
 public:
     explicit BuildNotice(QWidget* parent = nullptr);
     void SetMessage(const BuildMessage& next);
+    /// A narrow card for a handheld or a TV, with the buttons below the words.
+    void SetHandheld(bool on, qreal scale);
 
 signals:
     void ActionRequested();
@@ -34,6 +37,9 @@ protected:
     void paintEvent(QPaintEvent*) override;
 
 private:
+    bool handheld = false;
+    qreal scale = 1.0;
+    QBoxLayout* row;
     QLabel* icon;
     QLabel* title;
     QLabel* text;
@@ -48,6 +54,8 @@ class BuildStrip final : public QWidget {
 public:
     explicit BuildStrip(QWidget* parent = nullptr);
     void SetProgress(const BuildProgress& next);
+    /// A narrow card for a handheld or a TV, with the parts below each other.
+    void SetHandheld(bool on, qreal scale);
 
 signals:
     void PauseRequested();
@@ -58,11 +66,18 @@ protected:
     void paintEvent(QPaintEvent*) override;
 
 private:
-    BuildProgress::Stage stage = BuildProgress::Stage::Building;
+    BuildProgress progress;
+    bool handheld = false;
+    qreal scale = 1.0;
+    QBoxLayout* column;
+    QBoxLayout* heading;
+    QBoxLayout* words;
+    QBoxLayout* parts;
     BuildParts::Ring* ring;
     QLabel* title;
     QLabel* text;
     QLabel* time;
+    PillButton* cancel;
     PillButton* pause;
     BuildParts::PartLine* code;
     BuildParts::PartLine* shaders;

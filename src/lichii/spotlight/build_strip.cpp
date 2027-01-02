@@ -41,11 +41,10 @@ QColor ToneColor(BuildMessage::Tone tone) {
 } // namespace
 
 BuildNotice::BuildNotice(QWidget* parent)
-    : QWidget(parent), icon(new QLabel), title(Text({}, Font(16, 600), Color::Text(), true)),
+    : QWidget(parent), row(new QHBoxLayout(this)), icon(new QLabel), title(Text({}, Font(16, 600), Color::Text(), true)),
       text(Text({}, Font(14, 400), Color::TextSoft(), true)),
       dismiss(new PillButton({}, {}, PillButton::Kind::Control, 40)),
       action(new PillButton({}, {}, PillButton::Kind::Light, 40)) {
-    auto* row = new QHBoxLayout(this);
     row->setContentsMargins(20, 20, 20, 20);
     row->setSpacing(10);
     icon->setFixedSize(44, 44);
@@ -58,8 +57,12 @@ BuildNotice::BuildNotice(QWidget* parent)
     words->addWidget(text);
     row->addLayout(words, 1);
     row->addSpacing(6);
-    row->addWidget(dismiss);
-    row->addWidget(action);
+    auto* buttons = new QHBoxLayout;
+    buttons->setSpacing(10);
+    buttons->addStretch();
+    buttons->addWidget(dismiss);
+    buttons->addWidget(action);
+    row->addLayout(buttons);
     connect(dismiss, &QAbstractButton::clicked, this, &BuildNotice::Dismissed);
     connect(action, &QAbstractButton::clicked, this, &BuildNotice::ActionRequested);
 }
@@ -78,40 +81,52 @@ void BuildNotice::SetMessage(const BuildMessage& next) {
     action->setVisible(!next.action.isEmpty());
 }
 
+void BuildNotice::SetHandheld(bool on, qreal next_scale) {
+    if (handheld == on && qFuzzyCompare(scale, next_scale)) {
+        return;
+    }
+    handheld = on;
+    scale = next_scale;
+    row->setDirection(on ? QBoxLayout::TopToBottom : QBoxLayout::LeftToRight);
+    icon->setVisible(!on);
+    title->setFont(Font(qRound(16 * scale), 600));
+    text->setFont(Font(qRound(14 * scale), 400));
+    for (auto* button : {dismiss, action}) {
+        button->SetButtonHeight(qRound(40 * scale), on ? qRound(14 * scale) : 0);
+    }
+}
+
 void BuildNotice::paintEvent(QPaintEvent*) {
     PaintPanel(this);
 }
 
 BuildStrip::BuildStrip(QWidget* parent)
-    : QWidget(parent), ring(new Ring(52)), title(Text({}, Font(16, 600), Color::Text(), true)),
+    : QWidget(parent), column(new QVBoxLayout(this)), heading(new QHBoxLayout),
+      words(new QVBoxLayout), parts(new QHBoxLayout), ring(new Ring(52)), title(Text({}, Font(16, 600), Color::Text(), true)),
       text(Text({}, Font(14, 400), Color::TextSoft(), true)),
       time(Text({}, Font(14, 500), Color::TextSoft())),
+      cancel(new PillButton(tr("Cancel"), {}, PillButton::Kind::Control, 40)),
       pause(new PillButton({}, {}, PillButton::Kind::Control, 40)),
       code(new PartLine(QStringLiteral("cpu"), tr("Game code"),
                         tr("The game’s own program, part by part"))),
       shaders(new PartLine(QStringLiteral("stack"), tr("Shaders"),
                            tr("What draws the picture, prepared before you need it"))) {
-    auto* column = new QVBoxLayout(this);
     column->setContentsMargins(20, 20, 20, 20);
     column->setSpacing(18);
 
-    auto* heading = new QHBoxLayout;
     heading->setSpacing(10);
     heading->addWidget(ring);
     heading->addSpacing(6);
-    auto* words = new QVBoxLayout;
     words->setSpacing(3);
     words->addWidget(title);
     words->addWidget(text);
     heading->addLayout(words, 1);
     heading->addWidget(time);
     heading->addSpacing(6);
-    auto* cancel = new PillButton(tr("Cancel"), {}, PillButton::Kind::Control, 40);
     heading->addWidget(cancel);
     heading->addWidget(pause);
     column->addLayout(heading);
 
-    auto* parts = new QHBoxLayout;
     parts->setSpacing(36);
     parts->addWidget(code, 1);
     parts->addWidget(shaders, 1);
@@ -119,7 +134,7 @@ BuildStrip::BuildStrip(QWidget* parent)
 
     connect(cancel, &QAbstractButton::clicked, this, &BuildStrip::CancelRequested);
     connect(pause, &QAbstractButton::clicked, this, [this] {
-        if (stage == BuildProgress::Stage::Paused) {
+        if (progress.stage == BuildProgress::Stage::Paused) {
             emit ContinueRequested();
         } else {
             emit PauseRequested();
@@ -130,7 +145,8 @@ BuildStrip::BuildStrip(QWidget* parent)
 
 void BuildStrip::SetProgress(const BuildProgress& next) {
     using enum BuildProgress::Stage;
-    stage = next.stage;
+    progress = next;
+    const auto stage = next.stage;
     ring->SetFraction(next.fraction);
     ring->setAccessibleName(Percent(next.fraction));
     switch (stage) {
@@ -154,6 +170,10 @@ void BuildStrip::SetProgress(const BuildProgress& next) {
         text->setText(tr("Every finished part is kept. Play uses emulation until it’s done."));
         break;
     }
+    if (handheld && stage != Waiting) {
+        title->setText(tr("%1 · %2").arg(stage == Paused ? tr("Paused") : tr("Building"),
+                                         Percent(next.fraction)));
+    }
     const bool paused = stage == Paused;
     time->setVisible(!paused && next.seconds_left.has_value());
     time->setText(next.seconds_left ? TimeLeft(*next.seconds_left) : QString{});
@@ -164,6 +184,41 @@ void BuildStrip::SetProgress(const BuildProgress& next) {
     if (next.shaders) {
         shaders->SetPart(*next.shaders);
     }
+}
+
+void BuildStrip::SetHandheld(bool on, qreal next_scale) {
+    if (handheld == on && qFuzzyCompare(scale, next_scale)) {
+        return;
+    }
+    scale = next_scale;
+    if (handheld != on) {
+        handheld = on;
+        parts->setDirection(on ? QBoxLayout::TopToBottom : QBoxLayout::LeftToRight);
+        ring->setVisible(!on);
+        words->removeWidget(text);
+        words->removeWidget(time);
+        heading->removeWidget(time);
+        column->removeWidget(text);
+        if (on) {
+            words->addWidget(time);
+            column->addWidget(text);
+        } else {
+            words->addWidget(text);
+            heading->insertWidget(heading->indexOf(cancel) - 1, time);
+        }
+    }
+    title->setFont(Font(qRound(16 * scale), 600));
+    text->setFont(Font(qRound((on ? 13 : 14) * scale), 400));
+    time->setFont(Font(qRound(14 * scale), 500));
+    for (auto* button : {cancel, pause}) {
+        button->SetButtonHeight(qRound(40 * scale), on ? qRound(14 * scale) : 0);
+    }
+    for (auto* part : {code, shaders}) {
+        part->SetHandheld(on, scale);
+    }
+    parts->setSpacing(on ? qRound(14 * scale) : 36);
+    column->setSpacing(on ? qRound(14 * scale) : 18);
+    SetProgress(BuildProgress{progress});
 }
 
 void BuildStrip::paintEvent(QPaintEvent*) {

@@ -42,9 +42,16 @@ public:
     }
 
     Page PageOf(const Game& game) const;
+    Spotlight::BuildMark MarkOf(u64 id) const;
+    /// What was started since Lichii did, until all of it is done. Without the work on `open`
+    /// alone, which that game's own page shows.
+    Spotlight::BuildWorkList Work(u64 open) const;
+    void PauseAll();
+    void ContinueAll();
     /// Finds out whether the game can be built, for PageOf.
     void Look(const Game& game);
-    /// Goes on with what a closed Lichii left, and brings builds up to date that no longer fit.
+    /// Goes on with what a closed Lichii left, and brings builds up to date that no longer fit,
+    /// one game at a time and in the order of `library`.
     void CatchUp(const std::vector<Game>& library);
 
     /// Checks the game, then emits ChoiceReady or shows what is in the way.
@@ -65,7 +72,8 @@ public:
 signals:
     void Changed(quint64 id);
     void ChoiceReady(const GameBuilds::Game& game, const Spotlight::BuildPlan& plan);
-    void Finished(quint64 id);
+    /// A first build is done. `built` is the share of the game's code in it.
+    void Finished(quint64 id, const QString& title, double built);
     /// The player wants to go on with emulation after the built game stopped.
     void PlayRequested();
 
@@ -73,6 +81,7 @@ private:
     enum class Problem { None, Space, Failed, EndedBadly };
 
     void Check(const Game& game, std::function<void(const Core::GameBuild::Check&)> then);
+    void CatchUpNext();
     void Update(u64 id);
     Problem ProblemOf(u64 id, const Core::GameBuild::State& state) const;
 
@@ -81,6 +90,9 @@ private:
     bool supported;
     std::map<u64, Core::GameBuild::Check> checks;
     std::map<u64, double> stopped_at;
+    std::vector<Game> to_check;
+    bool checking = false;
+    std::vector<Game> batch;
     std::set<u64> first_builds;
     std::set<u64> no_space;
     std::set<u64> dismissed;
