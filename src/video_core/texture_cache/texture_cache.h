@@ -1016,9 +1016,7 @@ void TextureCache<P>::FinishAsyncOverlapDownloads(bool wait_all) {
             // Its address space, not the bound channel's: another one may be bound by now.
             const auto memory = AddressSpaceMemory(download.address_space);
             if (!download.cancelled && memory == nullptr) {
-                download.cancelled = true;
-                ++async_overlap_cancels;
-                NoteWritebackLost(download.cpu_addr, download.size, download.tick);
+                CancelOverlapDownload(download);
             }
             if (!download.cancelled) {
                 const DAddr end = download.cpu_addr + download.size;
@@ -1033,8 +1031,10 @@ void TextureCache<P>::FinishAsyncOverlapDownloads(bool wait_all) {
                 ReloadUnderLanded(download.cpu_addr, download.size, download.tick);
             }
             runtime.FreeDeferredStagingBuffer(download.map);
-            device_memory.UpdatePagesCachedCount(download.cpu_addr, download.size, -1);
-            ForgetReadTraps(download.cpu_addr, download.size);
+            if (!download.cancelled) {
+                device_memory.UpdatePagesCachedCount(download.cpu_addr, download.size, -1);
+                ForgetReadTraps(download.cpu_addr, download.size);
+            }
             async_overlap_downloads.pop_front();
         }
     }
@@ -1232,11 +1232,18 @@ void TextureCache<P>::KeepGuestWrite(DAddr cpu_addr, u64 size) {
                                  download_end <= keep.front().second;
         if (all_written || keep.size() > MaxGuestKeeps) {
             // Nothing (or too scattered a rest) to land: as before, a write-back that never lands.
-            download.cancelled = true;
-            ++async_overlap_cancels;
-            NoteWritebackLost(download.cpu_addr, download.size, download.tick);
+            CancelOverlapDownload(download);
         }
     }
+}
+
+template <class P>
+void TextureCache<P>::CancelOverlapDownload(AsyncOverlapDownload& download) {
+    download.cancelled = true;
+    ++async_overlap_cancels;
+    NoteWritebackLost(download.cpu_addr, download.size, download.tick);
+    device_memory.UpdatePagesCachedCount(download.cpu_addr, download.size, -1);
+    ForgetReadTraps(download.cpu_addr, download.size);
 }
 
 template <class P>
@@ -1244,9 +1251,7 @@ void TextureCache<P>::CancelAsyncOverlapDownloads(DAddr cpu_addr, u64 size) {
     for (auto& download : async_overlap_downloads) {
         if (!download.cancelled && download.cpu_addr < cpu_addr + size &&
             cpu_addr < download.cpu_addr + download.size) {
-            download.cancelled = true;
-            ++async_overlap_cancels;
-            NoteWritebackLost(download.cpu_addr, download.size, download.tick);
+            CancelOverlapDownload(download);
         }
     }
 }
@@ -1257,9 +1262,7 @@ void TextureCache<P>::CancelAsyncOverlapDownloadsGpu(size_t as_id, GPUVAddr gpu_
         if (!download.cancelled && download.address_space == as_id &&
             download.gpu_addr < gpu_addr + size &&
             gpu_addr < download.gpu_addr + download.size) {
-            download.cancelled = true;
-            ++async_overlap_cancels;
-            NoteWritebackLost(download.cpu_addr, download.size, download.tick);
+            CancelOverlapDownload(download);
         }
     }
 }
