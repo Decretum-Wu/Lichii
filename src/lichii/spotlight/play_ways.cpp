@@ -8,12 +8,11 @@
 
 #include <QHBoxLayout>
 #include <QKeyEvent>
-#include <QLabel>
-#include <QLocale>
 #include <QPainter>
 #include <QScreen>
 #include <QVBoxLayout>
 
+#include "lichii/spotlight/build_parts.h"
 #include "lichii/spotlight/theme.h"
 
 namespace Spotlight {
@@ -65,24 +64,7 @@ protected:
     }
 };
 
-QLabel* Text(const QString& text, const QFont& font, const QColor& color, bool wrap = false) {
-    auto* label = new QLabel(text);
-    label->setFont(font);
-    label->setTextFormat(Qt::PlainText);
-    label->setWordWrap(wrap);
-    label->setAttribute(Qt::WA_TransparentForMouseEvents);
-    SetTextColor(label, color);
-    return label;
-}
-
-QLabel* Picture(QStringView name, int size, const QColor& color, qreal ratio) {
-    auto* label = new QLabel;
-    label->setPixmap(IconPixmap(name, size, color, ratio));
-    label->setFixedSize(size, size);
-    label->setAttribute(Qt::WA_TransparentForMouseEvents);
-    label->setStyleSheet(QStringLiteral("background: transparent;"));
-    return label;
-}
+using namespace BuildParts;
 
 QVBoxLayout* Words(const QString& title, const QString& sub) {
     auto* words = new QVBoxLayout;
@@ -109,7 +91,7 @@ public:
         row = new QHBoxLayout(this);
         row->setContentsMargins(12, 12, 12, 12);
         row->setSpacing(14);
-        row->addWidget(Picture(icon, 20, tint, devicePixelRatioF()));
+        row->addWidget(Picture(icon, 20, tint));
         row->addLayout(Words(title, sub), 1);
     }
 
@@ -135,14 +117,6 @@ private:
     bool marked;
     bool clickable;
 };
-
-QWidget* Line() {
-    auto* line = new QWidget;
-    line->setFixedHeight(1);
-    line->setAttribute(Qt::WA_StyledBackground);
-    line->setStyleSheet(QStringLiteral("background: %1;").arg(CssColor(Color::Divider())));
-    return line;
-}
 
 } // namespace
 
@@ -209,10 +183,8 @@ QWidget* PlayWays::MakeMenu() {
         column->addWidget(Line());
         auto* storage = new WayRow(
             u"hard-drives", Color::TextSecondary(), tr("Storage"),
-            tr("%1 on this PC").arg(QLocale().formattedDataSize(static_cast<qint64>(
-                view.size_on_disk), 1, QLocale::DataSizeTraditionalFormat)),
-            false, true);
-        storage->Add(Picture(u"caret-right", 16, Color::TextSecondary(), devicePixelRatioF()));
+            tr("%1 on this PC").arg(Size(view.size_on_disk)), false, true);
+        storage->Add(Picture(u"caret-right", 16, Color::TextSecondary()));
         connect(storage, &QAbstractButton::clicked, this,
                 close_then([this] { emit StorageRequested(); }));
         column->addWidget(storage);
@@ -226,7 +198,7 @@ QWidget* PlayWays::MakeMenu() {
                                  tr("When emulation isn’t enough: turn the whole game into a "
                                     "program for this PC, once."),
                                  false, true);
-        build->Add(Picture(u"caret-right", 16, Color::TextSecondary(), devicePixelRatioF()));
+        build->Add(Picture(u"caret-right", 16, Color::TextSecondary()));
         connect(build, &QAbstractButton::clicked, this,
                 close_then([this] { emit BuildRequested(); }));
         column->addWidget(build);
@@ -236,7 +208,7 @@ QWidget* PlayWays::MakeMenu() {
     auto* why = new QHBoxLayout;
     why->setContentsMargins(12, 12, 12, 12);
     why->setSpacing(14);
-    why->addWidget(Picture(u"info", 20, Color::TextSecondary(), devicePixelRatioF()), 0,
+    why->addWidget(Picture(u"info", 20, Color::TextSecondary()), 0,
                    Qt::AlignTop);
     why->addWidget(Text(view.why_not, Font(14, 400), Color::TextSoft(), true), 1);
     column->addLayout(why);

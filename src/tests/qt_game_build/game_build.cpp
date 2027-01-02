@@ -7,6 +7,8 @@
 #include <QSignalSpy>
 #include <QtTest/QtTest>
 
+#include "lichii/spotlight/build_choice.h"
+#include "lichii/spotlight/build_strip.h"
 #include "lichii/spotlight/hero.h"
 #include "lichii/spotlight/nextendo_live.h"
 #include "lichii/spotlight/play_ways.h"
@@ -68,6 +70,16 @@ private:
             }
         }
         return false;
+    }
+
+    static QString VisibleText(QWidget* widget) {
+        QStringList text;
+        for (const auto* label : widget->findChildren<QLabel*>()) {
+            if (label->isVisible()) {
+                text << label->text();
+            }
+        }
+        return text.join(QLatin1Char('\n'));
     }
 
 private slots:
@@ -168,6 +180,67 @@ private slots:
 
         QTest::mouseClick(Button(OpenMenu(view), QStringLiteral("Storage")), Qt::LeftButton);
         QCOMPARE(storage.count(), 1);
+    }
+
+    void ChoiceSaysOnlyWhatIsKnown() {
+        constexpr u64 GiB = 1ULL << 30;
+        Spotlight::BuildPlan plan{.game = QStringLiteral("Test game"), .space_free = 312 * GiB};
+        Spotlight::BuildChoiceDialog plain(plan, {}, &hero);
+        QVERIFY(Says(&plain, QStringLiteral("You have 312 GB free.")));
+
+        plan.space_needed = 5 * GiB;
+        Spotlight::BuildChoiceDialog sized(plan, {}, &hero);
+        QVERIFY(Says(&sized,
+                     QStringLiteral("Lichii needs 5 GB free while it works. You have 312 GB.")));
+    }
+
+    void ChoiceBuildsOnlyWhenAsked() {
+        Spotlight::BuildChoiceDialog dialog({.game = QStringLiteral("Test game")}, {}, &hero);
+        QSignalSpy finished(&dialog, &QDialog::finished);
+        dialog.open();
+        Button(&dialog, QStringLiteral("Not now"))->click();
+        QCOMPARE(finished.takeFirst()[0].toInt(), int(QDialog::Rejected));
+        dialog.open();
+        Button(&dialog, QStringLiteral("Build for this PC"))->click();
+        QCOMPARE(finished.takeFirst()[0].toInt(), int(QDialog::Accepted));
+    }
+
+    void PanelShowsMeasuredProgress() {
+        Spotlight::BuildStrip strip;
+        Spotlight::BuildProgress progress;
+        progress.fraction = 0.429;
+        progress.code = {.kept = 0, .made = 0.58, .left = 0.42};
+        strip.SetProgress(progress);
+        strip.show();
+        QVERIFY(Says(&strip, QStringLiteral("58%")));
+        QVERIFY(!VisibleText(&strip).contains(QStringLiteral("min left")));
+        QVERIFY(!VisibleText(&strip).contains(QStringLiteral("Shaders")));
+
+        progress.seconds_left = 9 * 60;
+        progress.shaders = Spotlight::BuildPart{.kept = 0.94, .made = 0.04, .left = 0.02};
+        strip.SetProgress(progress);
+        QVERIFY(VisibleText(&strip).contains(QStringLiteral("About 9 min left")));
+        QVERIFY(VisibleText(&strip).contains(QStringLiteral("94% kept · 6% redone")));
+    }
+
+    void PanelPausesAndGoesOn() {
+        Spotlight::BuildStrip strip;
+        QSignalSpy pause(&strip, &Spotlight::BuildStrip::PauseRequested);
+        QSignalSpy go_on(&strip, &Spotlight::BuildStrip::ContinueRequested);
+        QSignalSpy cancel(&strip, &Spotlight::BuildStrip::CancelRequested);
+        Button(&strip, QStringLiteral("Pause"))->click();
+        QCOMPARE(pause.count(), 1);
+        Spotlight::BuildProgress paused;
+        paused.stage = Spotlight::BuildProgress::Stage::Paused;
+        paused.seconds_left = 60;
+        strip.SetProgress(paused);
+        strip.show();
+        QVERIFY(!VisibleText(&strip).contains(QStringLiteral("min left")));
+        Button(&strip, QStringLiteral("Continue"))->click();
+        QCOMPARE(go_on.count(), 1);
+        QCOMPARE(pause.count(), 1);
+        Button(&strip, QStringLiteral("Cancel"))->click();
+        QCOMPARE(cancel.count(), 1);
     }
 };
 

@@ -3,6 +3,8 @@
 
 #pragma once
 
+#include <optional>
+
 #include <QString>
 
 #include "common/common_types.h"
@@ -24,6 +26,34 @@ struct GameBuildView {
     PlayWay way = PlayWay::Emulation;
     QString why_not{};
     u64 size_on_disk = 0;
+};
+
+/// What the player learns before a build starts.
+struct BuildPlan {
+    QString game;
+    std::optional<u64> space_needed{}; ///< Unset when Lichii can't estimate it.
+    u64 space_free = 0;
+};
+
+/// The game's code or its shaders, as shares of its size that add up to 1.
+struct BuildPart {
+    double kept = 0; ///< Still good from an earlier build.
+    double made = 0;
+    double left = 1;
+};
+
+struct BuildProgress {
+    enum class Stage {
+        Building,
+        Resumed, ///< Lichii was closed in between. stopped_at says how far it was.
+        Paused,
+    };
+    Stage stage = Stage::Building;
+    double fraction = 0;
+    double stopped_at = 0;
+    std::optional<u64> seconds_left{};
+    BuildPart code{};
+    std::optional<BuildPart> shaders{};
 };
 
 } // namespace Spotlight

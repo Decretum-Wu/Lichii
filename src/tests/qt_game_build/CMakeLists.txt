@@ -35,6 +35,14 @@ add_executable(qt_game_build_tests
     game_build.cpp
     ../../lichii/spotlight/big_picture.cpp
     ../../lichii/spotlight/big_picture.h
+    ../../lichii/spotlight/build_choice.cpp
+    ../../lichii/spotlight/build_choice.h
+    ../../lichii/spotlight/build_parts.cpp
+    ../../lichii/spotlight/build_parts.h
+    ../../lichii/spotlight/build_strip.cpp
+    ../../lichii/spotlight/build_strip.h
+    ../../lichii/spotlight/dialog.cpp
+    ../../lichii/spotlight/dialog.h
     ../../lichii/spotlight/hero.cpp
     ../../lichii/spotlight/hero.h
     ../../lichii/spotlight/nextendo_live.h
@@ -45,6 +53,8 @@ add_executable(qt_game_build_tests
     ../../lichii/spotlight/widgets.cpp
     ../../lichii/spotlight/widgets.h
     ../../../dist/qt_themes/lichii/spotlight.qrc
+    ../../../dist/qt_themes/lichii/style.qrc
+    ../../../dist/qt_themes/default/default.qrc
 )
 target_compile_features(qt_game_build_tests PRIVATE cxx_std_20)
 target_compile_definitions(qt_game_build_tests PRIVATE
