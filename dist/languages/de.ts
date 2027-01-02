@@ -4791,6 +4791,10 @@ Aktuell liegen die Werte bei %1% bzw. %2%.</translation>
         <source>Properties</source>
         <translation>Einstellungen</translation>
     </message>
+    <message>
+        <source>This game is built for this PC. Mods and cheats work as before. If one changes the game’s code, only that part is built again.</source>
+        <translation>Dieses Spiel ist für diesen PC gebaut. Mods und Cheats funktionieren wie bisher. Ändert einer den Code des Spiels, wird nur dieser Teil neu gebaut.</translation>
+    </message>
 </context>
 <context>
     <name>ConfigurePerGameAddons</name>
@@ -6347,6 +6351,182 @@ Bitte gehe zu „Konfigurieren“ -&gt; „System“ -&gt; „Netzwerk“ und tr
         <source>Clear</source>
         <translation>Löschen</translation>
     </message>
+    <message>
+        <source>Game actions</source>
+        <translation>Spielaktionen</translation>
+    </message>
+    <message>
+        <source>Play	Enter</source>
+        <translation>Spielen	Eingabe</translation>
+    </message>
+    <message>
+        <source>Play with a custom setup</source>
+        <translation>Mit eigener Einrichtung spielen</translation>
+    </message>
+    <message>
+        <source>Play with global settings</source>
+        <translation>Mit globalen Einstellungen spielen</translation>
+    </message>
+    <message>
+        <source>Game settings	Ctrl+E</source>
+        <translation>Spieleinstellungen	Strg+E</translation>
+    </message>
+    <message>
+        <source>Saves</source>
+        <translation>Spielstände</translation>
+    </message>
+    <message>
+        <source>Mods and cheats</source>
+        <translation>Mods und Cheats</translation>
+    </message>
+    <message>
+        <source>Open folder</source>
+        <translation>Ordner öffnen</translation>
+    </message>
+    <message>
+        <source>Mods</source>
+        <translation>Mods</translation>
+    </message>
+    <message>
+        <source>Transferable pipeline cache</source>
+        <translation>Übertragbarer Pipeline-Cache</translation>
+    </message>
+    <message>
+        <source>Updates and DLC</source>
+        <translation>Updates und DLC</translation>
+    </message>
+    <message>
+        <source>Install update or DLC…</source>
+        <translation>Update oder DLC installieren …</translation>
+    </message>
+    <message>
+        <source>Remove installed update</source>
+        <translation>Installiertes Update entfernen</translation>
+    </message>
+    <message>
+        <source>Remove all installed DLC</source>
+        <translation>Alle installierten DLC entfernen</translation>
+    </message>
+    <message>
+        <source>Archive</source>
+        <translation>Archiv</translation>
+    </message>
+    <message>
+        <source>Convert to NUP…</source>
+        <translation>In NUP umwandeln …</translation>
+    </message>
+    <message>
+        <source>Convert to NX…</source>
+        <translation>In NX umwandeln …</translation>
+    </message>
+    <message>
+        <source>Dump NUP…</source>
+        <translation>NUP entpacken …</translation>
+    </message>
+    <message>
+        <source>Edit title and icon…</source>
+        <translation>Titel und Symbol bearbeiten …</translation>
+    </message>
+    <message>
+        <source>Manage NX archive</source>
+        <translation>NX-Archiv verwalten</translation>
+    </message>
+    <message>
+        <source>Add update or DLC…</source>
+        <translation>Update oder DLC hinzufügen …</translation>
+    </message>
+    <message>
+        <source>Remove update or DLC…</source>
+        <translation>Update oder DLC entfernen …</translation>
+    </message>
+    <message>
+        <source>Add to desktop</source>
+        <translation>Zum Desktop hinzufügen</translation>
+    </message>
+    <message>
+        <source>Desktop</source>
+        <translation>Desktop</translation>
+    </message>
+    <message>
+        <source>Applications menu</source>
+        <translation>Anwendungsmenü</translation>
+    </message>
+    <message>
+        <source>Add to favourites	F</source>
+        <translation>Zu Favoriten hinzufügen	F</translation>
+    </message>
+    <message>
+        <source>Copy title ID</source>
+        <translation>Titel-ID kopieren</translation>
+    </message>
+    <message>
+        <source>Dump and verify</source>
+        <translation>Auslesen und prüfen</translation>
+    </message>
+    <message>
+        <source>More</source>
+        <translation>Mehr</translation>
+    </message>
+    <message>
+        <source>Shaders</source>
+        <translation>Shader</translation>
+    </message>
+    <message>
+        <source>Rebuild Shader Precache</source>
+        <translation>Shader-Vorabcache neu erstellen</translation>
+    </message>
+    <message>
+        <source>Build Shader Precache</source>
+        <translation>Shader-Vorabcache erstellen</translation>
+    </message>
+    <message>
+        <source>Precompile All Shaders</source>
+        <translation>Alle Shader vorab kompilieren</translation>
+    </message>
+    <message>
+        <source>Delete Shader Precache</source>
+        <translation>Shader-Vorabcache löschen</translation>
+    </message>
+    <message>
+        <source>Play time</source>
+        <translation>Spielzeit</translation>
+    </message>
+    <message>
+        <source>Set play time</source>
+        <translation>Spielzeit festlegen</translation>
+    </message>
+    <message>
+        <source>Remove play time</source>
+        <translation>Spielzeit entfernen</translation>
+    </message>
+    <message>
+        <source>Verify integrity</source>
+        <translation>Integrität prüfen</translation>
+    </message>
+    <message>
+        <source>Artwork</source>
+        <translation>Bilder</translation>
+    </message>
+    <message>
+        <source>Look up artwork on SteamGridDB</source>
+        <translation>Bilder auf SteamGridDB suchen</translation>
+    </message>
+    <message>
+        <source>Submit compatibility report…</source>
+        <translation>Kompatibilitätsbericht senden …</translation>
+    </message>
+    <message>
+        <source>Clear favourites</source>
+        <translation>Favoriten leeren</translation>
+    </message>
+    <message>
+        <source>Remove from library	Del</source>
+        <translation>Aus der Bibliothek entfernen	Entf</translation>
+    </message>
+    <message>
+        <source>Remove data</source>
+        <translation>Daten entfernen</translation>
+    </message>
 </context>
 <context>
     <name>GameListItemCompat</name>
@@ -6463,6 +6643,18 @@ Bitte gehe zu „Konfigurieren“ -&gt; „System“ -&gt; „Netzwerk“ und tr
         <location filename="../../src/lichii/game/search_field.cpp" line="123"/>
         <source>Enter pattern to filter</source>
         <translation>Wörter zum Filtern eingeben</translation>
+    </message>
+    <message>
+        <source>Search</source>
+        <translation>Suchen</translation>
+    </message>
+    <message>
+        <source>Search games</source>
+        <translation>Spiele suchen</translation>
+    </message>
+    <message>
+        <source>Clear search</source>
+        <translation>Suche leeren</translation>
     </message>
 </context>
 <context>
@@ -8284,6 +8476,30 @@ Möchtest du diese Anweisung ignorieren und das Programm trotzdem beenden?</tran
         <location filename="../../src/qt_common/config/shared_translation.h" line="78"/>
         <source>Null</source>
         <translation>Null</translation>
+    </message>
+    <message>
+        <source>Stop building %1?</source>
+        <translation>%1 nicht weiter bauen?</translation>
+    </message>
+    <message>
+        <source>This deletes the finished parts. To keep them for later, pause it instead.</source>
+        <translation>Die fertigen Teile werden dabei gelöscht. Wenn du sie behalten willst, halte das Bauen stattdessen an.</translation>
+    </message>
+    <message>
+        <source>Your saves aren’t touched.</source>
+        <translation>Deine Spielstände bleiben unberührt.</translation>
+    </message>
+    <message>
+        <source>Stop and delete</source>
+        <translation>Abbrechen und löschen</translation>
+    </message>
+    <message>
+        <source>Keep building</source>
+        <translation>Weiter bauen</translation>
+    </message>
+    <message>
+        <source>A game that isn’t in the library</source>
+        <translation>Ein Spiel, das nicht in der Bibliothek ist</translation>
     </message>
 </context>
 <context>
@@ -10762,6 +10978,837 @@ Fehler-Code: %3</translation>
         <location filename="../../src/lichii/updater/update_dialog.cpp" line="173"/>
         <source>Successfully downloaded %1. Would you like to open it?</source>
         <translation>%1 wurde erfolgreich heruntergeladen. Möchtest du die Datei öffnen?</translation>
+    </message>
+</context>
+<context>
+    <name>GameBuilds</name>
+    <message>
+        <source>Lichii can’t build this game for your PC, because it is one of the older 32-bit Switch 1 games.</source>
+        <translation>Lichii kann dieses Spiel nicht für deinen PC bauen, weil es eines der älteren 32-Bit-Spiele der Switch 1 ist.</translation>
+    </message>
+    <message>
+        <source>This PC’s processor is too old for built games. Emulation works as before.</source>
+        <translation>Der Prozessor dieses PCs ist zu alt für gebaute Spiele. Die Emulation funktioniert wie bisher.</translation>
+    </message>
+    <message>
+        <source>Lichii can’t read this game’s program, so it can’t build it.</source>
+        <translation>Lichii kann das Programm dieses Spiels nicht lesen und es deshalb nicht bauen.</translation>
+    </message>
+    <message>
+        <source>This version of Lichii can’t build games.</source>
+        <translation>Diese Version von Lichii kann keine Spiele bauen.</translation>
+    </message>
+    <message>
+        <source>Version %1 is in</source>
+        <translation>Version %1 ist da</translation>
+    </message>
+    <message>
+        <source>The game was updated</source>
+        <translation>Das Spiel wurde aktualisiert</translation>
+    </message>
+    <message>
+        <source>A mod or cheat changed the game’s code</source>
+        <translation>Ein Mod oder Cheat hat den Code des Spiels geändert</translation>
+    </message>
+    <message>
+        <source>Lichii builds games differently now</source>
+        <translation>Lichii baut Spiele jetzt anders</translation>
+    </message>
+    <message>
+        <source>Parts of the build were missing</source>
+        <translation>Teile des gebauten Spiels haben gefehlt</translation>
+    </message>
+    <message>
+        <source>The build is being brought up to date</source>
+        <translation>Das gebaute Spiel wird auf den neuesten Stand gebracht</translation>
+    </message>
+    <message>
+        <source>There isn’t enough space: %1 is free, %2 is needed</source>
+        <translation>Zu wenig Platz: %1 sind frei, %2 werden gebraucht</translation>
+    </message>
+    <message>
+        <source>Lichii hasn’t started yet.</source>
+        <translation>Lichii hat noch nicht angefangen.</translation>
+    </message>
+    <message>
+        <source>Close</source>
+        <translation>Schließen</translation>
+    </message>
+    <message>
+        <source>Every finished part is kept.</source>
+        <translation>Alle fertigen Teile bleiben erhalten.</translation>
+    </message>
+    <message>
+        <source>Continue</source>
+        <translation>Fortsetzen</translation>
+    </message>
+    <message>
+        <source>The disk is full, so building stopped at %1</source>
+        <translation>Der Datenträger ist voll, deshalb wurde das Bauen bei %1 angehalten</translation>
+    </message>
+    <message>
+        <source>The game file isn’t where it was</source>
+        <translation>Die Spieldatei ist nicht mehr da, wo sie war</translation>
+    </message>
+    <message>
+        <source>Building stopped because of a fault in Lichii</source>
+        <translation>Das Bauen wurde wegen eines Fehlers in Lichii angehalten</translation>
+    </message>
+    <message>
+        <source>Every finished part is kept. Play works as before.</source>
+        <translation>Alle fertigen Teile bleiben erhalten. „Spielen“ funktioniert wie bisher.</translation>
+    </message>
+    <message>
+        <source>%1 stopped while using its build</source>
+        <translation>%1 wurde beendet, während das gebaute Spiel lief</translation>
+    </message>
+    <message>
+        <source>You can go on with emulation, from the same save. The build is kept in case you want to try it again.</source>
+        <translation>Du kannst mit Emulation weiterspielen, mit demselben Spielstand. Das gebaute Spiel bleibt, falls du es noch einmal versuchen willst.</translation>
+    </message>
+    <message>
+        <source>Play with emulation</source>
+        <translation>Mit Emulation spielen</translation>
+    </message>
+    <message>
+        <source>%1 ran slowly for %2 of the last %3 minutes</source>
+        <translation>%1 lief in %2 der letzten %3 Minuten langsam</translation>
+    </message>
+    <message>
+        <source>The processor couldn’t keep up. Building the game for this PC can help with that. Emulation stays.</source>
+        <translation>Der Prozessor kam nicht hinterher. Das Spiel für diesen PC zu bauen kann dabei helfen. Die Emulation bleibt.</translation>
+    </message>
+    <message>
+        <source>See what it takes</source>
+        <translation>Ansehen, was nötig ist</translation>
+    </message>
+    <message>
+        <source>Not for this game</source>
+        <translation>Nicht für dieses Spiel</translation>
+    </message>
+    <message>
+        <source>Okay, Lichii won’t suggest it for this game again</source>
+        <translation>Okay, Lichii schlägt es für dieses Spiel nicht mehr vor</translation>
+    </message>
+    <message>
+        <source>It stays under the arrow in the Play button.</source>
+        <translation>Du findest es weiterhin unter dem Pfeil im Knopf „Spielen“.</translation>
+    </message>
+</context>
+<context>
+    <name>Spotlight::BigPictureNav</name>
+    <message>
+        <source>Move</source>
+        <translation>Bewegen</translation>
+    </message>
+    <message>
+        <source>Select</source>
+        <translation>Auswählen</translation>
+    </message>
+    <message>
+        <source>Back</source>
+        <translation>Zurück</translation>
+    </message>
+    <message>
+        <source>Navigate</source>
+        <translation>Navigieren</translation>
+    </message>
+    <message>
+        <source>Resume</source>
+        <translation>Weiterspielen</translation>
+    </message>
+    <message>
+        <source>Close</source>
+        <translation>Schließen</translation>
+    </message>
+    <message>
+        <source>Adjust</source>
+        <translation>Anpassen</translation>
+    </message>
+    <message>
+        <source>Done</source>
+        <translation>Fertig</translation>
+    </message>
+    <message>
+        <source>Change</source>
+        <translation>Ändern</translation>
+    </message>
+    <message>
+        <source>Prev</source>
+        <translation>Vorherige</translation>
+    </message>
+    <message>
+        <source>Next</source>
+        <translation>Nächste</translation>
+    </message>
+    <message>
+        <source>Confirm</source>
+        <translation>Bestätigen</translation>
+    </message>
+    <message>
+        <source>Choose a game</source>
+        <translation>Spiel wählen</translation>
+    </message>
+    <message>
+        <source>Play</source>
+        <translation>Spielen</translation>
+    </message>
+</context>
+<context>
+    <name>Spotlight::BuildBackground</name>
+    <message>
+        <source>Built for this PC</source>
+        <translation>Für diesen PC gebaut</translation>
+    </message>
+    <message>
+        <source>Building for this PC</source>
+        <translation>Wird für diesen PC gebaut</translation>
+    </message>
+    <message>
+        <source>Code kept</source>
+        <translation>Code behalten</translation>
+    </message>
+    <message>
+        <source>Code %1</source>
+        <translation>Code %1</translation>
+    </message>
+    <message>
+        <source>%1 · %2</source>
+        <translation>%1 · %2</translation>
+    </message>
+    <message>
+        <source>shaders kept</source>
+        <translation>Shader behalten</translation>
+    </message>
+    <message>
+        <source>shaders %1</source>
+        <translation>Shader %1</translation>
+    </message>
+    <message>
+        <source>Waiting</source>
+        <translation>Wartet</translation>
+    </message>
+    <message>
+        <source>Paused</source>
+        <translation>Angehalten</translation>
+    </message>
+    <message>
+        <source>Ready</source>
+        <translation>Fertig</translation>
+    </message>
+    <message>
+        <source>In the background</source>
+        <translation>Im Hintergrund</translation>
+    </message>
+    <message>
+        <source>One game at a time, and slower while you play. If you close Lichii, it goes on next time.</source>
+        <translation>Ein Spiel nach dem anderen, und langsamer, während du spielst. Wenn du Lichii schließt, geht es beim nächsten Mal weiter.</translation>
+    </message>
+    <message>
+        <source>Lichii builds games differently now</source>
+        <translation>Lichii baut Spiele jetzt anders</translation>
+    </message>
+    <message>
+        <source>So their code is built again. You can play all of them: what isn’t ready runs with emulation.</source>
+        <translation>Deshalb wird ihr Code neu gebaut. Du kannst alle spielen: Was noch nicht fertig ist, läuft mit Emulation.</translation>
+    </message>
+    <message>
+        <source>Shaders are being prepared</source>
+        <translation>Shader werden vorbereitet</translation>
+    </message>
+    <message>
+        <source>The game code is all kept. You can play meanwhile, but a game can hitch now and then until its shaders are ready.</source>
+        <translation>Der Spielcode bleibt komplett erhalten. Du kannst währenddessen spielen, aber bis die Shader fertig sind, kann ein Spiel ab und zu kurz stocken.</translation>
+    </message>
+    <message>
+        <source>You can play meanwhile. What isn’t ready runs with emulation.</source>
+        <translation>Du kannst währenddessen spielen. Was noch nicht fertig ist, läuft mit Emulation.</translation>
+    </message>
+    <message>
+        <source>Continue</source>
+        <translation>Fortsetzen</translation>
+    </message>
+    <message>
+        <source>Pause</source>
+        <translation>Anhalten</translation>
+    </message>
+    <message>
+        <source>Paused · %1</source>
+        <translation>Angehalten · %1</translation>
+    </message>
+    <message numerus="yes">
+        <source>Updating %n games</source>
+        <translation>
+            <numerusform>%n Spiel wird erneuert</numerusform>
+            <numerusform>%n Spiele werden erneuert</numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>Building %n games</source>
+        <translation>
+            <numerusform>%n Spiel wird gebaut</numerusform>
+            <numerusform>%n Spiele werden gebaut</numerusform>
+        </translation>
+    </message>
+    <message>
+        <source>Updating · %1</source>
+        <translation>Wird erneuert · %1</translation>
+    </message>
+    <message>
+        <source>Building · %1</source>
+        <translation>Wird gebaut · %1</translation>
+    </message>
+</context>
+<context>
+    <name>Spotlight::BuildChoiceDialog</name>
+    <message>
+        <source>Build %1 for this PC</source>
+        <translation>%1 für diesen PC bauen</translation>
+    </message>
+    <message>
+        <source>Lichii turns the whole game into a program for this PC. After that, Play starts it directly.</source>
+        <translation>Lichii macht aus dem ganzen Spiel ein Programm für diesen PC. Danach startet „Spielen“ es direkt.</translation>
+    </message>
+    <message>
+        <source>It takes a while, once</source>
+        <translation>Es dauert eine Weile, aber nur einmal</translation>
+    </message>
+    <message>
+        <source>How long depends on the game and your PC. You see the time left as soon as Lichii has measured it.</source>
+        <translation>Wie lange, hängt vom Spiel und von deinem PC ab. Sobald Lichii die Restzeit gemessen hat, siehst du sie.</translation>
+    </message>
+    <message>
+        <source>It takes space on your disk</source>
+        <translation>Es braucht Platz auf deinem Datenträger</translation>
+    </message>
+    <message>
+        <source>Lichii needs %1 free while it works. You have %2.</source>
+        <translation>Lichii braucht beim Bauen %1 freien Platz. Du hast %2.</translation>
+    </message>
+    <message>
+        <source>You have %1 free.</source>
+        <translation>Du hast %1 frei.</translation>
+    </message>
+    <message>
+        <source>Your saves stay the same</source>
+        <translation>Deine Spielstände bleiben gleich</translation>
+    </message>
+    <message>
+        <source>Settings, mods and cheats too. Both ways of playing share them.</source>
+        <translation>Einstellungen, Mods und Cheats auch. Beide Spielarten nutzen sie gemeinsam.</translation>
+    </message>
+    <message>
+        <source>Emulation stays</source>
+        <translation>Die Emulation bleibt</translation>
+    </message>
+    <message>
+        <source>Play with it while Lichii builds, and go back to it whenever you like.</source>
+        <translation>Spiel damit, während Lichii baut, und wechsle jederzeit dorthin zurück.</translation>
+    </message>
+    <message>
+        <source>Made on this PC from your own copy of the game. It can help where emulation is slow, but not in every game.</source>
+        <translation>Wird auf diesem PC aus deiner eigenen Kopie des Spiels gemacht. Es kann helfen, wenn die Emulation langsam ist, aber nicht bei jedem Spiel.</translation>
+    </message>
+    <message>
+        <source>Not now</source>
+        <translation>Jetzt nicht</translation>
+    </message>
+    <message>
+        <source>Build for this PC</source>
+        <translation>Für diesen PC bauen</translation>
+    </message>
+</context>
+<context>
+    <name>Spotlight::BuildLine</name>
+    <message>
+        <source>Game code</source>
+        <translation>Spielcode</translation>
+    </message>
+    <message>
+        <source>Only what the update changed is built again</source>
+        <translation>Nur was das Update geändert hat, wird neu gebaut</translation>
+    </message>
+    <message>
+        <source>Shaders</source>
+        <translation>Shader</translation>
+    </message>
+    <message>
+        <source>Only the new ones are prepared</source>
+        <translation>Nur die neuen werden vorbereitet</translation>
+    </message>
+    <message>
+        <source>You can play now. What didn’t change is used right away, the rest runs with emulation until it’s ready.</source>
+        <translation>Du kannst jetzt spielen. Was sich nicht geändert hat, wird sofort genutzt, der Rest läuft mit Emulation, bis er fertig ist.</translation>
+    </message>
+    <message>
+        <source>Your saves, settings and mods stay</source>
+        <translation>Deine Spielstände, Einstellungen und Mods bleiben</translation>
+    </message>
+    <message>
+        <source>Continue</source>
+        <translation>Fortsetzen</translation>
+    </message>
+    <message>
+        <source>Pause</source>
+        <translation>Anhalten</translation>
+    </message>
+    <message>
+        <source>Built for this PC</source>
+        <translation>Für diesen PC gebaut</translation>
+    </message>
+    <message>
+        <source>Code all kept, shaders being prepared</source>
+        <translation>Code komplett behalten, Shader werden vorbereitet</translation>
+    </message>
+    <message>
+        <source>%1% kept, %2% being redone</source>
+        <translation>%1 % behalten, %2 % werden erneuert</translation>
+    </message>
+    <message>
+        <source>%1 · paused</source>
+        <translation>%1 · angehalten</translation>
+    </message>
+</context>
+<context>
+    <name>Spotlight::BuildMarks</name>
+    <message>
+        <source>Built for this PC</source>
+        <translation>Für diesen PC gebaut</translation>
+    </message>
+    <message>
+        <source>Being built for this PC</source>
+        <translation>Wird für diesen PC gebaut</translation>
+    </message>
+</context>
+<context>
+    <name>Spotlight::BuildParts</name>
+    <message>
+        <source>%1%</source>
+        <translation>%1 %</translation>
+    </message>
+    <message>
+        <source>Less than a minute left</source>
+        <translation>Weniger als eine Minute</translation>
+    </message>
+    <message>
+        <source>About %1 min left</source>
+        <translation>Noch etwa %1 Min.</translation>
+    </message>
+    <message>
+        <source>All kept</source>
+        <translation>Alles behalten</translation>
+    </message>
+    <message>
+        <source>%1% kept · %2% redone</source>
+        <translation>%1 % behalten · %2 % neu</translation>
+    </message>
+</context>
+<context>
+    <name>Spotlight::BuildReady</name>
+    <message>
+        <source>%1 is built for this PC</source>
+        <translation>%1 ist für diesen PC gebaut</translation>
+    </message>
+    <message>
+        <source>Play now starts it directly, with the same save. %1 is built, the rest runs with emulation, which is normal for some games.</source>
+        <translation>„Spielen“ startet es jetzt direkt, mit demselben Spielstand. %1 sind gebaut, der Rest läuft mit Emulation. Das ist bei manchen Spielen normal.</translation>
+    </message>
+    <message>
+        <source>Play now starts it directly, with the same save.</source>
+        <translation>„Spielen“ startet es jetzt direkt, mit demselben Spielstand.</translation>
+    </message>
+</context>
+<context>
+    <name>Spotlight::BuildStorageDialog</name>
+    <message>
+        <source>Built games</source>
+        <translation>Gebaute Spiele</translation>
+    </message>
+    <message>
+        <source>Done</source>
+        <translation>Fertig</translation>
+    </message>
+    <message>
+        <source>Closes this window</source>
+        <translation>Schließt dieses Fenster</translation>
+    </message>
+    <message>
+        <source>Remove this build and free %1?</source>
+        <translation>Das gebaute Spiel entfernen und %1 freigeben?</translation>
+    </message>
+    <message>
+        <source>%1 then starts with emulation. Your save stays.</source>
+        <translation>%1 startet dann mit Emulation. Dein Spielstand bleibt.</translation>
+    </message>
+    <message>
+        <source>Not finished</source>
+        <translation>Nicht fertig</translation>
+    </message>
+    <message>
+        <source>Keep</source>
+        <translation>Behalten</translation>
+    </message>
+    <message>
+        <source>Remove</source>
+        <translation>Entfernen</translation>
+    </message>
+    <message>
+        <source>No game is built on this PC.</source>
+        <translation>Auf diesem PC ist kein Spiel gebaut.</translation>
+    </message>
+    <message>
+        <source>%1 on this PC. Saves, mods and settings are kept somewhere else and never removed here.</source>
+        <translation>%1 auf diesem PC. Spielstände, Mods und Einstellungen liegen woanders und werden hier nie entfernt.</translation>
+    </message>
+</context>
+<context>
+    <name>Spotlight::BuildStrip</name>
+    <message>
+        <source>Cancel</source>
+        <translation>Abbrechen</translation>
+    </message>
+    <message>
+        <source>Game code</source>
+        <translation>Spielcode</translation>
+    </message>
+    <message>
+        <source>The game’s own program, part by part</source>
+        <translation>Das Programm des Spiels, Teil für Teil</translation>
+    </message>
+    <message>
+        <source>Shaders</source>
+        <translation>Shader</translation>
+    </message>
+    <message>
+        <source>What draws the picture, prepared before you need it</source>
+        <translation>Was das Bild zeichnet, vorbereitet, bevor du es brauchst</translation>
+    </message>
+    <message>
+        <source>Waiting to be built</source>
+        <translation>Wartet auf das Bauen</translation>
+    </message>
+    <message>
+        <source>Another game comes first. Play uses emulation until it’s done.</source>
+        <translation>Ein anderes Spiel ist zuerst dran. Bis es fertig ist, nutzt „Spielen“ die Emulation.</translation>
+    </message>
+    <message>
+        <source>Building for this PC</source>
+        <translation>Wird für diesen PC gebaut</translation>
+    </message>
+    <message>
+        <source>Play uses emulation until it’s done. Building goes slower while you play.</source>
+        <translation>Bis es fertig ist, nutzt „Spielen“ die Emulation. Während du spielst, geht das Bauen langsamer.</translation>
+    </message>
+    <message>
+        <source>Picked up where it stopped</source>
+        <translation>Es geht weiter, wo es aufgehört hat</translation>
+    </message>
+    <message>
+        <source>Lichii was closed at %1. Every finished part is kept, so nothing starts over.</source>
+        <translation>Lichii wurde bei %1 geschlossen. Alle fertigen Teile bleiben erhalten, nichts fängt von vorn an.</translation>
+    </message>
+    <message>
+        <source>Building is paused</source>
+        <translation>Das Bauen ist angehalten</translation>
+    </message>
+    <message>
+        <source>Every finished part is kept. Play uses emulation until it’s done.</source>
+        <translation>Alle fertigen Teile bleiben erhalten. Bis es fertig ist, nutzt „Spielen“ die Emulation.</translation>
+    </message>
+    <message>
+        <source>%1 · %2</source>
+        <translation>%1 · %2</translation>
+    </message>
+    <message>
+        <source>Paused</source>
+        <translation>Angehalten</translation>
+    </message>
+    <message>
+        <source>Building</source>
+        <translation>Wird gebaut</translation>
+    </message>
+    <message>
+        <source>Continue</source>
+        <translation>Fortsetzen</translation>
+    </message>
+    <message>
+        <source>Pause</source>
+        <translation>Anhalten</translation>
+    </message>
+</context>
+<context>
+    <name>Spotlight::Hero</name>
+    <message>
+        <source>How to play</source>
+        <translation>So spielst du</translation>
+    </message>
+    <message>
+        <source>Play</source>
+        <translation>Spielen</translation>
+    </message>
+    <message>
+        <source>Add game folder</source>
+        <translation>Spieleordner hinzufügen</translation>
+    </message>
+    <message>
+        <source>Selected game actions</source>
+        <translation>Aktionen für das ausgewählte Spiel</translation>
+    </message>
+    <message>
+        <source>Resize banner</source>
+        <translation>Bannergröße ändern</translation>
+    </message>
+    <message>
+        <source>Drag to resize the banner. Double-click to reset it.</source>
+        <translation>Ziehen ändert die Größe des Banners. Ein Doppelklick setzt sie zurück.</translation>
+    </message>
+    <message>
+        <source>Switch 2</source>
+        <translation>Switch 2</translation>
+    </message>
+    <message>
+        <source>Switch 1</source>
+        <translation>Switch 1</translation>
+    </message>
+    <message>
+        <source>Not played yet</source>
+        <translation>Noch nicht gespielt</translation>
+    </message>
+    <message>
+        <source>%1h %2m played</source>
+        <translation>%1 Std. %2 Min. gespielt</translation>
+    </message>
+    <message>
+        <source>%1m played</source>
+        <translation>%1 Min. gespielt</translation>
+    </message>
+    <message>
+        <source>Version %1</source>
+        <translation>Version %1</translation>
+    </message>
+    <message>
+        <source>Add your games</source>
+        <translation>Füge deine Spiele hinzu</translation>
+    </message>
+    <message>
+        <source>No games found</source>
+        <translation>Keine Spiele gefunden</translation>
+    </message>
+    <message>
+        <source>Select a game</source>
+        <translation>Wähle ein Spiel</translation>
+    </message>
+</context>
+<context>
+    <name>Spotlight::Launcher</name>
+    <message>
+        <source>Show menu bar	Alt</source>
+        <translation>Menüleiste anzeigen	Alt</translation>
+    </message>
+    <message>
+        <source>Add or load games</source>
+        <translation>Spiele hinzufügen oder laden</translation>
+    </message>
+    <message>
+        <source>Add game folder…</source>
+        <translation>Spieleordner hinzufügen …</translation>
+    </message>
+    <message>
+        <source>Load file…</source>
+        <translation>Datei laden …</translation>
+    </message>
+    <message>
+        <source>Load folder…</source>
+        <translation>Ordner laden …</translation>
+    </message>
+    <message>
+        <source>Install files to NAND…</source>
+        <translation>Dateien im NAND installieren …</translation>
+    </message>
+    <message>
+        <source>Rescan library</source>
+        <translation>Bibliothek neu einlesen</translation>
+    </message>
+    <message>
+        <source>Tools &amp; help</source>
+        <translation>Werkzeuge &amp; Hilfe</translation>
+    </message>
+    <message>
+        <source>Exit Big Picture Mode</source>
+        <translation>Big-Picture-Modus beenden</translation>
+    </message>
+    <message>
+        <source>Big Picture Menu</source>
+        <translation>Big-Picture-Menü</translation>
+    </message>
+    <message>
+        <source>Search games…</source>
+        <translation>Spiele suchen …</translation>
+    </message>
+</context>
+<context>
+    <name>Spotlight::LibraryHeader</name>
+    <message>
+        <source>Library</source>
+        <translation>Bibliothek</translation>
+    </message>
+    <message>
+        <source>Sort library</source>
+        <translation>Bibliothek sortieren</translation>
+    </message>
+    <message>
+        <source>Recently played</source>
+        <translation>Zuletzt gespielt</translation>
+    </message>
+    <message>
+        <source>Sort by</source>
+        <translation>Sortieren nach</translation>
+    </message>
+    <message>
+        <source>Name</source>
+        <translation>Name</translation>
+    </message>
+    <message>
+        <source>Name (A–Z)</source>
+        <translation>Name (A–Z)</translation>
+    </message>
+    <message>
+        <source>Play time</source>
+        <translation>Spielzeit</translation>
+    </message>
+    <message>
+        <source>Play time (most first)</source>
+        <translation>Spielzeit (längste zuerst)</translation>
+    </message>
+    <message>
+        <source>Size</source>
+        <translation>Größe</translation>
+    </message>
+    <message>
+        <source>Size (largest first)</source>
+        <translation>Größe (größte zuerst)</translation>
+    </message>
+    <message>
+        <source>Artwork size</source>
+        <translation>Bildgröße</translation>
+    </message>
+    <message>
+        <source>Change artwork size for this library view</source>
+        <translation>Bildgröße für diese Ansicht ändern</translation>
+    </message>
+    <message>
+        <source>1 game</source>
+        <translation>1 Spiel</translation>
+    </message>
+    <message>
+        <source>%1 games</source>
+        <translation>%1 Spiele</translation>
+    </message>
+</context>
+<context>
+    <name>Spotlight::PlayWays</name>
+    <message>
+        <source>How to play</source>
+        <translation>So spielst du</translation>
+    </message>
+    <message>
+        <source>Play starts it this way</source>
+        <translation>So startet „Spielen“ das Spiel</translation>
+    </message>
+    <message>
+        <source>Play once</source>
+        <translation>Einmal</translation>
+    </message>
+    <message>
+        <source>Always</source>
+        <translation>Immer</translation>
+    </message>
+    <message>
+        <source>Built for this PC</source>
+        <translation>Für diesen PC gebaut</translation>
+    </message>
+    <message>
+        <source>Made from your own copy</source>
+        <translation>Aus deiner eigenen Kopie gemacht</translation>
+    </message>
+    <message>
+        <source>Emulation</source>
+        <translation>Emulation</translation>
+    </message>
+    <message>
+        <source>Always there, same saves</source>
+        <translation>Immer da, dieselben Spielstände</translation>
+    </message>
+    <message>
+        <source>Storage</source>
+        <translation>Speicherplatz</translation>
+    </message>
+    <message>
+        <source>%1 on this PC</source>
+        <translation>%1 auf diesem PC</translation>
+    </message>
+    <message>
+        <source>Ready right away. Every game starts this way.</source>
+        <translation>Sofort bereit. Jedes Spiel startet so.</translation>
+    </message>
+    <message>
+        <source>Build for this PC</source>
+        <translation>Für diesen PC bauen</translation>
+    </message>
+    <message>
+        <source>When emulation isn’t enough: turn the whole game into a program for this PC, once.</source>
+        <translation>Wenn Emulation nicht reicht: einmal aus dem ganzen Spiel ein Programm für diesen PC machen.</translation>
+    </message>
+    <message>
+        <source>Lichii is building this game for your PC. Play starts it that way when it’s done.</source>
+        <translation>Lichii baut dieses Spiel gerade für deinen PC. Wenn es fertig ist, startet „Spielen“ es so.</translation>
+    </message>
+</context>
+<context>
+    <name>Spotlight::TopBar</name>
+    <message>
+        <source>All</source>
+        <translation>Alle</translation>
+    </message>
+    <message>
+        <source>Switch 2</source>
+        <translation>Switch 2</translation>
+    </message>
+    <message>
+        <source>Switch 1</source>
+        <translation>Switch 1</translation>
+    </message>
+    <message>
+        <source>Lichii</source>
+        <translation>Lichii</translation>
+    </message>
+    <message>
+        <source>Filter by console</source>
+        <translation>Nach Konsole filtern</translation>
+    </message>
+    <message>
+        <source>Multiplayer</source>
+        <translation>Mehrspieler</translation>
+    </message>
+    <message>
+        <source>Multiplayer rooms and public lobby</source>
+        <translation>Mehrspieler-Räume und öffentliche Lobby</translation>
+    </message>
+    <message>
+        <source>Add or load games</source>
+        <translation>Spiele hinzufügen oder laden</translation>
+    </message>
+    <message>
+        <source>Settings</source>
+        <translation>Einstellungen</translation>
+    </message>
+    <message>
+        <source>Tools &amp; help</source>
+        <translation>Werkzeuge &amp; Hilfe</translation>
+    </message>
+    <message>
+        <source>Search games</source>
+        <translation>Spiele suchen</translation>
     </message>
 </context>
 </TS>
