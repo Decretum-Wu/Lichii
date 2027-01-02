@@ -437,6 +437,151 @@ TEST_CASE("NUP loader registers a Switch 2 Edition's add-ons kept under the Swit
     CHECK(FileSys::GetAddOnApplicationID(ProgramId, {}) == TitleId);
 }
 
+namespace {
+
+// The add-on indices a program is told it has, as aoc lists them.
+std::vector<u64> ListedAddOns(const FileSys::ManualContentProvider& provider, u64 program_id) {
+    std::vector<u64> ids;
+    for (const auto& entry : provider.ListEntriesFilter(FileSys::TitleType::AOC,
+                                                        FileSys::ContentRecordType::Data, {})) {
+        const auto nca = provider.GetEntry(entry.title_id, entry.type);
+        REQUIRE(nca != nullptr);
+        REQUIRE(nca->GetStatus() == Loader::ResultStatus::Success);
+        // What fsp hands out when the program mounts it.
+        REQUIRE(nca->GetRomFS() != nullptr);
+        REQUIRE(FileSys::ExtractRomFS(nca->GetRomFS()) != nullptr);
+        ids.push_back(entry.title_id);
+    }
+    std::vector<u64> out;
+    for (const u64 id : FileSys::GetAddOnContent(program_id, ids)) {
+        out.push_back(FileSys::GetAOCID(id));
+    }
+    return out;
+}
+
+std::vector<u64> ListedNupAddOns(const std::string& bytes, u64 program_id) {
+    const auto file = std::make_shared<FileSys::VectorVfsFile>(
+        std::vector<u8>(bytes.begin(), bytes.end()), "game.nup");
+    Loader::AppLoader_NUP loader{file};
+    u64 booted{};
+    REQUIRE(loader.ReadProgramId(booted) == Loader::ResultStatus::Success);
+    REQUIRE(booted == program_id);
+    FileSys::ManualContentProvider provider;
+    loader.RegisterContent(provider);
+    return ListedAddOns(provider, program_id);
+}
+
+} // namespace
+
+TEST_CASE("An upgrade pack without files is listed from every loose and NUP form",
+          "[nup][nup-content][nup-upgrade]") {
+    // As Animal Crossing: New Horizons - Nintendo Switch 2 Edition: program 04006F8002326000, and
+    // the pack 01006F8002327384 (index 900), which holds no files.
+    constexpr u64 ProgramId = TitleId;
+    TempDir tmp;
+    const auto root = tmp.path / "dump";
+    Put(root / "base/exefs/main", "main");
+    Put(root / "base/exefs/main.npdm", EditionNpdm(ProgramId, true));
+    Put(root / "base/romfs/base.bin", "base");
+    Put(root / "dlc/0100ABCD0001112C/0/romfs/ticket.bin", "300");
+    Put(root / "dlc/0100ABCD000113E8/0/romfs/addon.bin", "1000");
+    fs::create_directories(root / "dlc/0100ABCD00021384/0/romfs"); // another application's pack
+
+    std::vector<u64> expected{300, 1000};
+    SECTION("the pack is there") {
+        fs::create_directories(root / "dlc/0100ABCD00011384/0/romfs");
+        expected = {300, 900, 1000};
+    }
+    SECTION("the pack is the only add-on") {
+        fs::remove_all(root / "dlc/0100ABCD0001112C");
+        fs::remove_all(root / "dlc/0100ABCD000113E8");
+        fs::create_directories(root / "dlc/0100ABCD00011384/0/romfs");
+        expected = {900};
+    }
+    SECTION("the pack is missing") {}
+    SECTION("no add-on at all") {
+        fs::remove_all(root / "dlc");
+        expected.clear();
+    }
+
+    const auto check_loose = [&](const fs::path& dump) {
+        FileSys::RealVfsFilesystem vfs;
+        const Loader::AppLoader_DeconstructedRomDirectory loader{
+            vfs.OpenFile((dump / "base/exefs/main").string(), FileSys::OpenMode::Read)};
+        FileSys::ManualContentProvider provider;
+        loader.RegisterContent(provider);
+        CHECK(ListedAddOns(provider, ProgramId) == expected);
+    };
+    check_loose(root);
+
+    const auto archive = tmp.path / "game.nup";
+    REQUIRE(FileSys::Nup::PackDump(root, archive) == FileSys::Nup::PackResult::Success);
+    const auto bytes = ReadAll(archive);
+    CHECK(ListedNupAddOns(bytes, ProgramId) == expected);
+
+    if (!expected.empty()) {
+        // Packers that record no RomFS folder for a package: the add-ons keep their files.
+        auto unindexed = bytes;
+        const auto toc = Le(unindexed, 8, 8);
+        for (u64 i = 1; i < Le(unindexed, toc + 4, 4); ++i) {
+            const auto romfs_dir = toc + 0x30 + i * 0x40 + 0x10;
+            std::fill_n(unindexed.begin() + romfs_dir, 4, static_cast<char>(0xFF));
+        }
+        const auto hash =
+            Sha256(std::string_view{unindexed}.substr(toc, Le(unindexed, 0x10, 8)));
+        std::copy(hash.begin(), hash.end(), unindexed.begin() + 0x18);
+        CHECK(ListedNupAddOns(unindexed, ProgramId) == expected);
+        NupContainer container{std::make_shared<FileSys::VectorVfsFile>(
+            std::vector<u8>(unindexed.begin(), unindexed.end()), "game.nup")};
+        for (std::size_t i = 1; i < container.GetPackages().size(); ++i) {
+            CHECK(container.GetRomFSDir(i) != nullptr);
+        }
+
+        const auto extracted = tmp.path / "extracted";
+        REQUIRE(FileSys::Nup::ExtractNup(archive, extracted) ==
+                FileSys::Nup::ExtractResult::Success);
+        check_loose(extracted);
+    }
+}
+
+TEST_CASE("A NUP add-on package without any folder is still listed",
+          "[nup][nup-content][nup-upgrade]") {
+    constexpr u64 ProgramId = TitleId;
+    TempDir tmp;
+    const auto root = tmp.path / "dump";
+    Put(root / "base/exefs/main", "main");
+    Put(root / "base/exefs/main.npdm", EditionNpdm(ProgramId, true));
+    Put(root / "base/romfs/base.bin", "base");
+    Put(root / "dlc/0100ABCD00011384/0/romfs/pack.bin", "pack");
+    const auto archive = tmp.path / "game.nup";
+    REQUIRE(FileSys::Nup::PackDump(root, archive) == FileSys::Nup::PackResult::Success);
+    auto bytes = ReadAll(archive);
+    const auto toc = Le(bytes, 8, 8);
+    const auto package_count = Le(bytes, toc + 4, 4);
+    REQUIRE(package_count == 2);
+    const auto record = toc + 0x30 + 0x40;
+    const auto root_dir = toc + 0x30 + package_count * 0x40 + Le(bytes, record + 8, 4) * 0x18;
+    std::fill_n(bytes.begin() + root_dir + 12, 4, '\0');
+    std::fill_n(bytes.begin() + record + 0x10, 4, static_cast<char>(0xFF));
+    const auto hash = Sha256(std::string_view{bytes}.substr(toc, Le(bytes, 0x10, 8)));
+    std::copy(hash.begin(), hash.end(), bytes.begin() + 0x18);
+    CHECK(ListedNupAddOns(bytes, ProgramId) == std::vector<u64>{900});
+}
+
+TEST_CASE("Control data names a Switch 2 Edition's upgrade packs", "[file_sys][aoc]") {
+    // Animal Crossing: New Horizons - Nintendo Switch 2 Edition 3.0.3 has these bytes at 0x3448.
+    std::vector<u8> bytes(sizeof(FileSys::RawNACP));
+    CHECK(FileSys::NACP{std::make_shared<FileSys::VectorVfsFile>(bytes)}
+              .GetUpgradePackIndices()
+              .empty());
+    bytes[0x3448] = 1;
+    bytes[0x3450] = 1;
+    bytes[0x3458] = 0x84;
+    bytes[0x3459] = 0x03;
+    CHECK(FileSys::NACP{std::make_shared<FileSys::VectorVfsFile>(bytes)}.GetUpgradePackIndices() ==
+          std::vector<u16>{900});
+}
+
 TEST_CASE("NUP only layers an enabled upgrade pack onto the selected Edition program",
           "[nup][nup-content][nup-upgrade]") {
     constexpr u64 ProgramId = TitleId + 1;

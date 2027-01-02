@@ -571,7 +571,8 @@ Layout BuildLayout(const Plan& plan) {
             const auto id = static_cast<u32>(child);
             if (layout.dirs[id].name == "exefs" && file_counts[id] > 0) {
                 package.exefs_dir = id;
-            } else if (layout.dirs[id].name == "romfs" && file_counts[id] > 0) {
+            } else if (layout.dirs[id].name == "romfs" &&
+                       (file_counts[id] > 0 || plan.packages[i].kind == KindAddon)) {
                 package.romfs_dir = id;
             }
         }
@@ -679,7 +680,10 @@ public:
                     continue;
                 }
                 for (const auto& content : fs::directory_iterator(title.path(), ec)) {
-                    if (content.is_directory(ec) && HasContent(content.path())) {
+                    // An add-on can hold no files: owning it is then all it is for.
+                    if (content.is_directory(ec) &&
+                        (HasContent(content.path()) ||
+                         !FindDirectory(content.path(), "romfs").empty())) {
                         addons.emplace_back(title_name + "/" + ToUtf8(content.path().filename()),
                                             content.path());
                     }
@@ -787,7 +791,7 @@ private:
         if (!exefs.empty() && DirHasFiles(exefs)) {
             CollectTree(index, exefs, "exefs");
         }
-        if (!romfs.empty() && DirHasFiles(romfs)) {
+        if (!romfs.empty() && (kind == KindAddon || DirHasFiles(romfs))) {
             CollectTree(index, romfs, "romfs");
         }
         std::error_code ec;
@@ -2256,6 +2260,10 @@ ExtractResult ExtractNup(const std::filesystem::path& archive, const std::filesy
         u64 last_report = 0;
         for (const auto& [index, dest] : targets) {
             WriteDir(nup.GetPackageDir(index), dest, progress, progress_cb, cancel, last_report);
+            if (packages[index].kind == FileSys::NupContainer::PackageKind::Addon &&
+                FindDirectory(dest, "romfs").empty()) {
+                fs::create_directories(dest / "romfs");
+            }
         }
         return ExtractResult::Success;
     } catch (const ExtractError& e) {

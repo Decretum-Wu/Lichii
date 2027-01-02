@@ -1149,6 +1149,9 @@ void NupContainer::ResolveSiblingRomFS() {
         return {ambiguous, folded};
     };
     for (auto& package : packages) {
+        if (package.kind == PackageKind::Addon && package.romfs_dir == NoDir) {
+            package.romfs_dir = FindSubdirectoryIndex(package.root_dir, "romfs").value_or(NoDir);
+        }
         if (package.kind == PackageKind::Addon || package.exefs_dir == NoDir ||
             package.romfs_dir != NoDir || is_embedded_update(package)) {
             continue;
