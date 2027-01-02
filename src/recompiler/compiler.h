@@ -10,6 +10,7 @@
 
 #include "common/common_types.h"
 #include "recompiler/program.h"
+#include "recompiler/usage.h"
 
 namespace Recompiler {
 
@@ -20,7 +21,7 @@ struct CompileResult {
 };
 
 /// Builds functions of a program for this PC as one unit.
-CompileResult Compile(const Module& module, const Program& program,
+CompileResult Compile(const Module& module, const Program& program, const ProgramUsage& usage,
                       std::span<const Function* const> functions, bool print = false);
 
 } // namespace Recompiler

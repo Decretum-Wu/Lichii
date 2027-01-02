@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include <array>
+#include <bitset>
 #include <optional>
 #include <unordered_map>
 
@@ -35,6 +36,7 @@
 #include "recompiler/a64_flow.h"
 #include "recompiler/compiler.h"
 #include "recompiler/guest_state.h"
+#include "recompiler/usage.h"
 
 namespace Recompiler {
 namespace {
@@ -63,8 +65,9 @@ std::string NameOf(u32 entry) {
 
 class Lifter {
 public:
-    Lifter(llvm::Module& out_, const Module& module_, const Program& program_, CompileResult& result_)
-        : out{out_}, module{module_}, program{program_}, result{result_}, context{out.getContext()},
+    Lifter(llvm::Module& out_, const Module& module_, const Program& program_, const ProgramUsage& usage_,
+           CompileResult& result_)
+        : out{out_}, module{module_}, program{program_}, usage{usage_}, result{result_}, context{out.getContext()},
           b{context}, i1{b.getInt1Ty()}, i8{b.getInt8Ty()}, i32{b.getInt32Ty()}, i64{b.getInt64Ty()},
           f32{b.getFloatTy()}, f64{b.getDoubleTy()}, quad{llvm::FixedVectorType::get(i64, 2)},
           ptr{b.getPtrTy()}, type{llvm::FunctionType::get(b.getVoidTy(), {ptr}, false)},
@@ -80,15 +83,16 @@ public:
 
     void Lift(const Function& source) {
         function = Declare(source.entry);
+        own = usage.functions.at(source.entry);
         function->setLinkage(llvm::Function::ExternalLinkage);
         entry = llvm::BasicBlock::Create(context, "entry", function);
         state = function->getArg(0);
         blocks.clear();
         slots.clear();
-        written.clear();
         calls.clear();
-        exits.clear();
+        paths.clear();
         for (const Block& block : source.blocks) {
+            paths[block.begin].kept.set();
             blocks[block.begin] = llvm::BasicBlock::Create(context, fmt::format("b_{:x}", block.begin), function);
         }
         b.SetInsertPoint(entry);
@@ -98,17 +102,13 @@ public:
             LiftBlock(source, block);
         }
         b.SetInsertPoint(entry);
-        ReadSlots();
+        ReadSlots(~Slots{});
         b.CreateBr(blocks.at(source.entry));
         // Only now is it known which registers the function uses.
-        for (auto* at : exits) {
+        WriteSlots();
+        for (const auto& [at, changed] : calls) {
             b.SetInsertPoint(at);
-            WriteSlots();
-            at->eraseFromParent();
-        }
-        for (auto* at : calls) {
-            b.SetInsertPoint(at);
-            ReadSlots();
+            ReadSlots(changed);
             at->eraseFromParent();
         }
     }
@@ -130,8 +130,18 @@ private:
         return store;
     }
 
-    static constexpr u32 SlotQ = 32;
-    static constexpr u32 SlotFlags = 64;
+    /// A block's writes, for finding which registers may differ from the state where it leaves.
+    struct Path {
+        struct Exit {
+            llvm::Instruction* at;
+            Slots dirty, kept, mask;
+        };
+        Slots in;
+        Slots dirty; ///< Written since the last call
+        Slots kept;  ///< Not written, and no call since the start
+        std::vector<u32> next;
+        std::vector<Exit> exits;
+    };
     static size_t OffsetOf(u32 slot) {
         if (slot < SlotQ) {
             return offsetof(GuestState, x) + slot * 8;
@@ -166,27 +176,54 @@ private:
             (*pending)[slot] = value;
             return;
         }
-        written[slot] = true;
+        path->dirty[slot] = true;
+        path->kept[slot] = false;
         b.CreateStore(value, Slot(slot));
     }
-    void ReadSlots() {
+    void ReadSlots(const Slots& mask) {
         for (const auto& [slot, at] : slots) {
+            if (!mask[slot]) {
+                continue;
+            }
             b.CreateStore(Load(TypeOf(slot), OffsetOf(slot)), at);
         }
     }
+    /// Stores, where the state leaves the function, the registers that may differ from it there.
     void WriteSlots() {
-        for (const auto& [slot, _] : written) {
-            Store(b.CreateLoad(TypeOf(slot), slots.at(slot)), OffsetOf(slot));
+        for (bool changed = true; changed;) {
+            changed = false;
+            for (auto& [_, from] : paths) {
+                const Slots out_of = from.dirty | (from.in & from.kept);
+                for (const u32 next : from.next) {
+                    auto& in = paths.at(next).in;
+                    changed |= (out_of & ~in).any();
+                    in |= out_of;
+                }
+            }
+        }
+        for (const auto& [_, from] : paths) {
+            for (const auto& [at, dirty, kept, mask] : from.exits) {
+                b.SetInsertPoint(at);
+                const Slots store = (dirty | (from.in & kept)) & mask;
+                for (const auto& [slot, _slot] : slots) {
+                    if (store[slot]) {
+                        Store(b.CreateLoad(TypeOf(slot), slots.at(slot)), OffsetOf(slot));
+                    }
+                }
+                at->eraseFromParent();
+            }
         }
     }
     llvm::Instruction* Mark() {
         return b.CreateFence(llvm::AtomicOrdering::SequentiallyConsistent, llvm::SyncScope::SingleThread);
     }
-    void SaveHere() {
-        exits.push_back(Mark());
+    void SaveHere(const Slots& mask) {
+        path->exits.push_back({Mark(), path->dirty, path->kept, mask});
     }
-    void RestoreHere() {
-        calls.push_back(Mark());
+    void RestoreHere(const Slots& changed) {
+        path->dirty &= ~changed;
+        path->kept &= ~changed;
+        calls.emplace_back(Mark(), changed);
     }
 
     Value* X(u32 reg) {
@@ -214,8 +251,8 @@ private:
     llvm::BasicBlock* NewBlock(const char* name) {
         return llvm::BasicBlock::Create(context, name, function);
     }
-    void Return(Value* pc) {
-        SaveHere();
+    void Return(Value* pc, const Slots& mask = ~Slots{}) {
+        SaveHere(mask);
         Store(pc, offsetof(GuestState, pc));
         b.CreateRetVoid();
     }
@@ -229,10 +266,15 @@ private:
         code->setMetadata(llvm::LLVMContext::MD_tbaa, state_tag);
         return code;
     }
-    void Call(Value* callee, Value* target, u32 pc) {
+    /// `known` is what the callee does when it is a function of the program. Registers it doesn't touch
+    /// stay where they are, and ones no one reads any more aren't stored.
+    void Call(Value* callee, Value* target, u32 pc, const Usage* known) {
         auto* back = Address(s64{pc} + 4);
         SetX(30, back);
-        SaveHere();
+        const auto it = usage.after_call.find(pc);
+        const Slots after = it == usage.after_call.end() ? ~Slots{} : it->second;
+        const Slots changed = known ? known->writes : ~Slots{};
+        SaveHere(known ? known->reads | (changed & after) : ProgramUsage::Passed() | after);
         Store(target, offsetof(GuestState, pc));
         b.CreateCall(type, callee, {state});
         auto* same = b.CreateICmpEQ(Load(i64, offsetof(GuestState, pc)), back);
@@ -240,12 +282,13 @@ private:
         auto* away = NewBlock("away");
         b.CreateCondBr(same, next, away)->setMetadata(llvm::LLVMContext::MD_prof, Likely());
         b.SetInsertPoint(away);
+        SaveHere(~changed);
         b.CreateRetVoid();
         b.SetInsertPoint(next);
-        RestoreHere();
+        RestoreHere(changed);
     }
-    void TailCall(Value* callee, Value* target) {
-        SaveHere();
+    void TailCall(Value* callee, Value* target, const Usage* known) {
+        SaveHere(own.returns | (known ? known->reads : ProgramUsage::Passed()));
         Store(target, offsetof(GuestState, pc));
         auto* call = b.CreateCall(type, callee, {state});
         call->setTailCallKind(llvm::CallInst::TCK_MustTail);
@@ -258,6 +301,9 @@ private:
     llvm::BasicBlock* Destination(s64 target, u32 pc) {
         llvm::IRBuilder<>::InsertPointGuard guard{b};
         const auto it = module.InText(target) ? blocks.find(static_cast<u32>(target)) : blocks.end();
+        if (it != blocks.end()) {
+            path->next.push_back(it->first);
+        }
         if (it != blocks.end() && target > pc) {
             return it->second;
         }
@@ -275,7 +321,8 @@ private:
         if (it != blocks.end()) {
             b.CreateBr(it->second);
         } else if (module.InText(target) && program.Find(static_cast<u32>(target))) {
-            TailCall(Declare(static_cast<u32>(target)), Address(target));
+            TailCall(Declare(static_cast<u32>(target)), Address(target),
+                     &usage.functions.at(static_cast<u32>(target)));
         } else {
             Return(Address(target));
         }
@@ -284,6 +331,7 @@ private:
 
     void LiftBlock(const Function& source, const Block& block) {
         b.SetInsertPoint(blocks.at(block.begin));
+        path = &paths.at(block.begin);
         flags.reset();
         for (u32 pc = block.begin; pc < block.end; pc += 4) {
             const u32 word = module.Word(pc);
@@ -300,9 +348,10 @@ private:
                 const s64 target = s64{pc} + flow.offset;
                 if (flow.kind == Flow::Kind::CallReg) {
                     auto* to = X(flow.reg);
-                    Call(Lookup(to), to, pc);
+                    Call(Lookup(to), to, pc, nullptr);
                 } else if (module.InText(target) && program.Find(static_cast<u32>(target))) {
-                    Call(Declare(static_cast<u32>(target)), Address(target), pc);
+                    Call(Declare(static_cast<u32>(target)), Address(target), pc,
+                         &usage.functions.at(static_cast<u32>(target)));
                 } else {
                     SetX(30, Address(s64{pc} + 4));
                     Return(Address(target));
@@ -344,7 +393,7 @@ private:
             break;
         }
         case Flow::Kind::Return:
-            Return(X(flow.reg));
+            Return(X(flow.reg), own.returns);
             break;
         case Flow::Kind::JumpReg: {
             auto* to = X(flow.reg);
@@ -357,7 +406,7 @@ private:
                 }
                 b.SetInsertPoint(other);
             }
-            TailCall(Lookup(to), to);
+            TailCall(Lookup(to), to, nullptr);
             break;
         }
         default: // SVC and traps: emulation runs them
@@ -802,7 +851,9 @@ private:
     llvm::Module& out;
     const Module& module;
     const Program& program;
+    const ProgramUsage& usage;
     CompileResult& result;
+    Usage own;
     llvm::LLVMContext& context;
     llvm::IRBuilder<> b;
     llvm::Type *i1, *i8;
@@ -821,8 +872,9 @@ private:
     Value* memory{};
     std::map<u32, llvm::BasicBlock*> blocks;
     std::map<u32, llvm::AllocaInst*> slots;
-    std::map<u32, bool> written;
-    std::vector<llvm::Instruction*> calls, exits;
+    std::vector<std::pair<llvm::Instruction*, Slots>> calls;
+    std::map<u32, Path> paths;
+    Path* path{};
     std::unordered_map<const IR::Inst*, Value*> values;
     std::optional<Flags> flags;
     std::optional<std::map<u32, Value*>> pending; ///< Writes of the instruction being lifted
@@ -833,7 +885,7 @@ private:
 
 } // Anonymous namespace
 
-CompileResult Compile(const Module& module, const Program& program,
+CompileResult Compile(const Module& module, const Program& program, const ProgramUsage& usage,
                       std::span<const Function* const> functions, bool print) {
     static const bool ready = [] {
         LLVMInitializeX86TargetInfo();
@@ -856,7 +908,7 @@ CompileResult Compile(const Module& module, const Program& program,
         target->createTargetMachine(triple, "x86-64-v3", "+cx16", {}, llvm::Reloc::PIC_)};
     out.setDataLayout(machine->createDataLayout());
 
-    Lifter lifter{out, module, program, result};
+    Lifter lifter{out, module, program, usage, result};
     for (const Function* function : functions) {
         lifter.Lift(*function);
     }

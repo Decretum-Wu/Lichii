@@ -4,6 +4,7 @@
 #pragma once
 
 #include <map>
+#include <set>
 #include <span>
 #include <string>
 #include <vector>
@@ -19,6 +20,7 @@ struct Module {
     std::span<const u8> image; ///< From the base: the text, then the read-only and other data
     u32 text_begin{};
     u32 text_end{};
+    u64 link_base{}; ///< What addresses in its data count from: 0 but for a fixed program
     std::vector<u32> entries;   ///< Code addresses the module's tables name
     std::vector<u32> functions; ///< Function starts of its unwind table, sorted
 
@@ -44,7 +46,8 @@ struct Function {
 
 struct Program {
     std::vector<Function> functions; ///< By entry
-    u32 too_large{};                 ///< Functions left out
+    std::set<u32> taken; ///< Starts something may keep as an address: others are only called directly
+    u32 too_large{};     ///< Functions left out
 
     const Function* Find(u32 entry) const;
 };

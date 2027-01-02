@@ -114,6 +114,7 @@ public:
         walk_all(first);
         // Functions that only their address names, in code nothing else leads to.
         std::set<u32> second;
+        std::vector<u32> named;
         std::array<s64, 32> pages;
         pages.fill(-1);
         for (u32 pc = module.text_begin; pc < module.text_end; pc += 4) {
@@ -126,12 +127,32 @@ public:
             } else if (IsAddLow(word) && pages[(word >> 5) & 31] >= 0) {
                 target = pages[(word >> 5) & 31] + ((word >> 10) & 0xFFF);
             }
+            if (module.InText(target)) {
+                named.push_back(static_cast<u32>(target));
+            }
             if (module.InText(target) && !covered[(target - module.text_begin) / 4] &&
                 DecodeFlow(module.Word(static_cast<u32>(target))).kind != Flow::Kind::Trap) {
                 second.insert(static_cast<u32>(target));
             }
         }
         entries.insert(second.begin(), second.end());
+        program.taken.insert(module.entries.begin(), module.entries.end());
+        for (const u32 target : named) {
+            if (entries.contains(target)) {
+                program.taken.insert(target);
+            }
+        }
+        for (u64 at = 0; at + 8 <= module.image.size(); at += 8) {
+            if (at >= module.text_begin && at < module.text_end) {
+                continue;
+            }
+            u64 value{};
+            std::memcpy(&value, module.image.data() + at, sizeof(value));
+            value -= module.link_base;
+            if (value < module.text_end && entries.contains(static_cast<u32>(value))) {
+                program.taken.insert(static_cast<u32>(value));
+            }
+        }
         walk_all(second);
         std::ranges::sort(program.functions, {}, &Function::entry);
         return program;
