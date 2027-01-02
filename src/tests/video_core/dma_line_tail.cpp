@@ -414,6 +414,34 @@ TEST_CASE("An upload across slices is rewritten whole when the GOB order becomes
     }
 }
 
+TEST_CASE("An upload cut to its surface is rewritten as it was cut once the GOB order is known",
+          "[video_core][dma][dma_rows]") {
+    DmaFixture f;
+    using F = DmaFixture;
+    // Whole, these rows would go on into the next rows of blocks.
+    constexpr u32 lines = 3;
+    constexpr u32 row_bytes = 336;
+    constexpr u32 copied = F::Width - F::OriginX;
+    constexpr size_t block_row_bytes = size_t{128} * (8 << F::BlockHeight) * (1 << F::BlockDepth);
+    const std::vector<u8> memory = Pattern(0x10000);
+    const std::vector<u8> source = Pattern(row_bytes * lines);
+    std::ranges::copy(memory, f.Bytes(F::BlockLinear));
+    f.memory->EnableNativeTiling();
+    f.memory->AwaitGobOrder(0x040047700D540000ULL);
+    f.line_bytes = row_bytes;
+    f.UploadLines(source, 0, lines);
+    f.memory->SettleGobOrder(true);
+
+    const std::vector<u8> volume = f.ReadVolume(F::BlockLinear);
+    for (u32 line = 0; line < lines; ++line) {
+        CAPTURE(line);
+        CHECK(std::memcmp(&volume[F::LineOffset(0, line)], &source[line * row_bytes], copied) == 0);
+    }
+    CHECK(std::ranges::equal(
+        std::span{f.Bytes(F::BlockLinear), memory.size()}.subspan(block_row_bytes),
+        std::span{memory}.subspan(block_row_bytes)));
+}
+
 TEST_CASE("Memory that was reused since a copy keeps its bytes when the GOB order becomes known",
           "[video_core][dma][dma_slices]") {
     DmaFixture f;
