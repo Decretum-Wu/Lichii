@@ -260,6 +260,13 @@ private:
         Store(pc, offsetof(GuestState, pc));
         b.CreateRetVoid();
     }
+    /// Lets emulation go on at an instruction.
+    void Leave(const Function& source, u32 pc) {
+        if (pc == source.entry) {
+            result.unstarted.push_back(pc);
+        }
+        Return(Address(pc));
+    }
     /// The code of a function that starts at a guest address, or one that returns at once.
     Value* Lookup(Value* target) {
         auto* index = b.CreateLShr(b.CreateSub(target, Load(i64, offsetof(GuestState, code_begin))), 2);
@@ -342,7 +349,7 @@ private:
             const Flow flow = DecodeFlow(word);
             if (flow.kind == Flow::Kind::Next) {
                 if (!LiftInstruction(pc, word)) {
-                    Return(Address(pc));
+                    Leave(source, pc);
                     return;
                 }
                 continue;
@@ -414,7 +421,7 @@ private:
             break;
         }
         default: // SVC and traps: emulation runs them
-            Return(Address(pc));
+            Leave(source, pc);
             break;
         }
     }

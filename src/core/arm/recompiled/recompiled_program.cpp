@@ -5,6 +5,8 @@
 #include <atomic>
 #include <chrono>
 #include <cstdlib>
+#include <mutex>
+#include <set>
 #include <thread>
 
 #include <fmt/format.h>
@@ -32,7 +34,7 @@ namespace Core {
 namespace {
 
 /// Changes with anything that changes what is built.
-constexpr u32 BuildVersion = 1;
+constexpr u32 BuildVersion = 2;
 /// Functions built together: more of them make better code, fewer use the cores better.
 constexpr size_t UnitSize = 400;
 
@@ -51,6 +53,8 @@ std::vector<std::vector<u8>> BuildModule(const Recompiler::Module& module, const
     std::atomic<size_t> next{};
     std::atomic<u32> failed{};
     std::atomic<u32> emulated{};
+    std::mutex mutex;
+    std::set<u32> enterable = program.taken;
     {
         std::vector<std::jthread> workers;
         const u32 cores = std::max(1u, std::thread::hardware_concurrency());
@@ -70,6 +74,11 @@ std::vector<std::vector<u8>> BuildModule(const Recompiler::Module& module, const
                         emulated += times;
                     }
                     objects[unit] = std::move(built.object);
+                    // Emulation would be sent back to these without end
+                    std::scoped_lock lock{mutex};
+                    for (const u32 entry : built.unstarted) {
+                        enterable.erase(entry);
+                    }
                 }
             });
         }
@@ -87,9 +96,9 @@ std::vector<std::vector<u8>> BuildModule(const Recompiler::Module& module, const
         return {};
     }
     // Which functions may be entered from outside, then the objects
-    std::vector<u8> index(program.taken.size() * 4);
+    std::vector<u8> index(enterable.size() * 4);
     size_t at = 0;
-    for (const u32 entry : program.taken) {
+    for (const u32 entry : enterable) {
         std::memcpy(index.data() + at, &entry, 4);
         at += 4;
     }
