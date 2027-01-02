@@ -316,6 +316,7 @@ add_library(video_core STATIC
     renderer_vulkan/vk_query_copy.h
     renderer_vulkan/vk_rasterizer.cpp
     renderer_vulkan/vk_rasterizer.h
+    renderer_vulkan/held_writes.h
     renderer_vulkan/submission_policy.h
     renderer_vulkan/upload_batch.h
     renderer_vulkan/vertex_bind_tracker.h
