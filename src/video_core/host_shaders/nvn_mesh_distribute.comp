@@ -1,0 +1,76 @@
+// SPDX-FileCopyrightText: Copyright 2026 Lichii Emulator Project
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+// Mesh emulation: hands the mesh workgroups one draw asked for a block of the output buffer each,
+// and writes the draw's indirect dispatch and draw. Word meanings are in nvn_mesh_emulation.h.
+
+#version 450
+
+layout(local_size_x = 1) in;
+
+layout(std430, set = 0, binding = 1) readonly buffer Payload {
+    uint payload[];
+};
+
+layout(std430, set = 0, binding = 2) writeonly buffer Offsets {
+    uint offsets[];
+};
+
+layout(std430, set = 0, binding = 3) buffer Arguments {
+    uint args[];
+};
+
+layout(std430, set = 0, binding = 4) buffer Counter {
+    uint used_words;
+};
+
+layout(std430, set = 1, binding = 0) readonly buffer Condition {
+    uint condition[];
+};
+
+layout(push_constant) uniform PushConstants {
+    uint payload_words;
+    uint max_tasks;
+    uint capacity_words;
+    uint block_words;
+    uint group_vertices;
+    uint max_groups;
+    uint condition_word;
+};
+
+const uint NONE = 0xFFFFFFFFu;
+const uint DISPATCH = 64u;
+
+void main() {
+    const uint requested = args[DISPATCH];
+    uint total = requested;
+    if (payload_words != 0u) {
+        total = 0u;
+        const uint tasks = min(requested, max_tasks);
+        for (uint task = 0u; task < tasks; ++task) {
+            offsets[task] = total;
+            const uint sum = total + payload[task * payload_words + 1u];
+            total = sum < total ? NONE : sum;
+        }
+        args[9] = tasks;
+    }
+    if (condition_word != NONE && condition[condition_word] == 0u) {
+        total = 0u;
+    }
+    const uint wanted = min(total, min(max_groups, capacity_words / block_words + 1u));
+    uint base = capacity_words;
+    if (wanted != 0u && used_words < 0x40000000u) {
+        base = atomicAdd(used_words, wanted * block_words);
+    }
+    const uint room = base < capacity_words ? (capacity_words - base) / block_words : 0u;
+    const uint groups = min(wanted, room);
+    args[0] = groups;
+    args[1] = 1u;
+    args[2] = 1u;
+    args[3] = total;
+    args[4] = groups * group_vertices;
+    args[5] = 1u;
+    args[6] = 0u;
+    args[7] = 0u;
+    args[8] = base;
+}

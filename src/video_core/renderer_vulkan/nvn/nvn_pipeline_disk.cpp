@@ -412,6 +412,17 @@ bool DecodeShader(std::span<const u8> payload, ShaderRecord& out) {
     if (!ReadQueries(r, out.queries)) {
         return false;
     }
+    if (!r.AtEnd()) {
+        auto& mesh = out.mesh_emulation.emplace();
+        mesh.topology = r.U32();
+        mesh.payload_words = r.U32();
+        mesh.block_words = r.U32();
+        mesh.group_vertices = r.U32();
+        if (!r.Words(mesh.vertex_spirv, MAX_WORDS) || mesh.vertex_spirv.empty() ||
+            mesh.vertex_spirv[0] != SPIRV_MAGIC) {
+            return false;
+        }
+    }
     return r.AtEnd() && !out.id.IsZero();
 }
 
@@ -667,6 +678,13 @@ std::vector<u8> EncodeShader(const ShaderRecord& record) {
     w.U32(static_cast<u32>(layout.size()));
     w.Raw(layout.data(), layout.size());
     WriteQueries(w, record.queries);
+    if (const auto& mesh = record.mesh_emulation) {
+        w.U32(mesh->topology);
+        w.U32(mesh->payload_words);
+        w.U32(mesh->block_words);
+        w.U32(mesh->group_vertices);
+        w.Words(mesh->vertex_spirv);
+    }
     return Frame(RecordType::Shader, w.data);
 }
 

@@ -866,6 +866,8 @@ if (LICHII_ENABLE_VTX_HLE)
         renderer_vulkan/nvn/nvn_input_use.h
         renderer_vulkan/nvn/nvn_line_guard.cpp
         renderer_vulkan/nvn/nvn_line_guard.h
+        renderer_vulkan/nvn/nvn_mesh_emulation.cpp
+        renderer_vulkan/nvn/nvn_mesh_emulation.h
         renderer_vulkan/nvn/nvn_mesh_indirect.cpp
         renderer_vulkan/nvn/nvn_mesh_indirect.h
         renderer_vulkan/nvn/nvn_movie_network.h

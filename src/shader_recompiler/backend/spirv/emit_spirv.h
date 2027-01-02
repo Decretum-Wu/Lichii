@@ -80,7 +80,8 @@ constexpr u32 MESH_EMULATION_UNUSED_VERTEX = ~0U;
 [[nodiscard]] std::vector<u32> EmitMeshEmulationVertex(const Profile& profile, const MeshInfo& mesh,
                                                        u32 binding, u32 args_binding,
                                                        bool convert_depth, float point_size = 1.0f,
-                                                       u32 primitive_id_location = ~0U);
+                                                       u32 primitive_id_location = ~0U,
+                                                       u32 descriptor_set = 0);
 
 /// Mesh emulation with a task program: push constants of the distribution pass.
 struct MeshEmulationDistributionConstants {

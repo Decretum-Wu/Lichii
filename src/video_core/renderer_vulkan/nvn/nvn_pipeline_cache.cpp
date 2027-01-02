@@ -32,14 +32,17 @@
 #include "common/scope_exit.h"
 #include "common/settings.h"
 #include "common/diag_request.h"
+#include "common/div_ceil.h"
 #include "common/thread.h"
 #include "common/thread_worker.h"
+#include "shader_recompiler/backend/spirv/emit_spirv.h"
 #include "shader_recompiler/vtx/backend/spirv/emit_spirv.h"
 #include "shader_recompiler/vtx/exception.h"
 #include "shader_recompiler/vtx/frontend/maxwell/translate_program.h"
 #include "shader_recompiler/vtx/program_header.h"
 #include "video_core/nvn/state_layouts.h"
 #include "video_core/renderer_vulkan/nvn/nvn_debug.h"
+#include "video_core/renderer_vulkan/nvn/nvn_mesh_emulation.h"
 #include "video_core/renderer_vulkan/nvn/nvn_pipeline_cache.h"
 #include "video_core/renderer_vulkan/nvn/nvn_pipeline_disk.h"
 #include "video_core/renderer_vulkan/nvn/nvn_pipeline_padding.h"
@@ -177,9 +180,32 @@ private:
     std::vector<u8> data;
 };
 
+/// Workgroup memory of a task or mesh program as a compute shader (EmitContext::DefineMesh).
+u32 EmulatedSharedMemorySize(const VtxShader::IR::Program& program) {
+    const auto& mesh = program.mesh;
+    u32 words = (std::max)(mesh.payload_words, 1U);
+    if (program.stage == VtxShader::Stage::Mesh) {
+        words += Common::DivCeil(mesh.max_vertices, 32U) *
+                     static_cast<u32>(mesh.vertex_lines.size()) * 32 +
+                 Common::DivCeil(mesh.max_primitives, 32U) *
+                     static_cast<u32>(mesh.primitive_lines.size()) * 32 +
+                 4 + mesh.PrimitiveVertices() * mesh.max_primitives + 1;
+    }
+    return words * static_cast<u32>(sizeof(u32));
+}
+
 std::string MeshLimitExceeded(const Device& device, const VtxShader::IR::Program& program) {
     const bool task = program.stage == VtxShader::Stage::Task;
     if (!task && program.stage != VtxShader::Stage::Mesh) {
+        return {};
+    }
+    if (EmulatesMeshShaders(device)) {
+        const u32 shared_size = EmulatedSharedMemorySize(program);
+        const u32 limit = device.GetPhysical().GetProperties().limits.maxComputeSharedMemorySize;
+        if (shared_size > limit) {
+            return fmt::format("emulated {} needs {} bytes of shared memory, the device has {}",
+                               task ? "task" : "mesh", shared_size, limit);
+        }
         return {};
     }
     if (!device.IsExtMeshShaderSupported()) {
@@ -209,6 +235,31 @@ std::string MeshLimitExceeded(const Device& device, const VtxShader::IR::Program
     return {};
 }
 
+Disk::MeshEmulationRecord MakeMeshEmulationRecord(const VtxShader::Profile& profile,
+                                                  const VtxShader::MeshInfo& mesh,
+                                                  u32 payload_words, bool convert_depth) {
+    Shader::Profile host_profile{};
+    host_profile.supported_spirv = profile.supported_spirv;
+    host_profile.support_multi_viewport = profile.support_multi_viewport;
+    Shader::MeshInfo info{
+        .payload_words = mesh.payload_words,
+        .max_vertices = mesh.max_vertices,
+        .max_primitives = mesh.max_primitives,
+        .topology = mesh.topology,
+        .vertex_lines = mesh.vertex_lines,
+        .primitive_lines = mesh.primitive_lines,
+    };
+    return {
+        .vertex_spirv = Shader::Backend::SPIRV::EmitMeshEmulationVertex(
+            host_profile, info, MESH_BINDING_OUTPUT, MESH_BINDING_ARGS, convert_depth, 1.0f, ~0U,
+            MESH_EMULATION_SET),
+        .topology = mesh.topology,
+        .payload_words = payload_words,
+        .block_words = VtxShader::Backend::SPIRV::MeshEmulationBlockWords(mesh),
+        .group_vertices = mesh.max_primitives * mesh.PrimitiveVertices(),
+    };
+}
+
 ByteBuffer RuntimeKey(u32 nvn_stage, const VtxShader::RuntimeInfo& info,
                 const VtxShader::Backend::Bindings& bindings, u64 extra,
                 const std::array<u32, 3>& mesh_registers) {
@@ -222,6 +273,10 @@ ByteBuffer RuntimeKey(u32 nvn_stage, const VtxShader::RuntimeInfo& info,
     }
     buf.Add(info.per_primitive_generics.to_ulong());
     buf.Add(info.mesh_has_task);
+    if (info.mesh_as_compute) {
+        buf.Add(info.mesh_as_compute);
+        buf.Add(info.mesh_task_payload_stride);
+    }
     buf.Add(bindings.unified);
     buf.Add(bindings.uniform_buffer);
     buf.Add(bindings.storage_buffer);
@@ -1154,15 +1209,28 @@ bool PipelineCache::Impl::Translate(const TranslateInput& in, TranslateOutput& o
                               !programs[STAGE_GEOMETRY].is_geometry_passthrough;
     const auto& evaluation = lowered_programs[STAGE_TESS_EVAL].program;
     const auto* tessellation = evaluation ? &evaluation->control.tessellation : nullptr;
+    const bool emulates_mesh =
+        !is_compute && in.programs[STAGE_MESH] != nullptr && EmulatesMeshShaders(device);
     VtxShader::Backend::Bindings bindings;
     StageOutputs previous;
     previous.stores.mask.set();
     for (const u32 stage : order) {
         const StageProgram& source = *in.programs[stage];
         VtxShader::IR::Program& program = programs[stage];
-        const VtxShader::RuntimeInfo runtime_info =
+        VtxShader::RuntimeInfo runtime_info =
             MakeRuntimeInfo(stage, program, previous, in.translation, has_geometry, tessellation,
                             !is_compute && in.programs[STAGE_TASK] != nullptr);
+        if (emulates_mesh) {
+            runtime_info.mesh_as_compute = true;
+            runtime_info.mesh_descriptor_set = MESH_EMULATION_SET;
+            runtime_info.mesh_output_binding = MESH_BINDING_OUTPUT;
+            runtime_info.mesh_task_args_binding = MESH_BINDING_ARGS;
+            if (in.programs[STAGE_TASK] != nullptr) {
+                runtime_info.mesh_task_payload_binding = MESH_BINDING_PAYLOAD;
+                runtime_info.mesh_task_offsets_binding = MESH_BINDING_OFFSETS;
+                runtime_info.mesh_task_payload_stride = programs[STAGE_TASK].mesh.payload_words;
+            }
+        }
         auto runtime = RuntimeKey(stage, runtime_info, bindings, in.extra_key, mesh_registers);
         const bool emits_vertices =
             stage == STAGE_GEOMETRY && !(program.is_geometry_passthrough &&
@@ -1355,6 +1423,12 @@ bool PipelineCache::Impl::Translate(const TranslateInput& in, TranslateOutput& o
         if (is_compute) {
             record->workgroup_size = program.workgroup_size;
             record->shared_memory_size = program.shared_memory_size;
+        }
+        if (emulates_mesh && stage == STAGE_MESH) {
+            record->mesh_emulation = MakeMeshEmulationRecord(
+                translation_profile, program.mesh,
+                in.programs[STAGE_TASK] != nullptr ? programs[STAGE_TASK].mesh.payload_words : 0,
+                runtime_info.convert_depth_mode && !translation_profile.support_native_ndc);
         }
         record->spirv = std::move(spirv);
         record->layout = std::move(layout);

@@ -12,6 +12,7 @@
 #include "shader_recompiler/vtx/backend/spirv/emit_spirv.h"
 #include "video_core/nvn/shader/nvn_driver_layout.h"
 #include "video_core/renderer_vulkan/nvn/nvn_bindless.h"
+#include "video_core/renderer_vulkan/nvn/nvn_mesh_emulation.h"
 #include "video_core/renderer_vulkan/nvn/nvn_pipeline_impl.h"
 #include "video_core/renderer_vulkan/vk_shader_util.h"
 
@@ -168,6 +169,19 @@ VkRenderPass PipelineCache::Impl::GetRenderPass(const RenderPassKey& key,
     return handle;
 }
 
+namespace {
+
+VkShaderStageFlags EmulatedStageFlags(VkShaderStageFlags stages) {
+    constexpr VkShaderStageFlags MESH = VK_SHADER_STAGE_TASK_BIT_EXT | VK_SHADER_STAGE_MESH_BIT_EXT;
+    return (stages & MESH) != 0 ? (stages & ~MESH) | VK_SHADER_STAGE_COMPUTE_BIT : stages;
+}
+
+u32 EmulatedTopology(u32 mesh_topology) {
+    return mesh_topology == 0 || mesh_topology == 1 ? mesh_topology : 4;
+}
+
+}
+
 bool PipelineCache::Impl::CanUsePush(u32 descriptor_count) const {
     if (!device.IsKhrPushDescriptorSupported() || descriptor_count > device.MaxPushDescriptors()) {
         return false;
@@ -177,7 +191,8 @@ bool PipelineCache::Impl::CanUsePush(u32 descriptor_count) const {
 }
 
 std::shared_ptr<const SharedPipelineLayout> PipelineCache::Impl::CreateLayoutObjects(
-    const VC::DescriptorLayout& descriptors, bool is_compute, VkShaderStageFlags push_stages) {
+    const VC::DescriptorLayout& descriptors, bool is_compute, VkShaderStageFlags push_stages,
+    bool emulates_mesh) {
     boost::container::small_vector<VkDescriptorSetLayoutBinding, 32> bindings;
     u32 total = 0;
     bool can_template = !descriptors.bindings.empty();
@@ -188,7 +203,8 @@ std::shared_ptr<const SharedPipelineLayout> PipelineCache::Impl::CreateLayoutObj
             .binding = binding.binding,
             .descriptorType = type,
             .descriptorCount = std::max<u32>(binding.count, 1),
-            .stageFlags = StageFlagsOf(binding),
+            .stageFlags = emulates_mesh ? EmulatedStageFlags(StageFlagsOf(binding))
+                                        : StageFlagsOf(binding),
             .pImmutableSamplers = nullptr,
         });
         total += std::max<u32>(binding.count, 1);
@@ -198,7 +214,8 @@ std::shared_ptr<const SharedPipelineLayout> PipelineCache::Impl::CreateLayoutObj
             descriptor_scratch.counts[section] += binding.count;
         }
     }
-    const bool push_descriptors = !bindings.empty() && CanUsePush(total);
+    // Compute and graphics share an emulated draw's set, which a push descriptor cannot do.
+    const bool push_descriptors = !bindings.empty() && !emulates_mesh && CanUsePush(total);
     const bool partially_bound =
         !bindings.empty() && !push_descriptors && device.IsDescriptorBindingPartiallyBoundSupported();
     u32 push_constant_size = 0;
@@ -216,6 +233,9 @@ std::shared_ptr<const SharedPipelineLayout> PipelineCache::Impl::CreateLayoutObj
                            can_template ? 1u : 0u,
                            static_cast<u32>(push_stages), push_constant_size,
                            static_cast<u32>(bindings.size())});
+    if (emulates_mesh) {
+        key.push_back(1);
+    }
     for (size_t i = 0; i < bindings.size(); ++i) {
         const auto& entry = bindings[i];
         key.insert(key.end(), {entry.binding, static_cast<u32>(entry.descriptorType),
@@ -274,9 +294,24 @@ std::shared_ptr<const SharedPipelineLayout> PipelineCache::Impl::CreateLayoutObj
         .offset = 0,
         .size = push_constant_size,
     };
-    const std::array<VkDescriptorSetLayout, 2> set_handles{
+    std::array<VkDescriptorSetLayout, MESH_EMULATION_SET + 1> set_handles{
         *out->set_layout, out->bindless_layout ? *out->bindless_layout : VK_NULL_HANDLE};
-    const u32 set_count = out->bindless_layout ? 2u : (set_handles[0] != VK_NULL_HANDLE ? 1u : 0u);
+    u32 set_count = out->bindless_layout ? 2u : (set_handles[0] != VK_NULL_HANDLE ? 1u : 0u);
+    if (emulates_mesh) {
+        out->empty_layout = device.GetLogical().CreateDescriptorSetLayout({
+            .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
+            .pNext = nullptr,
+            .flags = 0,
+            .bindingCount = 0,
+            .pBindings = nullptr,
+        });
+        out->mesh_emulation_layout = MakeMeshEmulationSetLayout(device);
+        for (VkDescriptorSetLayout& set : set_handles) {
+            set = set != VK_NULL_HANDLE ? set : *out->empty_layout;
+        }
+        set_handles[MESH_EMULATION_SET] = *out->mesh_emulation_layout;
+        set_count = static_cast<u32>(set_handles.size());
+    }
     out->layout = device.GetLogical().CreatePipelineLayout({
         .sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO,
         .pNext = nullptr,
@@ -392,6 +427,47 @@ void PipelineCache::Impl::FillStages(PipelineBase& pipeline,
     }
 }
 
+std::shared_ptr<const vk::Pipeline> PipelineCache::Impl::EmulatedMeshStage(
+    const Disk::ShaderRecord& record, VkPipelineLayout layout) {
+    const std::tuple key{record.id.lo, record.id.hi, layout};
+    {
+        std::scoped_lock lock{emulated_stages_mutex};
+        if (const auto it = emulated_stages.find(key); it != emulated_stages.end()) {
+            return it->second;
+        }
+    }
+    const auto shader_module = BuildShader(device, record.spirv);
+    const VkPipelineShaderStageRequiredSubgroupSizeCreateInfoEXT subgroup_size_ci{
+        .sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_REQUIRED_SUBGROUP_SIZE_CREATE_INFO_EXT,
+        .pNext = nullptr,
+        .requiredSubgroupSize = GuestWarpSize,
+    };
+    const bool guest_warp = record.layout.requires_guest_warp &&
+                            device.IsExtSubgroupSizeControlSupported() &&
+                            device.IsGuestWarpSizeSupported(VK_SHADER_STAGE_COMPUTE_BIT);
+    auto built = std::make_shared<const vk::Pipeline>(device.GetLogical().CreateComputePipeline(
+        {
+            .sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO,
+            .pNext = nullptr,
+            .flags = 0,
+            .stage{
+                .sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
+                .pNext = guest_warp ? &subgroup_size_ci : nullptr,
+                .flags = 0,
+                .stage = VK_SHADER_STAGE_COMPUTE_BIT,
+                .module = *shader_module,
+                .pName = "main",
+                .pSpecializationInfo = nullptr,
+            },
+            .layout = layout,
+            .basePipelineHandle = VK_NULL_HANDLE,
+            .basePipelineIndex = 0,
+        },
+        *vk_cache));
+    std::scoped_lock lock{emulated_stages_mutex};
+    return emulated_stages.try_emplace(key, std::move(built)).first->second;
+}
+
 std::shared_ptr<GraphicsPipeline> PipelineCache::Impl::AssembleGraphics(
     const GraphicsFixedState& state, const RenderPassKey& targets,
     const std::array<const StageArtifact*, GRAPHICS_STAGE_COUNT>& stages,
@@ -405,18 +481,21 @@ std::shared_ptr<GraphicsPipeline> PipelineCache::Impl::AssembleGraphics(
             ordered[i] = stages[PIPELINE_ORDER[i]];
         }
         const bool mesh = stages[STAGE_MESH] != nullptr;
-        if (mesh && !device.IsExtMeshShaderSupported()) {
+        const bool emulates_mesh = mesh && EmulatesMeshShaders(device);
+        if (mesh && !emulates_mesh && !device.IsExtMeshShaderSupported()) {
             NoteIssue("pipeline: task/mesh programs need VK_EXT_mesh_shader with task and mesh "
                       "shaders; their draws are skipped");
             return nullptr;
         }
         const VkShaderStageFlags push_stages =
-            mesh ? VkShaderStageFlags{VK_SHADER_STAGE_TASK_BIT_EXT | VK_SHADER_STAGE_MESH_BIT_EXT |
+            emulates_mesh ? VkShaderStageFlags{VK_SHADER_STAGE_COMPUTE_BIT |
+                                               VK_SHADER_STAGE_FRAGMENT_BIT}
+            : mesh ? VkShaderStageFlags{VK_SHADER_STAGE_TASK_BIT_EXT | VK_SHADER_STAGE_MESH_BIT_EXT |
                                       VK_SHADER_STAGE_FRAGMENT_BIT}
                  : VkShaderStageFlags{VK_SHADER_STAGE_ALL_GRAPHICS};
         pipeline->descriptors = MergeLayouts(ordered);
         const std::shared_ptr<const SharedPipelineLayout> layout =
-            CreateLayoutObjects(pipeline->descriptors, false, push_stages);
+            CreateLayoutObjects(pipeline->descriptors, false, push_stages, emulates_mesh);
         if (gpl_set) {
             CreateShaderSetObjects(*gpl_set, layout);
         }
@@ -431,6 +510,7 @@ std::shared_ptr<GraphicsPipeline> PipelineCache::Impl::AssembleGraphics(
             .requiredSubgroupSize = GuestWarpSize,
         };
         bool has_tessellation = false;
+        GraphicsFixedState emulated_state = state;
         for (const StageArtifact* stage : ordered) {
             if (stage == nullptr) {
                 continue;
@@ -440,6 +520,41 @@ std::shared_ptr<GraphicsPipeline> PipelineCache::Impl::AssembleGraphics(
             has_tessellation |=
                 record.stage == STAGE_TESS_CONTROL || record.stage == STAGE_TESS_EVAL;
             VkShaderModule module = VK_NULL_HANDLE;
+            if (emulates_mesh && record.stage != STAGE_FRAGMENT) {
+                if (!pipeline->mesh_emulation) {
+                    pipeline->mesh_emulation = std::make_unique<MeshEmulationPipelines>();
+                }
+                MeshEmulationPipelines& emulation = *pipeline->mesh_emulation;
+                (record.stage == STAGE_TASK ? emulation.task : emulation.mesh) =
+                    EmulatedMeshStage(record, *layout->layout);
+                emulation.writes_memory |=
+                    record.layout.stores_raw_global_memory ||
+                    std::ranges::any_of(
+                        record.layout.bindings,
+                        [](const VC::DescriptorBinding& binding) { return binding.is_written; });
+                if (record.stage == STAGE_TASK) {
+                    continue;
+                }
+                if (!record.mesh_emulation) {
+                    NoteIssue("pipeline: a mesh program was saved without its emulation");
+                    return nullptr;
+                }
+                emulation.payload_words = record.mesh_emulation->payload_words;
+                emulation.block_words = record.mesh_emulation->block_words;
+                emulation.group_vertices = record.mesh_emulation->group_vertices;
+                emulated_state.topology = EmulatedTopology(record.mesh_emulation->topology);
+                stage_infos.push_back({
+                    .sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
+                    .pNext = nullptr,
+                    .flags = 0,
+                    .stage = VK_SHADER_STAGE_VERTEX_BIT,
+                    .module = *modules.emplace_back(
+                        BuildShader(device, record.mesh_emulation->vertex_spirv)),
+                    .pName = "main",
+                    .pSpecializationInfo = nullptr,
+                });
+                continue;
+            }
             if (gpl_set) {
                 module = *gpl_set->modules[record.stage]->module;
             } else {
@@ -509,7 +624,7 @@ std::shared_ptr<GraphicsPipeline> PipelineCache::Impl::AssembleGraphics(
         DescribeGraphicsPipeline(
             device,
             GraphicsPipelineParams{
-                .state = &state,
+                .state = emulates_mesh ? &emulated_state : &state,
                 .targets = &targets,
                 .render_pass = pipeline->render_pass,
                 .layout = gpl_set ? *gpl_set->layout->layout : *layout->layout,
@@ -518,8 +633,8 @@ std::shared_ptr<GraphicsPipeline> PipelineCache::Impl::AssembleGraphics(
                 .attributes_read = pipeline->attributes_read,
                 .color_outputs_written = pipeline->color_outputs_written,
                 .has_tessellation = has_tessellation,
-                .mesh = mesh,
-                .vertex_input = vertex_input_mode,
+                .mesh = mesh && !emulates_mesh,
+                .vertex_input = mesh ? VertexInputMode::Static : vertex_input_mode,
                 .dynamic_fixed = pipeline->dynamic_fixed,
                 .dynamic_blend = pipeline->dynamic_blend,
                 .dynamic_alpha_to_coverage = pipeline->dynamic_alpha_to_coverage,

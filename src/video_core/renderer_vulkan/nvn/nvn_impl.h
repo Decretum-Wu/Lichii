@@ -43,6 +43,7 @@
 #include "video_core/renderer_vulkan/nvn/nvn_astc_gpu.h"
 #include "video_core/renderer_vulkan/nvn/nvn_bc_encode.h"
 #include "video_core/renderer_vulkan/nvn/nvn_scaled_copy.h"
+#include "video_core/renderer_vulkan/nvn/nvn_mesh_emulation.h"
 #include "video_core/renderer_vulkan/nvn/nvn_mesh_indirect.h"
 #include "video_core/renderer_vulkan/nvn/nvn_quad_indirect.h"
 #include "video_core/renderer_vulkan/nvn/nvn_untile_gpu.h"
@@ -1379,6 +1380,10 @@ struct Context::Impl {
     std::unique_ptr<MeshIndirectGpu> mesh_indirect;
     bool mesh_indirect_failed{false};
     [[nodiscard]] MeshIndirectGpu* MeshIndirect();
+    std::unique_ptr<MeshEmulation> mesh_emulation;
+    bool mesh_emulation_failed{false};
+    /// The task and mesh emulation, or null when it could not be created.
+    [[nodiscard]] MeshEmulation* MeshEmulator();
     std::unique_ptr<QuadIndirectGpu> quad_indirect;
     bool quad_indirect_failed{false};
     [[nodiscard]] QuadIndirectGpu* QuadIndirect();
@@ -1574,6 +1579,7 @@ struct Context::Impl {
             std::vector<VkSemaphore> wait_semaphores;
             std::vector<u64> wait_values;
             std::vector<VkPipelineStageFlags> wait_stages;
+            std::vector<VkCommandBuffer> earlier_cmds;
             VkCommandBuffer cmd{VK_NULL_HANDLE};
             u32 signal_count{0};
             u64 flight_seq{0};

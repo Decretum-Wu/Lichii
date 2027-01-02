@@ -126,6 +126,7 @@ struct RuntimeInfo {
     bool compute_global_load_output_parameters{};
 
     bool mesh_as_compute{};
+    u32 mesh_descriptor_set{};
     u32 mesh_output_binding{};
     u32 mesh_task_payload_binding{~0U};
     u32 mesh_task_offsets_binding{~0U};

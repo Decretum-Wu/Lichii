@@ -10,6 +10,7 @@
 #include <bitset>
 #include <chrono>
 #include <cstddef>
+#include <functional>
 #include <map>
 #include <optional>
 #include <memory>
@@ -25,6 +26,7 @@
 #include "common/container/unordered_map.h"
 #include "shader_recompiler/vtx/bindless_table.h"
 #include "video_core/renderer_vulkan/nvn/nvn_absent_shapes.h"
+#include "video_core/renderer_vulkan/nvn/nvn_mesh_emulation.h"
 #include "video_core/renderer_vulkan/nvn/nvn_pipeline_backlog.h"
 #include "video_core/renderer_vulkan/nvn/nvn_barrier_track.h"
 #include "video_core/renderer_vulkan/nvn/nvn_binding_repeats.h"
@@ -174,6 +176,18 @@ public:
     /// The open render condition applies only to draws recorded through HostGateDraw.
     [[nodiscard]] virtual bool HostGatesDraws() const {
         return false;
+    }
+    /// The word that is zero when the open condition fails, when HostGatesDraws.
+    [[nodiscard]] virtual std::optional<std::pair<VkBuffer, u64>> HostConditionPredicate() const {
+        return std::nullopt;
+    }
+    /// Starts a new command buffer, so that HostRecordEarlier can add work before what follows.
+    virtual bool HostSplitCommands() {
+        return false;
+    }
+    /// Records work that runs before the commands recorded since HostSplitCommands.
+    virtual void HostRecordEarlier(const std::function<void(vk::CommandBuffer)>& record) {
+        static_cast<void>(record);
     }
     virtual bool HostSuspendCondition() {
         return false;
@@ -448,6 +462,10 @@ private:
     void DrawIndexed(const VC::DrawIndexedPayload& p);
     void DrawMeshTasks(const VC::DrawMeshTasksPayload& p);
     void DrawMeshTasksIndirect(const VC::DrawMeshTasksPayload& p);
+    /// Draws a prepared draw of task and mesh programs that run as compute shaders.
+    void EmulateMeshTasks(std::optional<u32> groups,
+                          const std::optional<MeshEmulationDraw::Indirect>& indirect);
+    void RecordEmulatedMeshes();
     void SetProgram(const VC::BindProgramPayload& p);
 
     struct Shadow {
@@ -605,6 +623,7 @@ private:
     void FlushPendingClears(BreakCause cause);
     bool MaskedColorClear(const VC::ClearColorPayload& p, VkRect2D rect, bool gated);
     void ForgetPassState();
+    [[nodiscard]] bool HadMeshDraws(u64 views_hash) const;
     bool GatedClearInPass(VkRect2D rect, const VkClearColorValue& push, u32 color_mask,
                           VkImageAspectFlags aspects, u32 stencil_reference);
     bool DrawnDepthStencilClear(const VC::ClearDepthStencilPayload& p, VkImageAspectFlags aspects,
@@ -1094,6 +1113,15 @@ private:
     std::array<u64, BIND_STAGES> storage_gen{};
     std::array<u64, BIND_STAGES> handle_gen{};
     std::array<u64, 2> push_gen{};
+    std::shared_ptr<GraphicsPipeline> emulated_pipeline; ///< of the draw being recorded
+    std::shared_ptr<MeshEmulationArena> emulation_arena;
+    u64 emulation_arena_seq{};
+    std::vector<MeshEmulationDraw> emulated_draws; ///< of the open pass
+    VkDescriptorSet bound_main_set{VK_NULL_HANDLE};
+    bool split_next_pass{};
+    bool pass_split{}; ///< HostRecordEarlier runs before the open pass
+    std::unordered_map<u64, u64> mesh_passes; ///< target views to the frame of their last mesh draw
+    u64 pass_views_hash{};
     std::array<u32, 3> mesh_dims{};
     u32 mesh_first{};
     u64 mesh_draw_gen{};

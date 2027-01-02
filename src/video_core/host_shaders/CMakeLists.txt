@@ -166,6 +166,7 @@ if (LICHII_ENABLE_VTX_HLE)
         ${CMAKE_CURRENT_SOURCE_DIR}/nvn_alias_transfer.comp
         ${CMAKE_CURRENT_SOURCE_DIR}/nvn_bc_copy.comp
         ${CMAKE_CURRENT_SOURCE_DIR}/nvn_counter.comp
+        ${CMAKE_CURRENT_SOURCE_DIR}/nvn_mesh_distribute.comp
         ${CMAKE_CURRENT_SOURCE_DIR}/nvn_mesh_indirect.comp
         ${CMAKE_CURRENT_SOURCE_DIR}/nvn_mesh_indirect.frag
         ${CMAKE_CURRENT_SOURCE_DIR}/nvn_mesh_indirect.vert

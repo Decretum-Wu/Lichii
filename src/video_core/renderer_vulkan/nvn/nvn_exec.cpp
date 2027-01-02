@@ -508,6 +508,29 @@ public:
         }
         return impl.counters_engine->GateDraw(condition_slot, gated);
     }
+    std::optional<std::pair<VkBuffer, u64>> HostConditionPredicate() const override {
+        if (!HostGatesDraws()) {
+            return std::nullopt;
+        }
+        return impl.counters_engine->Predicate(condition_slot);
+    }
+    bool HostSplitCommands() override {
+        if (occlusion) {
+            return false;
+        }
+        Segment& segment = segments.back();
+        EndCommands(Cmd(), segment.raw);
+        segment.earlier.push_back(segment.raw);
+        segment.cmd = BeginCommands(segment.raw);
+        return true;
+    }
+    void HostRecordEarlier(const std::function<void(vk::CommandBuffer)>& record) override {
+        VkCommandBuffer raw{};
+        const vk::CommandBuffer cmd = BeginCommands(raw);
+        record(cmd);
+        EndCommands(cmd, raw);
+        segments.back().earlier.push_back(raw);
+    }
     bool HostGatesDraws() const override {
         return condition_open && impl.counters_engine->GatesDraws();
     }
@@ -778,6 +801,7 @@ public:
 
 private:
     struct Segment {
+        std::vector<VkCommandBuffer> earlier; ///< ended, submitted before raw
         VkCommandBuffer raw{};
         vk::CommandBuffer cmd;
         bool ended{};
@@ -800,6 +824,8 @@ private:
     }
 
     void BeginSegment(bool keep_shadows = false);
+    vk::CommandBuffer BeginCommands(VkCommandBuffer& raw);
+    void EndCommands(vk::CommandBuffer cmd, VkCommandBuffer raw);
     void EndSegment(bool flush_shadows = true);
     void Abort();
 
@@ -1067,18 +1093,32 @@ private:
     const char* current_overlap_caller{nullptr};
 };
 
-void Recorder::BeginSegment(bool keep_shadows) {
-    in_segment_end = false;
-    Segment segment;
-    segment.raw = impl.AcquireCommandBuffer();
-    flight.command_buffers.push_back(segment.raw);
-    segment.cmd = vk::CommandBuffer{segment.raw, command_dispatch};
-    segment.cmd.Begin({
+vk::CommandBuffer Recorder::BeginCommands(VkCommandBuffer& raw) {
+    raw = impl.AcquireCommandBuffer();
+    flight.command_buffers.push_back(raw);
+    const vk::CommandBuffer cmd{raw, command_dispatch};
+    cmd.Begin({
         .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
         .pNext = nullptr,
         .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT,
         .pInheritanceInfo = nullptr,
     });
+    return cmd;
+}
+
+void Recorder::EndCommands(vk::CommandBuffer cmd, VkCommandBuffer raw) {
+    if (impl.async_submit && CommandStream::Active() && &command_dispatch != &impl.dld) {
+        impl.DeferEndCommandBuffer(raw);
+    } else {
+        CommandStream::Drain();
+        cmd.End();
+    }
+}
+
+void Recorder::BeginSegment(bool keep_shadows) {
+    in_segment_end = false;
+    Segment segment;
+    segment.cmd = BeginCommands(segment.raw);
     for (const auto& [semaphore, value] : pending_waits) {
         segment.wait_semaphores.push_back(semaphore);
         segment.wait_values.push_back(value);
@@ -1141,12 +1181,7 @@ void Recorder::EndSegment(bool flush_shadows) {
     if (segment.has_gpu_span) {
         impl.counters_engine->EndGpuSpan(segment.cmd, *flight.gpu_spans);
     }
-    if (impl.async_submit && CommandStream::Active() && &command_dispatch != &impl.dld) {
-        impl.DeferEndCommandBuffer(segment.raw);
-    } else {
-        CommandStream::Drain();
-        segment.cmd.End();
-    }
+    EndCommands(segment.cmd, segment.raw);
     segment.ended = true;
     in_segment_end = false;
 }
@@ -8517,6 +8552,7 @@ void Recorder::SubmitSegments(std::span<const VkSemaphore> binary_signals) {
             entry.wait_semaphores = segment.wait_semaphores;
             entry.wait_values = segment.wait_values;
             entry.wait_stages.assign(segment.wait_semaphores.size(), ALL_STAGES);
+            entry.earlier_cmds = segment.earlier;
             entry.cmd = segment.raw;
             entry.flight_seq = flight.seq;
             entry.flight = &flight;
@@ -8549,6 +8585,7 @@ void Recorder::SubmitSegments(std::span<const VkSemaphore> binary_signals) {
         std::array<VkSemaphore, MaxSignals> signals;
         std::array<u64, MaxSignals> signal_values;
         std::vector<VkPipelineStageFlags> wait_stages;
+        std::vector<VkCommandBuffer> cmds;
     };
     std::vector<Info> infos(count);
     std::vector<VkSubmitInfo> submits(count);
@@ -8574,6 +8611,8 @@ void Recorder::SubmitSegments(std::span<const VkSemaphore> binary_signals) {
             }
         }
         info.wait_stages.assign(segment.wait_semaphores.size(), ALL_STAGES);
+        info.cmds = segment.earlier;
+        info.cmds.push_back(segment.raw);
         info.timeline = {
             .sType = VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO,
             .pNext = nullptr,
@@ -8588,8 +8627,8 @@ void Recorder::SubmitSegments(std::span<const VkSemaphore> binary_signals) {
             .waitSemaphoreCount = static_cast<u32>(segment.wait_semaphores.size()),
             .pWaitSemaphores = segment.wait_semaphores.data(),
             .pWaitDstStageMask = info.wait_stages.data(),
-            .commandBufferCount = 1,
-            .pCommandBuffers = &segment.raw,
+            .commandBufferCount = static_cast<u32>(info.cmds.size()),
+            .pCommandBuffers = info.cmds.data(),
             .signalSemaphoreCount = signal_count,
             .pSignalSemaphores = info.signals.data(),
         };
@@ -8981,13 +9020,22 @@ void Context::Impl::PrepareSubmitJob(SubmitJob& job) {
         return;
     }
     auto& entries = job.entries;
-    job.cmds.reserve(entries.size());
+    const auto add_cmds = [&job](const SubmitBatch::Entry& entry) {
+        job.cmds.insert(job.cmds.end(), entry.earlier_cmds.begin(), entry.earlier_cmds.end());
+        job.cmds.push_back(entry.cmd);
+    };
+    size_t cmd_count = entries.size();
+    for (const SubmitBatch::Entry& entry : entries) {
+        cmd_count += entry.earlier_cmds.size();
+    }
+    job.cmds.reserve(cmd_count);
     job.submits.reserve(entries.size());
     const auto [sparse_wait, sparse_value] = SparseSubmitWait();
     size_t first = 0;
     while (first < entries.size()) {
         size_t last = first;
-        job.cmds.push_back(entries[first].cmd);
+        const size_t first_cmd = job.cmds.size();
+        add_cmds(entries[first]);
         while (last + 1 < entries.size()) {
             const SubmitBatch::Entry& prev = entries[last];
             const SubmitBatch::Entry& next = entries[last + 1];
@@ -8995,7 +9043,7 @@ void Context::Impl::PrepareSubmitJob(SubmitJob& job) {
                 next.wait_semaphores.empty() &&
                 next.queue_signal_value >= prev.queue_signal_value) {
                 ++last;
-                job.cmds.push_back(next.cmd);
+                add_cmds(next);
             } else {
                 break;
             }
@@ -9021,8 +9069,8 @@ void Context::Impl::PrepareSubmitJob(SubmitJob& job) {
             .waitSemaphoreCount = static_cast<u32>(head.wait_semaphores.size()),
             .pWaitSemaphores = head.wait_semaphores.data(),
             .pWaitDstStageMask = head.wait_stages.data(),
-            .commandBufferCount = static_cast<u32>(last - first + 1),
-            .pCommandBuffers = &job.cmds[first],
+            .commandBufferCount = static_cast<u32>(job.cmds.size() - first_cmd),
+            .pCommandBuffers = &job.cmds[first_cmd],
             .signalSemaphoreCount = tail.signal_count,
             .pSignalSemaphores = tail.signals.data(),
         });

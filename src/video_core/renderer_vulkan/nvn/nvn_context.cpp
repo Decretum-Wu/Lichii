@@ -1335,6 +1335,19 @@ MeshIndirectGpu* Context::Impl::MeshIndirect() {
     return mesh_indirect.get();
 }
 
+MeshEmulation* Context::Impl::MeshEmulator() {
+    if (!mesh_emulation && !mesh_emulation_failed) {
+        try {
+            mesh_emulation = std::make_unique<MeshEmulation>(device, *allocator);
+        } catch (const std::exception& exception) {
+            mesh_emulation_failed = true;
+            LOG_ERROR(Render_Vulkan, "[nvn] mesh shader emulation unavailable: {}",
+                      exception.what());
+        }
+    }
+    return mesh_emulation.get();
+}
+
 QuadIndirectGpu* Context::Impl::QuadIndirect() {
     if (!quad_indirect && !quad_indirect_failed) {
         if (!QuadIndirectGpu::Supported(device)) {

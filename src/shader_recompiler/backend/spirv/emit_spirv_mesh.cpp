@@ -549,7 +549,7 @@ void EmitMeshEpilogue(EmitContext& ctx) {
 /// moved outside the clip volume and culled with a negative ClipDistance.
 std::vector<u32> EmitMeshEmulationVertex(const Profile& profile, const MeshInfo& mesh, u32 binding,
                                          u32 args_binding, bool convert_depth, float point_size,
-                                         u32 primitive_id_location) {
+                                         u32 primitive_id_location, u32 descriptor_set) {
     Sirit::Module module{profile.supported_spirv};
     module.AddCapability(spv::Capability::Shader);
     module.SetMemoryModel(spv::AddressingModel::Logical, spv::MemoryModel::GLSL450);
@@ -578,7 +578,7 @@ std::vector<u32> EmitMeshEmulationVertex(const Profile& profile, const MeshInfo&
         module.TypePointer(spv::StorageClass::StorageBuffer, struct_type),
         spv::StorageClass::StorageBuffer)};
     module.Decorate(buffer, spv::Decoration::Binding, binding);
-    module.Decorate(buffer, spv::Decoration::DescriptorSet, 0U);
+    module.Decorate(buffer, spv::Decoration::DescriptorSet, descriptor_set);
     module.Name(buffer, "mesh_emulation_output");
     const Id buffer_u32{module.TypePointer(spv::StorageClass::StorageBuffer, u32_type)};
     Id args{};
@@ -587,7 +587,7 @@ std::vector<u32> EmitMeshEmulationVertex(const Profile& profile, const MeshInfo&
             module.TypePointer(spv::StorageClass::StorageBuffer, struct_type),
             spv::StorageClass::StorageBuffer);
         module.Decorate(args, spv::Decoration::Binding, args_binding);
-        module.Decorate(args, spv::Decoration::DescriptorSet, 0U);
+        module.Decorate(args, spv::Decoration::DescriptorSet, descriptor_set);
         module.Name(args, "mesh_emulation_task_args");
     }
 

@@ -268,6 +268,8 @@ struct PipelineLogInfo {
 
 struct SharedPipelineLayout {
     vk::DescriptorSetLayout set_layout;
+    vk::DescriptorSetLayout empty_layout;
+    vk::DescriptorSetLayout mesh_emulation_layout;
     vk::DescriptorSetLayout bindless_layout;
     vk::PipelineLayout layout;
     vk::DescriptorUpdateTemplate update_template;
@@ -302,7 +304,18 @@ struct PipelineBase {
     [[nodiscard]] bool QueriesMatch(const TextureOracle& oracle) const;
 };
 
+/// Task and mesh programs as compute shaders, for devices without VK_EXT_mesh_shader.
+struct MeshEmulationPipelines {
+    std::shared_ptr<const vk::Pipeline> task;
+    std::shared_ptr<const vk::Pipeline> mesh;
+    u32 payload_words{};
+    u32 block_words{};
+    u32 group_vertices{};
+    bool writes_memory{};
+};
+
 struct GraphicsPipeline : PipelineBase {
+    std::unique_ptr<MeshEmulationPipelines> mesh_emulation;
     VkRenderPass render_pass{VK_NULL_HANDLE};
     u32 viewport_count{1};
     u32 attributes_read{};

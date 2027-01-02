@@ -9,6 +9,7 @@
 #include <filesystem>
 #include <fstream>
 #include <functional>
+#include <optional>
 #include <span>
 #include <stop_token>
 #include <string>
@@ -64,6 +65,16 @@ struct Header {
 
 inline constexpr u32 SHADER_STORES_VIEWPORT_INDEX = 1u << 0;
 
+/// A mesh program emitted for the emulation: the vertex shader that draws its output and what the
+/// distribution pass needs to know about it.
+struct MeshEmulationRecord {
+    std::vector<u32> vertex_spirv;
+    u32 topology{};
+    u32 payload_words{};
+    u32 block_words{};
+    u32 group_vertices{};
+};
+
 struct ShaderRecord {
     ContentId id;
     u32 stage{};
@@ -79,6 +90,7 @@ struct ShaderRecord {
     std::vector<u32> spirv;
     VC::DescriptorLayout layout;
     std::vector<TextureQuery> queries;
+    std::optional<MeshEmulationRecord> mesh_emulation;
 };
 
 struct GraphicsPipelineRecord {

@@ -2672,7 +2672,7 @@ void EmitContext::DefineInputs(const IR::Program& program) {
     } else if (loads[IR::Attribute::BaseVertex]) {
         base_vertex = DefineInput(*this, U32[1], true, spv::BuiltIn::BaseVertex);
     }
-    if (loads[IR::Attribute::DrawID]) {
+    if (loads[IR::Attribute::DrawID] && !runtime_info.mesh_as_compute) {
         draw_index = DefineInput(*this, U32[1], true, spv::BuiltIn::DrawIndex);
     }
     if (loads[IR::Attribute::FrontFace]) {
@@ -2910,7 +2910,7 @@ void EmitContext::DefineMeshEmulationOutput() {
     const auto define = [&](u32 binding, std::string_view name) {
         const Id buffer{AddGlobalVariable(struct_pointer, spv::StorageClass::StorageBuffer)};
         Decorate(buffer, spv::Decoration::Binding, binding);
-        Decorate(buffer, spv::Decoration::DescriptorSet, 0U);
+        Decorate(buffer, spv::Decoration::DescriptorSet, runtime_info.mesh_descriptor_set);
         Name(buffer, name);
         if (profile.supported_spirv >= 0x00010400) {
             interfaces.push_back(buffer);
@@ -2927,11 +2927,13 @@ void EmitContext::DefineMeshEmulationOutput() {
         return;
     }
     mesh_output_buffer = define(runtime_info.mesh_output_binding, "mesh_emulation_output");
+    if (runtime_info.mesh_task_args_binding != ~0U) {
+        mesh_task_args_buffer =
+            define(runtime_info.mesh_task_args_binding, "mesh_emulation_task_args");
+    }
     if (has_task) {
         mesh_task_offsets_buffer =
             define(runtime_info.mesh_task_offsets_binding, "mesh_emulation_task_offsets");
-        mesh_task_args_buffer =
-            define(runtime_info.mesh_task_args_binding, "mesh_emulation_task_args");
         mesh_group_index = AddGlobalVariable(TypePointer(spv::StorageClass::Private, U32[1]),
                                              spv::StorageClass::Private);
         Name(mesh_group_index, "mesh_group_index");

@@ -348,6 +348,9 @@ public:
     void BeginConditional(vk::CommandBuffer cmd, u32 slot_offset) const;
     void EndConditional(vk::CommandBuffer cmd) const;
 
+    /// The word of a condition's slot that is zero when the condition fails.
+    [[nodiscard]] std::pair<VkBuffer, u64> Predicate(u32 slot_offset) const noexcept;
+
     /// Without VK_EXT_conditional_rendering: the indirect command that draws `draw` only when the
     /// condition in `slot_offset` holds. Empty when the draw can be recorded directly.
     [[nodiscard]] std::optional<std::pair<VkBuffer, u64>> GateDraw(u32 slot_offset,

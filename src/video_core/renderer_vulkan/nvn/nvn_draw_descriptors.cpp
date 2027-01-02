@@ -3121,6 +3121,7 @@ bool DrawContext::PushPlan(PipelineBase& pipe, DrawPlan& plan, VkPipelineBindPoi
              std::memcmp(cache_slot->buffers.data(), scratch_buffers.data(),
                          scratch_buffers.size() * sizeof(VkDescriptorBufferInfo)) == 0) &&
             cache_slot->images == scratch_image_sigs) {
+            bound_main_set = cache_slot->set;
             cmd.BindDescriptorSets(bind_point, pipe.layout, 0, std::span{&cache_slot->set, 1}, {});
             return true;
         }
@@ -3150,6 +3151,7 @@ bool DrawContext::PushPlan(PipelineBase& pipe, DrawPlan& plan, VkPipelineBindPoi
         cache_slot->buffers = scratch_buffers;
         cache_slot->images = scratch_image_sigs;
     }
+    bound_main_set = set;
     cmd.BindDescriptorSets(bind_point, pipe.layout, 0, std::span{&set, 1}, {});
     return true;
 }

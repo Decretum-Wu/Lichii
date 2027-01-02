@@ -21,6 +21,7 @@
 #include "video_core/native_tensor_programs.h"
 #include "video_core/nvn/state_layouts.h"
 #include "video_core/renderer_vulkan/nvn/nvn_debug.h"
+#include "video_core/renderer_vulkan/nvn/nvn_mesh_emulation.h"
 #include "video_core/renderer_vulkan/nvn/nvn_pipeline_disk.h"
 #include "video_core/renderer_vulkan/nvn/nvn_pipeline_state.h"
 #include "video_core/renderer_vulkan/nvn/nvn_viewport.h"
@@ -1016,6 +1017,7 @@ VtxShader::Profile MakeProfile(const Device& device) {
     const auto subgroup_stage_bit{[subgroup_stages](VkShaderStageFlags flag, VtxShader::Stage stage) {
         return (subgroup_stages & flag) != 0 ? (1u << static_cast<u32>(stage)) : 0u;
     }};
+    const bool emulates_mesh{EmulatesMeshShaders(device)};
     u32 supported_subgroup_stages{
         subgroup_stage_bit(VK_SHADER_STAGE_VERTEX_BIT, VtxShader::Stage::VertexA) |
         subgroup_stage_bit(VK_SHADER_STAGE_VERTEX_BIT, VtxShader::Stage::VertexB) |
@@ -1026,8 +1028,12 @@ VtxShader::Profile MakeProfile(const Device& device) {
         subgroup_stage_bit(VK_SHADER_STAGE_GEOMETRY_BIT, VtxShader::Stage::Geometry) |
         subgroup_stage_bit(VK_SHADER_STAGE_FRAGMENT_BIT, VtxShader::Stage::Fragment) |
         subgroup_stage_bit(VK_SHADER_STAGE_COMPUTE_BIT, VtxShader::Stage::Compute) |
-        subgroup_stage_bit(VK_SHADER_STAGE_TASK_BIT_EXT, VtxShader::Stage::Task) |
-        subgroup_stage_bit(VK_SHADER_STAGE_MESH_BIT_EXT, VtxShader::Stage::Mesh)};
+        subgroup_stage_bit(emulates_mesh ? VK_SHADER_STAGE_COMPUTE_BIT
+                                         : VK_SHADER_STAGE_TASK_BIT_EXT,
+                           VtxShader::Stage::Task) |
+        subgroup_stage_bit(emulates_mesh ? VK_SHADER_STAGE_COMPUTE_BIT
+                                         : VK_SHADER_STAGE_MESH_BIT_EXT,
+                           VtxShader::Stage::Mesh)};
     if (driver_id == VK_DRIVER_ID_MESA_TURNIP) {
         supported_subgroup_stages &= ~(1u << static_cast<u32>(VtxShader::Stage::Geometry));
     }

@@ -396,6 +396,10 @@ void CounterEngine::BeginConditional(vk::CommandBuffer cmd, u32 slot_offset) con
     cmd.BeginConditionalRenderingEXT(info);
 }
 
+std::pair<VkBuffer, u64> CounterEngine::Predicate(u32 slot_offset) const noexcept {
+    return {*scratch, slot_offset + SLOT_PREDICATE};
+}
+
 void CounterEngine::EndConditional(vk::CommandBuffer cmd) const {
     if (gate_draws) {
         return;

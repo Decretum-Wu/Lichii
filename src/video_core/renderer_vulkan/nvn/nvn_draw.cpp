@@ -135,6 +135,9 @@ void DrawContext::BeginSubmission(DrawHost& host_, const VC::Submission& submiss
     compute_thread_group = {};
     last_framebuffer.handle = VK_NULL_HANDLE;
     pass_key_valid = false;
+    if (emulation_arena_seq != host->HostFlight().seq) {
+        emulation_arena.reset();
+    }
     resources.RefreshSamplerSetting();
 
     const u64 frame = impl.stats.presents.load(std::memory_order_relaxed) + 1;
@@ -1480,6 +1483,10 @@ bool DrawContext::BeginPass(bool read_only_depth) {
             .clearValueCount = clear_mask != 0 ? attachment_count : 0u,
             .pClearValues = clear_mask != 0 ? clear_values.data() : nullptr,
         };
+        pass_views_hash = Common::CityHash64(reinterpret_cast<const char*>(views.data()),
+                                             sizeof(views));
+        pass_split = (std::exchange(split_next_pass, false) || HadMeshDraws(pass_views_hash)) &&
+                     host->HostSplitCommands();
         if (impl.gpu_profiler) {
             ProfBeginPass(key, extent, layers, samples);
         }
@@ -1551,6 +1558,16 @@ bool DrawContext::BeginPass(bool read_only_depth) {
     return true;
 }
 
+bool DrawContext::HadMeshDraws(u64 views_hash) const {
+    if (mesh_passes.empty()) {
+        return false;
+    }
+    constexpr u64 RECENT_FRAMES = 60;
+    const auto it = mesh_passes.find(views_hash);
+    return it != mesh_passes.end() &&
+           it->second + RECENT_FRAMES >= impl.stats.presents.load(std::memory_order_relaxed);
+}
+
 void DrawContext::ForgetPassState() {
     dynamic_dirty |= DIRTY_VIEWPORT | DIRTY_SCISSOR;
     bound_pipeline = VK_NULL_HANDLE;
@@ -1579,6 +1596,7 @@ void DrawContext::EndPass(BreakCause cause) {
         }
         host->HostPassEnding();
         host->HostCmd().EndRenderPass();
+        RecordEmulatedMeshes();
         if (prof) {
             ProfAfterEndPass(*prof);
         }
@@ -3826,6 +3844,13 @@ bool DrawContext::PrepareDraw(u32 mode, u32 element_count, const IndexRange* ind
         if (pass_open && pass_read_only_depth != plan.read_only_depth) {
             EndPass(BreakCause::LayoutChange);
         }
+        if (const auto& emulation = active->mesh_emulation) {
+            if (pass_open && (!pass_split || emulation->writes_memory)) {
+                EndPass(BreakCause::MeshIndirectConvert);
+            }
+            split_next_pass = true;
+            emulated_pipeline = active;
+        }
         const bool ready = PrepareOutsidePass(plan) && BeginPass(plan.read_only_depth);
         if (suspended) {
             host->HostResumeCondition();
@@ -3834,6 +3859,12 @@ bool DrawContext::PrepareDraw(u32 mode, u32 element_count, const IndexRange* ind
             ++counters.draws_skipped;
             return false;
         }
+    }
+    split_next_pass = false;
+    if (active->mesh_emulation && !pass_split) {
+        ++counters.draws_skipped;
+        host->HostUnsupported("DrawMeshTasks", "no room for the emulation before the render pass");
+        return false;
     }
     host->HostBeforeDraw();
     const bool use_staged = !staged_vertex.empty() && !pass_shader_writes;

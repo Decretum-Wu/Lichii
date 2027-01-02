@@ -438,6 +438,39 @@ void DrawContext::DrawMeshTasksIndirect(const VC::DrawMeshTasksPayload& p) {
         host->HostFailed(call.op, "no arena space for the mesh indirect bank");
         return;
     }
+    if (EmulatesMeshShaders(impl.device)) {
+        if (counted || call.max_draws != 1) {
+            ++counters.draws_skipped;
+            host->HostUnsupported(call.op, "mesh emulation of more than one indirect draw");
+            return;
+        }
+        if (!host->HostBeginRenderCondition()) {
+            return;
+        }
+        mesh_indirect_bank = bank;
+        mesh_indirect_bank_cpu = bank_cpu;
+        mesh_indirect_dimensions = p.dims;
+        PreparedDraw prepared;
+        HostIndex host_index;
+        if (PrepareDraw(MESH_DRAW_MODE, 0, nullptr, prepared, host_index)) {
+            EmulateMeshTasks(std::nullopt,
+                             MeshEmulationDraw::Indirect{
+                                 .source = args.buffer,
+                                 .source_offset = args.offset,
+                                 .stride = call.stride,
+                                 .dimensions = p.dims,
+                                 .parameters = bank.buffer,
+                                 .parameters_offset = bank.offset + VC::DriverMeshIndirectTable,
+                             });
+            NoteIndirectReads(&args, args_size, nullptr);
+            impl.stats.indirect_draws.fetch_add(1, std::memory_order_relaxed);
+        }
+        mesh_indirect_bank = {};
+        mesh_indirect_bank_cpu = nullptr;
+        mesh_indirect_dimensions = 0;
+        host->HostEndRenderCondition();
+        return;
+    }
     const auto& limits = impl.device.MeshShaderProperties();
     const auto program = impl.programs.find(stages[STAGE_TASK].program_serial);
     const bool task = program != impl.programs.end() &&

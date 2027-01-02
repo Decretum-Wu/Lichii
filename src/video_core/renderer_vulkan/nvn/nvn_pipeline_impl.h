@@ -406,8 +406,15 @@ struct PipelineCache::Impl {
                                         const VC::TessellationMode* tessellation, bool has_task);
 
     bool CanUsePush(u32 descriptor_count) const;
+    /// A task or mesh program's compute pipeline, shared by the graphics pipelines that use it.
+    std::shared_ptr<const vk::Pipeline> EmulatedMeshStage(const Disk::ShaderRecord& record,
+                                                          VkPipelineLayout layout);
+    std::mutex emulated_stages_mutex;
+    std::map<std::tuple<u64, u64, VkPipelineLayout>, std::shared_ptr<const vk::Pipeline>>
+        emulated_stages;
     std::shared_ptr<const SharedPipelineLayout> CreateLayoutObjects(
-        const VC::DescriptorLayout& descriptors, bool is_compute, VkShaderStageFlags push_stages);
+        const VC::DescriptorLayout& descriptors, bool is_compute, VkShaderStageFlags push_stages,
+        bool emulates_mesh = false);
     VC::DescriptorLayout MergeLayouts(std::span<const StageArtifact* const> stages);
     struct ShaderSet;
     enum class Assembly { Live, Preload, WarmParts, LinkReady, ProbeReady };
