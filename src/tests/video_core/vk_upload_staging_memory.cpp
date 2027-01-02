@@ -166,6 +166,8 @@ std::atomic<VkResult> fxaa_failure{};
 std::atomic<u32> fxaa_requests{};
 // And the images a multisampled one is copied through. Not the sparse ones: those need no memory.
 std::atomic<bool> no_msaa_scratch{};
+// Or render passes can't be made, and this is why.
+std::atomic<VkResult> render_pass_failure{};
 PFN_vkGetDeviceProcAddr get_device_proc_addr{};
 PFN_vkAllocateMemory allocate_memory{};
 // Image views destroyed: a decode image's go with it.
@@ -173,6 +175,8 @@ std::atomic<u32> views_destroyed{};
 PFN_vkCreateBuffer create_buffer{};
 PFN_vkDestroyBuffer destroy_buffer{};
 PFN_vkCreateImage create_image{};
+PFN_vkCreateRenderPass create_render_pass{};
+PFN_vkCreateRenderPass2 create_render_pass2{};
 PFN_vkDestroyImageView destroy_image_view{};
 PFN_vkCmdPipelineBarrier pipeline_barrier{};
 PFN_vkCmdCopyBufferToImage copy_buffer_to_image{};
@@ -245,6 +249,27 @@ VKAPI_ATTR VkResult VKAPI_CALL CreateImage(VkDevice device, const VkImageCreateI
         return VK_ERROR_OUT_OF_DEVICE_MEMORY;
     }
     return create_image(device, info, callbacks, image);
+}
+
+VKAPI_ATTR VkResult VKAPI_CALL CreateRenderPass(VkDevice device, const VkRenderPassCreateInfo* info,
+                                                const VkAllocationCallbacks* callbacks,
+                                                VkRenderPass* render_pass) {
+    if (render_pass_failure != VK_SUCCESS) {
+        ++refusals;
+        return render_pass_failure;
+    }
+    return create_render_pass(device, info, callbacks, render_pass);
+}
+
+VKAPI_ATTR VkResult VKAPI_CALL CreateRenderPass2(VkDevice device,
+                                                 const VkRenderPassCreateInfo2* info,
+                                                 const VkAllocationCallbacks* callbacks,
+                                                 VkRenderPass* render_pass) {
+    if (render_pass_failure != VK_SUCCESS) {
+        ++refusals;
+        return render_pass_failure;
+    }
+    return create_render_pass2(device, info, callbacks, render_pass);
 }
 
 VKAPI_ATTR void VKAPI_CALL DestroyImageView(VkDevice device, VkImageView view,
@@ -324,6 +349,15 @@ VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL GetDeviceProcAddr(VkDevice device, cons
         create_image = reinterpret_cast<PFN_vkCreateImage>(function);
         return reinterpret_cast<PFN_vkVoidFunction>(&CreateImage);
     }
+    if (std::strcmp(name, "vkCreateRenderPass") == 0) {
+        create_render_pass = reinterpret_cast<PFN_vkCreateRenderPass>(function);
+        return reinterpret_cast<PFN_vkVoidFunction>(&CreateRenderPass);
+    }
+    if (function != nullptr && (std::strcmp(name, "vkCreateRenderPass2") == 0 ||
+                                std::strcmp(name, "vkCreateRenderPass2KHR") == 0)) {
+        create_render_pass2 = reinterpret_cast<PFN_vkCreateRenderPass2>(function);
+        return reinterpret_cast<PFN_vkVoidFunction>(&CreateRenderPass2);
+    }
     if (std::strcmp(name, "vkDestroyImageView") == 0) {
         destroy_image_view = reinterpret_cast<PFN_vkDestroyImageView>(function);
         return reinterpret_cast<PFN_vkVoidFunction>(&DestroyImageView);
@@ -371,6 +405,7 @@ struct Harness {
         fxaa_failure = VK_SUCCESS;
         fxaa_requests = 0;
         no_msaa_scratch = false;
+        render_pass_failure = VK_SUCCESS;
         watch = {};
     }
 
@@ -1443,6 +1478,23 @@ TEST_CASE("A multisampled upload without memory to copy it in is tried again",
     if (!scaled) {
         CHECK(drawn->GuestHolds(NewWord));
     }
+}
+
+TEST_CASE("A render pass that the driver refuses is asked for again",
+          "[video_core][vulkan][upload_refused]") {
+    const auto h = std::make_unique<Harness>();
+    Vulkan::RenderPassKey key{};
+    key.color_formats.fill(VideoCore::Surface::PixelFormat::Invalid);
+    key.color_formats[0] = VideoCore::Surface::PixelFormat::A8B8G8R8_UNORM;
+    key.depth_format = VideoCore::Surface::PixelFormat::Invalid;
+    key.samples = VK_SAMPLE_COUNT_1_BIT;
+    render_pass_failure = VK_ERROR_OUT_OF_DEVICE_MEMORY;
+    CHECK_THROWS_AS(h->render_passes->Get(key), Vulkan::vk::Exception);
+    CHECK_THROWS_AS(h->render_passes->Get(key), Vulkan::vk::Exception);
+    render_pass_failure = VK_SUCCESS;
+    const VkRenderPass made = h->render_passes->Get(key);
+    CHECK(made != VK_NULL_HANDLE);
+    CHECK(h->render_passes->Get(key) == made);
 }
 
 TEST_CASE("A DMA copy into a multisampled image without memory is left to the engine",

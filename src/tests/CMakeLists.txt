@@ -80,6 +80,7 @@ add_executable(tests
     core/general_channel.cpp
     core/hle_reply_address.cpp
     core/home_menu.cpp
+    core/vsync_manager.cpp
     core/window_system.cpp
     core/applet_system_data.cpp
     core/applet_window_replies.cpp
@@ -485,6 +486,7 @@ add_executable(tests
     core/core_timing.cpp
     core/host_wait_margin.cpp
     core/local_redirect.cpp
+    core/bcat_suspend_delivery.cpp
     core/nextendo_bcat.cpp
     core/nextendo_redirect.cpp
     core/filesystem_full_disk.cpp
