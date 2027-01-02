@@ -14,6 +14,7 @@
 
 #include "common/cityhash.h"
 #include "common/diag_request.h"
+#include "common/alignment.h"
 #include "common/host_memory.h"
 #include "common/settings.h"
 
@@ -443,6 +444,27 @@ std::optional<Context::Impl::ChunkWindow> Context::Impl::ImportWindow(u64 addres
     return ChunkWindow{base - static_cast<std::ptrdiff_t>(pool_begin - low), low, high - low};
 }
 
+/// Host pages larger than the guest's: most pools start inside a host page, so the import covers
+/// aligned windows of the host backing and the pool is a range of one. Chunks are never released,
+/// and a pool across two windows gets a chunk spanning both.
+std::optional<Context::Impl::ChunkWindow> Context::Impl::HostImportWindow(u64 size,
+                                                                          u8* host) const {
+    constexpr u64 ChunkSize = u64{16} << 20;
+    VC::GuestMemory* const memory = guest.load(std::memory_order_acquire);
+    Common::HostMemory* const backing = memory ? memory->HostMemoryBacking() : nullptr;
+    if (backing == nullptr || host < backing->BackingBasePointer()) {
+        return std::nullopt;
+    }
+    const u64 offset = static_cast<u64>(host - backing->BackingBasePointer());
+    const u64 total = Common::AlignDown(backing->BackingSize(), importer->Alignment());
+    if (offset >= total || size > total - offset) {
+        return std::nullopt;
+    }
+    const u64 low = Common::AlignDown(offset, ChunkSize);
+    const u64 high = (std::min)(Common::AlignUp(offset + size, ChunkSize), total);
+    return ChunkWindow{backing->BackingBasePointer() + low, 0, high - low};
+}
+
 VkResult Context::Impl::ImportPoolBuffer(Pool& pool, u8* host, std::string& error) {
     const u64 address = pool.address;
     const u64 size = pool.size;
@@ -467,8 +489,10 @@ VkResult Context::Impl::ImportPoolBuffer(Pool& pool, u8* host, std::string& erro
         }
         return result;
     };
-    if (!guest.load(std::memory_order_acquire) ||
-        (reinterpret_cast<uintptr_t>(host) - address) % importer->Alignment() != 0) {
+    const bool host_window = HostImportWindows();
+    if (!host_window &&
+        (!guest.load(std::memory_order_acquire) ||
+         (reinterpret_cast<uintptr_t>(host) - address) % importer->Alignment() != 0)) {
         return per_pool_import();
     }
     std::shared_ptr<ImportedChunk> chunk;
@@ -479,7 +503,8 @@ VkResult Context::Impl::ImportPoolBuffer(Pool& pool, u8* host, std::string& erro
         }
     }
     if (!chunk) {
-        const std::optional<ChunkWindow> window = ImportWindow(address, size, host);
+        const std::optional<ChunkWindow> window =
+            host_window ? HostImportWindow(size, host) : ImportWindow(address, size, host);
         if (!window) {
             return per_pool_import();
         }
@@ -496,6 +521,7 @@ VkResult Context::Impl::ImportPoolBuffer(Pool& pool, u8* host, std::string& erro
                                             std::chrono::steady_clock::now() - t)
                                             .count());
         imported->guest_base = low;
+        imported->host_window = host_window;
         chunk_imports.fetch_add(1, std::memory_order_relaxed);
         chunk_import_ns.fetch_add(ns, std::memory_order_relaxed);
         chunk_import_bytes.fetch_add(high - low, std::memory_order_relaxed);
@@ -516,13 +542,18 @@ VkResult Context::Impl::ImportPoolBuffer(Pool& pool, u8* host, std::string& erro
         import_chunks.push_back(chunk);
         import_chunks_live.fetch_add(1, std::memory_order_relaxed);
         import_chunks_live_bytes.fetch_add(high - low, std::memory_order_relaxed);
-        NoteImportedGuestRange(low, high - low);
+        if (!host_window) {
+            NoteImportedGuestRange(low, high - low);
+        }
     }
     const VkResult result = importer->CreateBufferInChunk(
         *chunk, static_cast<u64>(host - chunk->host), size, pool_usage,
         pool.imported.buffer, error);
     if (result != VK_SUCCESS) {
         return per_pool_import();
+    }
+    if (host_window && !OverlapsImportedGuestRange(address, size)) {
+        NoteImportedGuestRange(address, size);
     }
     pool.imported.size = size;
     pool.chunk = std::move(chunk);
@@ -638,7 +669,8 @@ void Context::Impl::BackingMain() {
         if (!(pool->flags & PoolFlag::CpuNoAccess) && HostImportEnabled()) {
             u8* const host = const_cast<u8*>(GuestPointer(pool->address, pool->size));
             if (const auto window = (host && !InImportedChunk(host, pool->size))
-                                        ? ImportWindow(pool->address, pool->size, host)
+                                        ? (HostImportWindows() ? HostImportWindow(pool->size, host)
+                                                                : ImportWindow(pool->address, pool->size, host))
                                         : std::nullopt) {
                 lock.unlock();
                 HostImporter::MakeResident(window->host, window->size);
@@ -1520,7 +1552,8 @@ const Context::Impl::RawGlobalTable& Context::Impl::RawGlobalMemoryTable() {
         return DeferDirectPoolBacking(pool.flags, pool.size, host_import_available);
     };
     const auto has_own_buffer = [](const Pool& pool) {
-        return (pool.backing == Pool::Backing::Imported && !pool.chunk) ||
+        return (pool.backing == Pool::Backing::Imported &&
+                (!pool.chunk || pool.chunk->host_window)) ||
                pool.backing == Pool::Backing::DeviceLocal;
     };
 
@@ -1540,7 +1573,8 @@ const Context::Impl::RawGlobalTable& Context::Impl::RawGlobalMemoryTable() {
             }
             if (!(pool->flags & PoolFlag::CpuNoAccess)) {
                 const u8* host = GuestPointer(pool->address, pool->size);
-                if (host != nullptr && InImportedChunk(host, pool->size)) {
+                if (host != nullptr && !HostImportWindows() &&
+                    InImportedChunk(host, pool->size)) {
                     ++covered_by_chunk;
                     continue;
                 }
@@ -1706,6 +1740,9 @@ const Context::Impl::RawGlobalTable& Context::Impl::RawGlobalMemoryTable() {
     }
     u64 chunk_ranges = 0;
     for (const auto& chunk : import_chunks) {
+        if (chunk->host_window) {
+            continue;
+        }
         if (!chunk->address_buffer) {
             std::string error;
             if (importer->CreateBufferInChunk(*chunk, 0, chunk->size, pool_usage,

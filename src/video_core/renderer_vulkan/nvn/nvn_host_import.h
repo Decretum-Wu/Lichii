@@ -44,6 +44,9 @@ struct ImportedChunk {
     u32 memory_type_bits{};
     u32 type_index{};
     u64 guest_base{};
+    /// The window follows the host backing, not guest addresses: pools in it use their own buffers'
+    /// addresses, and guest_base is unset.
+    bool host_window{};
     vk::Buffer address_buffer;
     u64 device_address{};
     Common::HostMemory* pin_memory{};

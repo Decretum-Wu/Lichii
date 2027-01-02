@@ -164,13 +164,15 @@ VkResult HostImporter::AllocateImported(void* ptr, VkDeviceSize size, VkBufferUs
     const void* const next =
         (usage & VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT) != 0 ? &address_flags : nullptr;
 #ifdef __APPLE__
-    constexpr unsigned long StorageModeShared = 0;
+    // MTLResourceStorageModeManaged. For a shared buffer, MoltenVK also creates a heap of the same
+    // size and reads that instead. On unified memory the two modes address the same pages.
+    constexpr unsigned long StorageModeManaged = 1 << 4;
     using MakeBuffer = id (*)(id, SEL, void*, unsigned long, unsigned long, id);
     using Release = void (*)(id, SEL);
     const id buffer = reinterpret_cast<MakeBuffer>(objc_msgSend)(
         static_cast<id>(metal_device),
         sel_registerName("newBufferWithBytesNoCopy:length:options:deallocator:"), ptr, size,
-        StorageModeShared, nullptr);
+        StorageModeManaged, nullptr);
     if (buffer == nullptr) {
         return VK_ERROR_INVALID_EXTERNAL_HANDLE;
     }

@@ -1639,6 +1639,10 @@ struct Context::Impl {
         u64 size;
     };
     [[nodiscard]] std::optional<ChunkWindow> ImportWindow(u64 address, u64 size, u8* host) const;
+    [[nodiscard]] std::optional<ChunkWindow> HostImportWindow(u64 size, u8* host) const;
+    [[nodiscard]] bool HostImportWindows() const noexcept {
+        return importer->Alignment() > Pool::MIRROR_PAGE;
+    }
     struct PoolUpload {
         Pool* pool;
         u64 offset;
