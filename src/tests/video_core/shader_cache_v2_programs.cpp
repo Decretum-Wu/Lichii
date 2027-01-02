@@ -11,6 +11,7 @@
 #include <memory>
 #include <optional>
 #include <span>
+#include <sstream>
 #include <string>
 #include <vector>
 
@@ -28,6 +29,7 @@
 #include "shader_recompiler/frontend/ampere/program_override.h"
 #include "shader_recompiler/frontend/ampere/trap_guards.h"
 #include "shader_recompiler/program_header.h"
+#include "shader_recompiler/shader_info.h"
 #include "shader_recompiler/stage.h"
 #include "tests/common/committed_guest_memory.h"
 #include "tests/core/system_test_context.h"
@@ -460,6 +462,41 @@ struct NativeComputeFixture {
     }
 };
 
+/// A handle table at 0x8000 that constant buffer word 0x20 points at, and a texture header pool at
+/// 0x9000
+struct LinearHandleFixture : NativeComputeFixture {
+    static constexpr u32 Alignment = 16;
+    Shader::Info info;
+
+    LinearHandleFixture() {
+        SetConstant(0x20, static_cast<u32>(Base + 0x8000));
+        compute->regs.tic.address_low = static_cast<u32>(Base + 0x9000);
+        compute->regs.tic.limit = 15;
+        info.storage_buffers_descriptors.push_back(
+            {.cbuf_index = 0, .cbuf_offset = 0x20, .count = 1, .is_written = false});
+        for (const u32 word : {0U, 4U}) {
+            info.handle_programs.push_back({static_cast<u32>(Shader::HandleOp::Immediate), word,
+                                            static_cast<u32>(Shader::HandleOp::Storage), 0U});
+        }
+    }
+
+    void SetHandle(u32 word, u32 handle) {
+        std::memcpy(bytes + 0x8000 + word, &handle, sizeof(handle));
+    }
+
+    void SetHeader(u32 index, Tegra::Texture::TextureType type) {
+        Tegra::Texture::TICEntry entry{};
+        entry.format.Assign(Tegra::Texture::TextureFormat::R32);
+        entry.texture_type.Assign(type);
+        entry.address_low = 0x1000;
+        std::memcpy(bytes + 0x9000 + index * sizeof(entry), &entry, sizeof(entry));
+    }
+
+    bool NamesBuffer(u32 program) {
+        return VideoCommon::NamesLinearBuffer(*compute, *memory, info, program, Alignment);
+    }
+};
+
 void SetEnvironment(const char* name, const std::string& value) {
 #ifdef _WIN32
     _putenv_s(name, value.c_str());
@@ -469,6 +506,76 @@ void SetEnvironment(const char* name, const std::string& value) {
 }
 
 } // Anonymous namespace
+
+TEST_CASE("The header a storage handle names tells a linear buffer from a 1D image",
+          "[video_core][shader_cache_v2][texture_handles]") {
+    using Tegra::Texture::TextureType;
+    LinearHandleFixture fixture;
+    fixture.SetHeader(3, TextureType::Texture1DBuffer);
+    fixture.SetHeader(4, TextureType::Texture1D);
+
+    CHECK_FALSE(fixture.NamesBuffer(0)); // Not filled yet
+    fixture.SetHandle(0, 3);
+    fixture.SetHandle(4, 4);
+    CHECK(fixture.NamesBuffer(0));
+    CHECK_FALSE(fixture.NamesBuffer(1));
+    fixture.SetHandle(4, 99); // Past the pool
+    CHECK_FALSE(fixture.NamesBuffer(1));
+    fixture.SetConstant(0x20, 0); // No table
+    CHECK_FALSE(fixture.NamesBuffer(0));
+}
+
+TEST_CASE("Records and translations made again keep the linear buffers a program reads",
+          "[video_core][shader_cache_v2][texture_handles]") {
+    using Tegra::Texture::TextureType;
+    constexpr u32 ReadProperties = 5;
+    LinearHandleFixture fixture;
+    fixture.SetHeader(3, TextureType::Texture1DBuffer);
+    fixture.SetHeader(4, TextureType::Texture1D);
+    fixture.SetHandle(0, 3);
+    fixture.SetHandle(4, 4);
+    const auto programs = TestPrograms();
+    const GPUVAddr address = fixture.Place(0, programs[6].native);
+    // Lowered outside the environments: see EDEN_NX2_REJECT_HASH below.
+    const auto lowered = LowerFresh(programs[6]);
+    const auto environment = [&] {
+        return VideoCommon::ComputeEnvironment{
+            *fixture.compute, *fixture.memory, address, 0, lowered, nullptr};
+    };
+
+    const auto read_back = [&](VideoCommon::ComputeEnvironment& env) {
+        REQUIRE(env.Analyze());
+        std::stringstream stream{std::ios::in | std::ios::out | std::ios::binary};
+        env.Serialize(stream, ReadProperties);
+        VideoCommon::FileEnvironment file;
+        file.Deserialize(stream, static_cast<std::streamoff>(stream.str().size()));
+        return file;
+    };
+
+    auto env = environment();
+    CHECK(env.IsLinearBufferHandle(fixture.info, 0, fixture.Alignment));
+    CHECK_FALSE(env.IsLinearBufferHandle(fixture.info, 1, fixture.Alignment));
+    CHECK(env.MappedStoragePointerKeys().size() == 1);
+    CHECK(env.NullStoragePointerSlots().empty());
+
+    auto recorded = read_back(env);
+    CHECK(recorded.IsLinearBufferHandle(fixture.info, 0, fixture.Alignment));
+    CHECK_FALSE(recorded.IsLinearBufferHandle(fixture.info, 1, fixture.Alignment));
+    CHECK_FALSE(recorded.LacksRecordedValue(ReadProperties));
+
+    // A record from before the kind was recorded is translated again from the game
+    auto older = environment();
+    auto unrecorded = read_back(older);
+    CHECK_THROWS_AS(unrecorded.IsLinearBufferHandle(fixture.info, 0, fixture.Alignment),
+                    VideoCommon::MissingRecordedValue);
+    CHECK(unrecorded.LacksRecordedValue(ReadProperties));
+
+    // Translated again while the table is empty, the program keeps its buffer
+    fixture.SetHandle(0, 0);
+    auto rebuilt = environment();
+    rebuilt.KeepStoragePointers(env.MappedStoragePointerKeys());
+    CHECK(rebuilt.IsLinearBufferHandle(fixture.info, 0, fixture.Alignment));
+}
 
 TEST_CASE("Shader cache v2: compute environments take recorded programs with every check",
           "[video_core][shader_cache_v2]") {

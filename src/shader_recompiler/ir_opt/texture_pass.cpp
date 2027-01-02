@@ -2243,6 +2243,26 @@ void TexturePass(Environment& env, IR::Program& program, const HostTranslateInfo
         }
         return last_is_integer;
     }};
+    // A linear buffer has no 1D view: fetched as a 1D image, it reads zero.
+    if (program.stage == Stage::Compute) {
+        auto& image_programs{program.info.image_fetch_programs};
+        for (const TextureInst& texture_inst : to_replace) {
+            const u32 handle_program{texture_inst.cbuf.handle_program};
+            auto flags{texture_inst.inst->Flags<IR::TextureInstInfo>()};
+            if (handle_program == ~0U || texture_inst.cbuf.count != 1 ||
+                IndexedInstruction(*texture_inst.inst) != IR::Opcode::ImageFetch ||
+                flags.type != TextureType::Color1D) {
+                continue;
+            }
+            if (env.IsLinearBufferHandle(program.info, handle_program,
+                                         host_info.min_ssbo_alignment)) {
+                flags.type.Assign(TextureType::Buffer);
+                texture_inst.inst->SetFlags(flags);
+            } else if (std::ranges::find(image_programs, handle_program) == image_programs.end()) {
+                image_programs.push_back(handle_program);
+            }
+        }
+    }
     // A handle program has no descriptor to read a type from, and ImageQueryDimensions carries
     // none: it takes the type of another instruction using the same handle.
     std::unordered_map<u32, TextureType> handle_program_types;

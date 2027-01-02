@@ -67,7 +67,7 @@ static std::vector<std::pair<u32, u32>> NullStoragePointerSlots(
     const ::Common::unordered_map<u64, u8>& storage_pointer_types) {
     std::vector<std::pair<u32, u32>> slots;
     for (const auto& [key, type] : storage_pointer_types) {
-        if (type != 0 || (key >> 63) != 0) {
+        if (type != 0 || key >= Shader::LINEAR_BUFFER_KEY_BIT) {
             continue;
         }
         const auto low = cbuf_values.find(key);
@@ -112,7 +112,9 @@ constexpr u64 LOCAL_MEMORY_HIGH_SIZE_KEY{MakeCbufKey(~0U, 3)};
 // most; a damaged count can't make a load allocate more than a few MB for them.
 constexpr u64 MAX_RECORDED_VALUES{u64{1} << 16};
 
-// Pointer-table entries share the classification map with plain constant buffer pointers.
+// Pointer-table entries share the classification map with plain constant buffer pointers. So do the
+// answers of IsLinearBufferHandle (Shader::LinearBufferKey), which are kept and ordered as pointers
+// are: a translation that reads more of its linear buffers comes first.
 static u64 MakeIndirectCbufKey(u32 index, u32 offset, u32 indirect) {
     return (u64{1} << 63) | (static_cast<u64>(indirect & 0x3fffff) << 40) |
            MakeCbufKey(index, offset);
@@ -1427,6 +1429,63 @@ std::optional<u32> ComputeEnvironment::ReadTrapGuardConstant(u32 bank, u32 offse
     return ReadNativeGuardConstant(*kepler_compute, *gpu_memory, bank, offset);
 }
 
+namespace {
+/// Guest memory as the current launch reads it
+struct LaunchMemory {
+    const Tegra::Engines::KeplerCompute& compute;
+    Tegra::MemoryManager& memory;
+
+    template <typename T>
+    T Read(GPUVAddr address) const {
+        const auto saved{compute.ReplayConstant<T>(address)};
+        return saved ? *saved : memory.Read<T>(address);
+    }
+};
+} // Anonymous namespace
+
+bool NamesLinearBuffer(const Tegra::Engines::KeplerCompute& compute, Tegra::MemoryManager& memory,
+                       const Shader::Info& info, u32 program, u64 storage_alignment) {
+    const auto& qmd{compute.launch_description};
+    const auto cbuf_address{[&](u32 index) -> CbufBinding {
+        if (index >= qmd.const_buffer_config.size() ||
+            ((qmd.const_buffer_enable_mask.Value() >> index) & 1) == 0) {
+            return {};
+        }
+        const auto& cbuf{qmd.const_buffer_config[index]};
+        return {cbuf.Address(), cbuf.size.Value()};
+    }};
+    LaunchMemory launch_memory{compute, memory};
+    const u32 raw{
+        EvaluateTextureHandle(info, program, launch_memory, cbuf_address, storage_alignment)};
+    if (raw == 0) {
+        return false;
+    }
+    const auto& tic{compute.regs.tic};
+    const u32 index{Tegra::Texture::TextureHeaderIndex(
+        Tegra::Texture::TexturePair(raw, qmd.linked_tsc != 0).first, tic.limit,
+        Tegra::Texture::UsesHeaderByteOffsetHandles(memory.UsesNativeTiling(),
+                                                    Settings::GetCurrentProgramID()))};
+    if (index > tic.limit) {
+        return false;
+    }
+    Tegra::Texture::TICEntry entry;
+    memory.ReadBlockUnsafe(tic.Address() + index * sizeof(entry), &entry, sizeof(entry));
+    return entry.texture_type == Tegra::Texture::TextureType::Texture1DBuffer &&
+           entry.Address() != 0;
+}
+
+bool ComputeEnvironment::IsLinearBufferHandle(const Shader::Info& info, u32 program,
+                                              u64 storage_alignment) {
+    const u64 key{Shader::LinearBufferKey(info, program)};
+    if (const auto it{storage_pointer_types.find(key)}; it != storage_pointer_types.end()) {
+        return it->second != 0;
+    }
+    const bool linear{
+        NamesLinearBuffer(*kepler_compute, *gpu_memory, info, program, storage_alignment)};
+    storage_pointer_types.emplace(key, static_cast<u8>(linear));
+    return linear;
+}
+
 u32 ComputeEnvironment::ReadCbufValue(u32 cbuf_index, u32 cbuf_offset) {
     const auto& qmd{kepler_compute->launch_description};
     if (cbuf_index >= qmd.const_buffer_config.size()) {
@@ -1718,6 +1777,21 @@ bool FileEnvironment::IsCbufIndirectStorageBufferPointer(u32 index, u32 offset, 
             recorded_read_properties, false,
             "Uncached storage pointer table classification of cbuf {} offset {:#x} entry {:#x}",
             index, offset, indirect);
+    }
+    return it->second != 0;
+}
+
+/// Recorded answer for a handle program. Without a record, a guessing environment keeps the 1D
+/// image the shader names, else throws.
+bool FileEnvironment::IsLinearBufferHandle(const Shader::Info& info, u32 program, u64) {
+    const auto it = storage_pointer_types.find(Shader::LinearBufferKey(info, program));
+    if (it == storage_pointer_types.end()) {
+        if (guess) {
+            return false;
+        }
+        lacks_recorded_value = true;
+        throw MissingRecordedValue(recorded_read_properties, false,
+                                   "Uncached texture kind of handle program {}", program);
     }
     return it->second != 0;
 }

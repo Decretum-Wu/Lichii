@@ -5,6 +5,7 @@
 #include <initializer_list>
 #include <map>
 #include <optional>
+#include <set>
 #include <stdexcept>
 #include <utility>
 #include <vector>
@@ -68,6 +69,12 @@ public:
         return std::nullopt;
     }
     void Dump(u64, u64) override {}
+    bool IsLinearBufferHandle(const Shader::Info& info, u32 program, u64) override {
+        REQUIRE(program < info.handle_programs.size());
+        // {Immediate, offset, Storage, binding}: the offset of the table word the handle is in
+        return linear_table_words.contains(info.handle_programs[program].at(1));
+    }
+    std::set<u32> linear_table_words;
 };
 
 struct HandleProgram {
@@ -1868,6 +1875,45 @@ TEST_CASE("Storage handle words are read from the host-aligned buffer base",
         info.storage_buffers_descriptors[0].indirect_offset = 0x8;
         CHECK(VideoCommon::EvaluateTextureHandle(info, 0, memory, cbuf_address, 16) == 0x11U);
         CHECK(VideoCommon::EvaluateTextureHandle(info, 0, memory, cbuf_address, 4) == 0x22U);
+    }
+}
+
+TEST_CASE("A compute fetch through a storage handle reads the linear buffer the handle names",
+          "[video_core][texture_handles]") {
+    HandleProgram shader;
+    const auto fetch = [&](Value handle) -> IR::Inst& {
+        IR::IREmitter ir{*shader.insertion_block};
+        IR::TextureInstInfo flags{};
+        flags.type.Assign(Shader::TextureType::Color1D);
+        return *ir.ImageFetch(handle, ir.Imm32(0), {}, ir.Imm32(0), {}, flags).Inst();
+    };
+    auto& buffer{fetch(shader.Storage(0))};
+    auto& image{fetch(shader.Storage(4))};
+    auto& again{fetch(shader.Storage(4))};
+    shader.env.linear_table_words = {0};
+    const auto type_of = [](const IR::Inst& inst) {
+        return inst.Flags<IR::TextureInstInfo>().type.Value();
+    };
+    const Shader::Info& info{shader.program.info};
+
+    SECTION("Compute") {
+        shader.program.stage = Shader::Stage::Compute;
+        shader.Run();
+        CHECK(type_of(buffer) == Shader::TextureType::Buffer);
+        CHECK(type_of(image) == Shader::TextureType::Color1D);
+        CHECK(type_of(again) == Shader::TextureType::Color1D);
+        REQUIRE(info.texture_buffer_descriptors.size() == 1);
+        REQUIRE(info.texture_descriptors.size() == 1);
+        const u32 image_program{info.texture_descriptors.front().handle_program};
+        CHECK(info.texture_buffer_descriptors.front().handle_program != image_program);
+        // What a later dispatch has to look at again
+        CHECK(info.image_fetch_programs == std::vector<u32>{image_program});
+    }
+    SECTION("Graphics stages have no lookup") {
+        shader.Run();
+        CHECK(type_of(buffer) == Shader::TextureType::Color1D);
+        CHECK(info.texture_buffer_descriptors.empty());
+        CHECK(info.image_fetch_programs.empty());
     }
 }
 

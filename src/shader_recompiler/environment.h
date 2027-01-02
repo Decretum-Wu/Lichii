@@ -9,6 +9,7 @@
 #include <optional>
 #include <utility>
 #include <vector>
+#include "common/cityhash.h"
 #include "common/container/unordered_map.h"
 
 #include "common/common_types.h"
@@ -36,6 +37,18 @@ struct CbufWordKeyHash {
         return (size_t(k.index) << 32) ^ k.offset;
     }
 };
+
+/// Marks the keys of LinearBufferKey among the storage pointer classifications.
+inline constexpr u64 LINEAR_BUFFER_KEY_BIT{u64{1} << 62};
+
+/// The key an Environment::IsLinearBufferHandle answer is recorded with, among the storage pointer
+/// classifications.
+[[nodiscard]] inline u64 LinearBufferKey(const Info& info, u32 program) {
+    const std::vector<u32>& words{info.handle_programs.at(program)};
+    const u64 hash{Common::CityHash64(reinterpret_cast<const char*>(words.data()),
+                                      words.size() * sizeof(u32))};
+    return LINEAR_BUFFER_KEY_BIT | (hash & (LINEAR_BUFFER_KEY_BIT - 1));
+}
 
 struct HandleKey {
     u32 index, offset, shift_left;
@@ -112,6 +125,13 @@ public:
     /// of their classification (direct and pointer-table slots).
     [[nodiscard]] virtual std::vector<u64> MappedStoragePointerKeys() const {
         return {};
+    }
+
+    /// Compute: whether the texture that handle program `program` of `info` names is a linear
+    /// buffer. Only the texture's header tells: the shader fetches it as it does a 1D texture.
+    [[nodiscard]] virtual bool IsLinearBufferHandle(const Info&, u32 /*program*/,
+                                                    u64 /*storage_alignment*/) {
+        return false;
     }
 
     [[nodiscard]] virtual u32 ReadCbufValue(u32 cbuf_index, u32 cbuf_offset) = 0;

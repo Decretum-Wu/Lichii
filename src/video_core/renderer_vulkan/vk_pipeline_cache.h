@@ -225,7 +225,8 @@ struct ComputePipelineCacheEntry {
     u32 handle_bank_retries{};
     /// Constant buffer slots that were null pointers at translation (see NullStoragePointerSlots)
     std::vector<std::pair<u32, u32>> null_pointer_slots;
-    /// Constant buffer slots bound as storage buffer pointers (see MappedStoragePointerKeys)
+    /// Constant buffer slots bound as storage buffer pointers, and handle programs read as linear
+    /// buffers (see MappedStoragePointerKeys)
     std::vector<u64> mapped_pointers;
     bool depends_on_local_memory_layout{};
     /// The layout of the dispatch it was translated for, when translated from the game
@@ -425,6 +426,10 @@ private:
     void ReturnPools(std::shared_ptr<ShaderPools> pools);
 
     [[nodiscard]] bool StaleNullPointerSlot(const ComputePipelineCacheEntry& entry) const;
+    /// Whether the translation fetches a 1D image where this dispatch names a linear buffer
+    [[nodiscard]] bool StaleImageFetch(const ComputePipelineCacheEntry& entry) const;
+    /// Whether the dispatch needs another translation, while the entry has rebuilds left
+    [[nodiscard]] bool NeedsComputeRebuild(const ComputePipelineCacheEntry& entry) const;
     /// The lookup key of the current dispatch's pipeline.
     [[nodiscard]] ComputePipelineLookupKey DispatchLookupKey(
         const ComputePipelineCacheKey& key) const;

@@ -1483,6 +1483,30 @@ bool PipelineCache::StaleNullPointerSlot(const ComputePipelineCacheEntry& entry)
     return false;
 }
 
+bool PipelineCache::StaleImageFetch(const ComputePipelineCacheEntry& entry) const {
+    if (!entry.pipeline) {
+        return false;
+    }
+    const Shader::Info& info{entry.pipeline->ShaderInfo()};
+    for (const u32 program : info.image_fetch_programs) {
+        if (VideoCommon::NamesLinearBuffer(*kepler_compute, *gpu_memory, info, program,
+                                           host_info.min_ssbo_alignment)) {
+            LOG_INFO(Render_Vulkan,
+                     "Rebuilding compute shader {:016x}: a texture it fetches as a 1D image is a "
+                     "linear buffer now",
+                     entry.pipeline->ShaderHash());
+            return true;
+        }
+    }
+    return false;
+}
+
+bool PipelineCache::NeedsComputeRebuild(const ComputePipelineCacheEntry& entry) const {
+    return entry.rebuilds < MaxComputeRebuilds &&
+           ((!entry.null_pointer_slots.empty() && StaleNullPointerSlot(entry)) ||
+            StaleImageFetch(entry));
+}
+
 ComputePipelineLookupKey PipelineCache::DispatchLookupKey(
     const ComputePipelineCacheKey& key) const {
     const auto& qmd{kepler_compute->launch_description};
@@ -1579,9 +1603,9 @@ ComputePipeline* PipelineCache::CurrentComputePipeline(u64& native_key) {
         replace(CreateComputePipeline(key, shader.get()));
         entry->rebuilds = rebuilds;
         entry->handle_bank_retries = retries;
-    } else if (!entry->null_pointer_slots.empty() && entry->rebuilds < MaxComputeRebuilds &&
-               StaleNullPointerSlot(*entry)) {
-        // The translation dropped accesses through a pointer that was null back then. Which slots
+    } else if (NeedsComputeRebuild(*entry)) {
+        // The translation dropped accesses through a pointer that was null back then, or fetches a
+        // linear buffer as the image its handle named back then. Which slots
         // the game fills depends on the area, so the new one keeps binding every pointer this one
         // binds, null now or not: a null pointer binds nothing.
         auto rebuilt{CreateComputePipeline(key, shader.get(), entry->mapped_pointers)};
@@ -1660,9 +1684,7 @@ ComputePipeline* PipelineCache::UnlentComputePipeline(u64& native_key) {
         return nullptr;
     }
     ComputePipelineCacheEntry& entry{it->second};
-    if (!entry.pipeline || entry.pending_rebuild ||
-        (!entry.null_pointer_slots.empty() && entry.rebuilds < MaxComputeRebuilds &&
-         StaleNullPointerSlot(entry)) ||
+    if (!entry.pipeline || entry.pending_rebuild || NeedsComputeRebuild(entry) ||
         !KnownComputeShaderChecks(shader.get())) {
         return nullptr;
     }
@@ -5466,8 +5488,7 @@ ComputePipelineCacheEntry PipelineCache::CreateComputePipeline(
     return {.pipeline = std::move(pipeline),
             .null_pointer_slots = env.IsNativeProgram() ? env.NullStoragePointerSlots()
                                                         : std::vector<std::pair<u32, u32>>{},
-            .mapped_pointers =
-                env.IsNativeProgram() ? env.MappedStoragePointerKeys() : std::vector<u64>{},
+            .mapped_pointers = env.MappedStoragePointerKeys(),
             .depends_on_local_memory_layout = depends_on_local_memory_layout};
 
 } catch (const VideoCommon::MissingLocalMemoryLayout& exception) {

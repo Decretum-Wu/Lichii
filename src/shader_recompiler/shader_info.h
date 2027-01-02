@@ -445,6 +445,9 @@ struct Info {
     /// Texture handles the shader reads from storage buffers, as programs over constant buffer
     /// and storage buffer words (see EvaluateHandleProgram), evaluated for each draw.
     std::vector<std::vector<u32>> handle_programs;
+    /// Compute: the handle programs fetched as 1D images, as they named no linear buffer at
+    /// translation (see Environment::IsLinearBufferHandle). A later dispatch can name one.
+    std::vector<u32> image_fetch_programs;
     ImageDescriptors image_descriptors;
     /// Textures sampled at pixel coordinates, as their headers were rectangles at translation. A
     /// draw can bind a normalized one instead (see VideoCommon::RectTextureHeaders).

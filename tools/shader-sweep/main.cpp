@@ -315,6 +315,11 @@ public:
                     "storage pointer table classification",
                     u8{bank == 0 ? guesses.storage_pointer : guesses.storage_pointer_other}) != 0;
     }
+    /// Recorded kind of a texture a handle read from memory names, or a 1D image when guessing is on.
+    bool IsLinearBufferHandle(const Shader::Info& info, u32 program, u64) override {
+        return Find(pointers, Shader::LinearBufferKey(info, program), "texture kind of a handle",
+                    u8{0}) != 0;
+    }
     /// Recorded constant buffer value, or the bank's guess when guessing is on.
     u32 ReadCbufValue(u32 bank, u32 offset) override {
         return Find(cbuf_values, CbufKey(bank, offset), "constant buffer value",
