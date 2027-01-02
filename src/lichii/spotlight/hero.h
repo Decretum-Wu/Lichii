@@ -8,6 +8,7 @@
 #include "common/common_types.h"
 #include "lichii/game/common.h"
 #include "lichii/spotlight/big_picture.h"
+#include "lichii/spotlight/game_build_view.h"
 
 class QHBoxLayout;
 class QLabel;
@@ -17,6 +18,7 @@ namespace Spotlight {
 class CircleButton;
 class NextendoGameLine;
 class PillButton;
+class PlayWays;
 class SaveLine;
 
 class Hero final : public QWidget {
@@ -32,6 +34,8 @@ public:
     void SetEmpty(bool has_library, bool filtered);
     /// The line next to Play about the save's last backup. An empty text hides it.
     void SetSave(const QString& text, const QString& icon, const QColor& tint);
+    /// The ways to play the game, under the arrow in the Play button.
+    void SetBuild(const GameBuildView& view);
     void SetFormFactor(BigPictureFormFactor factor, qreal tv_scale = 1.0);
     /// Keeps the title clear of the box art, which the launcher paints at BoxArtRect().
     void SetBoxArt(bool shown);
@@ -40,6 +44,10 @@ public:
 
 signals:
     void PlayRequested();
+    void PlayOnceRequested(Spotlight::PlayWay way);
+    void PlayWayChosen(Spotlight::PlayWay way);
+    void BuildRequested();
+    void BuildStorageRequested();
     void MenuRequested(const QPoint& position);
     void SavesRequested();
     void AddDirectoryRequested();
@@ -63,12 +71,15 @@ private:
     NextendoGameLine* online;
     QLabel* title;
     PillButton* play;
+    PlayWays* ways;
     CircleButton* menu;
     PillButton* add;
     SaveLine* save;
     QWidget* grip;
     QHBoxLayout* metadata_row = nullptr;
     QHBoxLayout* buttons_row = nullptr;
+    QHBoxLayout* play_row = nullptr;
+    GameBuildView build;
     QString title_text;
     bool has_game = false;
     bool compact = false;

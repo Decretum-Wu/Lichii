@@ -147,6 +147,8 @@ add_executable(qt_big_picture_nav_tests
     ../../lichii/spotlight/menu.cpp
     ../../lichii/spotlight/menu.h
     ../../lichii/spotlight/nextendo_live.h
+    ../../lichii/spotlight/play_ways.cpp
+    ../../lichii/spotlight/play_ways.h
     ../../lichii/spotlight/settings_page.cpp
     ../../lichii/spotlight/settings_page.h
     ../../lichii/spotlight/style.cpp

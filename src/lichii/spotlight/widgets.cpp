@@ -293,6 +293,11 @@ void PillButton::SetForegroundColor(const QColor& color) {
     update();
 }
 
+void PillButton::SetJoined(bool on) {
+    joined = on;
+    update();
+}
+
 void PillButton::SetDot(bool on) {
     dot = on;
     update();
@@ -341,7 +346,8 @@ void PillButton::paintEvent(QPaintEvent*) {
     if (HasKeyboardFocus(this) && !external_focus_ring) {
         stroke = Color::Text();
     }
-    FillRounded(painter, rect(), height / 2.0, fill, stroke);
+    FillRounded(painter, QRectF(rect()).adjusted(0, 0, joined ? height : 0, 0), height / 2.0, fill,
+                stroke);
     if (IsBigPictureActive() && !external_focus_ring && HasKeyboardFocus(this)) {
         PaintBigPictureFocusRing(painter, QRectF(rect()).adjusted(1.0, 1.0, -1.0, -1.0),
                                  height / 2.0, kind == Kind::Accent);

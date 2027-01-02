@@ -99,6 +99,8 @@ public:
     }
     void SetTrailingGlyph(std::optional<ControllerGlyph> glyph);
     void SetForegroundColor(const QColor& color);
+    /// Ends the pill with a straight right edge, for a button that goes on in the next one.
+    void SetJoined(bool on);
     /// A dot in the corner, for something new behind the button.
     void SetDot(bool on);
     QSize sizeHint() const override;
@@ -115,6 +117,7 @@ private:
     std::optional<ControllerGlyph> trailing_glyph;
     bool external_focus_ring = false;
     bool dot = false;
+    bool joined = false;
     int height;
     HoverFade hover{this};
 };

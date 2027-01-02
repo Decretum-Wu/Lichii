@@ -25,6 +25,7 @@ if(LICHII_TESTS)
         add_subdirectory(../tests/qt_close_confirmation ${CMAKE_BINARY_DIR}/qt_close_confirmation_tests)
         add_subdirectory(../tests/qt_compatibility ${CMAKE_BINARY_DIR}/qt_compatibility_tests)
         add_subdirectory(../tests/qt_file_open ${CMAKE_BINARY_DIR}/qt_file_open_tests)
+        add_subdirectory(../tests/qt_game_build ${CMAKE_BINARY_DIR}/qt_game_build_tests)
         add_subdirectory(../tests/qt_game_list ${CMAKE_BINARY_DIR}/qt_game_list_tests)
         add_subdirectory(../tests/qt_iidb ${CMAKE_BINARY_DIR}/qt_iidb_tests)
         add_subdirectory(../tests/qt_mod ${CMAKE_BINARY_DIR}/qt_mod_tests)
@@ -327,6 +328,7 @@ add_executable(lichii
     spotlight/controller_keyboard.cpp spotlight/controller_keyboard.h
     spotlight/reduced_motion.cpp spotlight/reduced_motion.h
     spotlight/file_picker.cpp
+    spotlight/game_build_view.h
     spotlight/hero.cpp spotlight/hero.h
     spotlight/dither.cpp spotlight/dither.h
     spotlight/hero_art.cpp spotlight/hero_art.h
@@ -334,6 +336,7 @@ add_executable(lichii
     spotlight/library_header.cpp spotlight/library_header.h
     spotlight/menu.cpp spotlight/menu.h
     spotlight/notice.cpp spotlight/notice.h
+    spotlight/play_ways.cpp spotlight/play_ways.h
     spotlight/nextendo_live.cpp spotlight/nextendo_live.h
     spotlight/quick_settings.cpp spotlight/quick_settings.h
     spotlight/settings_page.cpp spotlight/settings_page.h

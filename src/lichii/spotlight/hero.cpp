@@ -12,6 +12,7 @@
 
 #include "lichii/spotlight/hero.h"
 #include "lichii/spotlight/nextendo_live.h"
+#include "lichii/spotlight/play_ways.h"
 #include "lichii/spotlight/theme.h"
 #include "lichii/spotlight/widgets.h"
 
@@ -140,6 +141,7 @@ Hero::Hero(QWidget* parent)
       title(new QLabel(this)),
       play(new PillButton(tr("Play"), QStringLiteral("play-fill"), PillButton::Kind::Accent, 44,
                           this)),
+      ways(new PlayWays(this)),
       menu(new CircleButton(QStringLiteral("dots-three"), 44, this)),
       add(new PillButton(tr("Add game folder"), QStringLiteral("folder-open"),
                          PillButton::Kind::Accent, 44, this)),
@@ -179,7 +181,11 @@ Hero::Hero(QWidget* parent)
     buttons_row = new QHBoxLayout;
     buttons_row->setSpacing(10);
     play->setFixedWidth(play->fontMetrics().horizontalAdvance(play->text()) + 67);
-    buttons_row->addWidget(play);
+    play_row = new QHBoxLayout;
+    play_row->setSpacing(0);
+    play_row->addWidget(play);
+    play_row->addWidget(ways);
+    buttons_row->addLayout(play_row);
     connect(qApp, &QApplication::focusChanged, this, [this](QWidget* from, QWidget* to) {
         if (from == play || to == play) {
             update();
@@ -200,6 +206,11 @@ Hero::Hero(QWidget* parent)
     menu->setAccessibleName(tr("Selected game actions"));
     menu->setToolTip(tr("Selected game actions"));
     connect(play, &QAbstractButton::clicked, this, &Hero::PlayRequested);
+    connect(ways, &QAbstractButton::clicked, this, [this] { ways->Open(play); });
+    connect(ways, &PlayWays::PlayOnceRequested, this, &Hero::PlayOnceRequested);
+    connect(ways, &PlayWays::WayChosen, this, &Hero::PlayWayChosen);
+    connect(ways, &PlayWays::BuildRequested, this, &Hero::BuildRequested);
+    connect(ways, &PlayWays::StorageRequested, this, &Hero::BuildStorageRequested);
     connect(menu, &QAbstractButton::clicked, this,
             [this] { emit MenuRequested(menu->mapToGlobal(QPoint(0, menu->height() + 5))); });
     connect(add, &QAbstractButton::clicked, this, &Hero::AddDirectoryRequested);
@@ -249,6 +260,12 @@ void Hero::SetEmpty(bool has_library, bool filtered) {
 
 void Hero::SetSave(const QString& text, const QString& icon, const QColor& tint) {
     save->Set(text, icon, tint);
+    UpdateDetails();
+}
+
+void Hero::SetBuild(const GameBuildView& view) {
+    build = view;
+    ways->SetView(view);
     UpdateDetails();
 }
 
@@ -319,10 +336,10 @@ void Hero::SetFormFactor(BigPictureFormFactor factor, qreal next_scale) {
         play->setMinimumWidth(0);
         play->setMaximumWidth(QWIDGETSIZE_MAX);
         play->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
-        buttons_row->setStretchFactor(play, 1);
+        buttons_row->setStretchFactor(play_row, 1);
     } else {
         play->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
-        buttons_row->setStretchFactor(play, 0);
+        buttons_row->setStretchFactor(play_row, 0);
         play->setFixedWidth(bp ? std::max(play->sizeHint().width(),
                                           tv ? qRound(181.0 * tv_scale) : 96)
                                : play->fontMetrics().horizontalAdvance(play->text()) + 67);
@@ -380,6 +397,10 @@ void Hero::UpdateDetails() {
     details->setVisible(has_game && (!compact || form_factor != BigPictureFormFactor::Desktop));
     save->setVisible(has_game && !save->text().isEmpty() &&
                      form_factor == BigPictureFormFactor::Desktop && width() >= 620);
+    const bool choose = has_game && build.state != GameBuildView::State::Hidden &&
+                        form_factor == BigPictureFormFactor::Desktop;
+    ways->setVisible(choose);
+    play->SetJoined(choose);
 }
 
 void Hero::paintEvent(QPaintEvent*) {
