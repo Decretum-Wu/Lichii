@@ -195,6 +195,8 @@ private:
 };
 } // namespace
 
+// Android's MediaCodec decoders have no CPU decoder to start on.
+#if !defined(__ANDROID__)
 TEST_CASE("A video plays on the CPU until the GPU decoder is open",
           "[video_core][nx2_video_start]") {
     const NvdecEmulation gpu{Settings::NvdecEmulation::Gpu};
@@ -247,6 +249,39 @@ TEST_CASE("The GPU decoder takes over a video without losing or repeating a pict
         }
     }
 }
+
+TEST_CASE("A video that closes leaves the GPU decoder's backlog", "[video_core][nx2_video_start]") {
+    const NvdecEmulation gpu{Settings::NvdecEmulation::Gpu};
+    static std::atomic<int> decoded;
+    decoded = 0;
+    std::promise<void> may_open;
+    auto decoder =
+        std::make_unique<Nx2VideoDecoder>("video/vp9", [&](const FFmpeg::Decoder& codec) {
+            may_open.get_future().wait();
+            auto context = OpenSecond(codec);
+            context->GetCodecContext()->get_buffer2 = [](AVCodecContext* c, AVFrame* frame,
+                                                         int flags) {
+                ++decoded;
+                return avcodec_default_get_buffer2(c, frame, flags);
+            };
+            return context;
+        });
+    std::vector<Nx2Picture> pictures;
+    size_t offset = 0;
+    for (const size_t size : Vp9Sizes) {
+        decoder->Decode(std::span{Vp9}.subspan(offset, size), offset, pictures);
+        offset += size;
+    }
+    REQUIRE(pictures.size() == Vp9Sizes.size());
+    // Opens once the decoder is being destroyed
+    std::jthread open{[&] {
+        std::this_thread::sleep_for(500ms);
+        may_open.set_value();
+    }};
+    decoder.reset();
+    CHECK(decoded == 0);
+}
+#endif
 
 TEST_CASE("A video stays on the CPU when the GPU decoder fails", "[video_core][nx2_video_start]") {
     const NvdecEmulation gpu{Settings::NvdecEmulation::Gpu};

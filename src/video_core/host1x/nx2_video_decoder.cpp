@@ -116,6 +116,11 @@ std::unique_ptr<FFmpeg::DecoderContext> OpenHostGpuDecoder(const FFmpeg::Decoder
     return context;
 }
 
+/// Whether this FFmpeg decoder has no CPU code: FFmpeg's own AV1 decoder and Android's MediaCodec.
+bool NeedsGpu(std::string_view decoder_name) {
+    return decoder_name == "av1" || decoder_name.ends_with("_mediacodec");
+}
+
 std::string DeviceName(const FFmpeg::DecoderContext& context) {
     const AVBufferRef* const ref = context.GetCodecContext()->hw_device_ctx;
     if (ref == nullptr) {
@@ -289,7 +294,8 @@ private:
         }
         while (!given_up) {
             busy = false;
-            if (!cv.wait(lk, stop, [this] { return given_up || !items.empty(); })) {
+            cv.wait(lk, stop, [this] { return given_up || !items.empty(); });
+            if (stop.stop_requested()) {
                 return;
             }
             if (given_up) {
@@ -401,13 +407,11 @@ Nx2VideoDecoder::Nx2VideoDecoder(std::string_view mime, OpenGpuDecoder open_gpu)
     const std::string_view decoder_name = impl->decoder->GetCodec()->name;
     const bool gpu = Settings::values.nvdec_emulation.GetValue() == Settings::NvdecEmulation::Gpu;
     const bool gpu_codec = gpu && avcodec_get_hw_config(impl->decoder->GetCodec(), 0) != nullptr;
-#if defined(__ANDROID__)
-    // The decoder found here can be MediaCodec's own, so there is no CPU decoder to start on.
-    if (gpu_codec) {
+    // Without a CPU decoder to start on, the GPU's has to open first.
+    if (gpu_codec && NeedsGpu(decoder_name)) {
         impl->stream.context = open_gpu(*impl->decoder);
         impl->on_gpu = impl->stream.context != nullptr;
     }
-#endif
     if (impl->stream.context == nullptr) {
         impl->stream.context = std::make_unique<FFmpeg::DecoderContext>(*impl->decoder);
         if (!impl->stream.context->OpenContext(*impl->decoder)) {
@@ -426,16 +430,15 @@ Nx2VideoDecoder::Nx2VideoDecoder(std::string_view mime, OpenGpuDecoder open_gpu)
              "nx2 video: \"{}\" decodes on the CPU with {}, {} threads ({}), opened in {} ms", mime,
              decoder_name,
              context->thread_count ? std::to_string(context->thread_count) : "default",
-             gpu_codec ? "until the GPU decoder is ready"
-             : gpu     ? "no GPU decoder for this codec"
-                       : "NVDEC emulation is CPU",
+             !gpu                     ? "NVDEC emulation is CPU"
+             : !gpu_codec             ? "no GPU decoder for this codec"
+             : NeedsGpu(decoder_name) ? "no usable GPU decoder"
+                                      : "until the GPU decoder is ready",
              MillisecondsSince(start));
-#if !defined(__ANDROID__)
-    if (gpu_codec) {
+    if (gpu_codec && !NeedsGpu(decoder_name)) {
         impl->gpu_start =
             std::make_unique<GpuStart>(*impl->decoder, impl->name, std::move(open_gpu));
     }
-#endif
 }
 
 Nx2VideoDecoder::~Nx2VideoDecoder() = default;
