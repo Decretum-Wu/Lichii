@@ -331,6 +331,7 @@ add_executable(lichii
     spotlight/build_choice.cpp spotlight/build_choice.h
     spotlight/build_line.cpp spotlight/build_line.h
     spotlight/build_parts.cpp spotlight/build_parts.h
+    spotlight/build_storage.cpp spotlight/build_storage.h
     spotlight/build_strip.cpp spotlight/build_strip.h
     spotlight/file_picker.cpp
     spotlight/game_build_view.h

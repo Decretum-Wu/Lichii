@@ -65,6 +65,14 @@ struct BuildMessage {
     QString dismiss{}; ///< Empty when it goes away by itself.
 };
 
+/// A build on disk, for the storage window.
+struct StoredBuild {
+    u64 id = 0;
+    QString game;
+    u64 size = 0;
+    bool complete = false;
+};
+
 struct BuildProgress {
     enum class Stage {
         Waiting, ///< Another game comes first.

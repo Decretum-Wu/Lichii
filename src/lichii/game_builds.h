@@ -52,6 +52,10 @@ public:
     void Start(const Game& game);
     void Pause(const Game& game);
     void Cancel(const Game& game);
+    /// Deletes the game's build. It starts with emulation afterwards.
+    void Remove(u64 id);
+    /// Reads the disk, then hands over what is there.
+    void List(std::function<void(std::vector<Core::GameBuild::Stored>)> then);
     void Choose(const Game& game, Spotlight::PlayWay way);
     /// The next start uses `way`, without changing the player's choice.
     void ChooseOnce(const Game& game, Spotlight::PlayWay way);

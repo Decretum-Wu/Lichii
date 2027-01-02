@@ -72,6 +72,7 @@
 #include <QAbstractItemView>
 #include "lichii/spotlight/big_picture_nav.h"
 #include "lichii/spotlight/build_choice.h"
+#include "lichii/spotlight/build_storage.h"
 #include "lichii/spotlight/confirm.h"
 #include "lichii/spotlight/controller_keyboard.h"
 #include "lichii/spotlight/dialog.h"
@@ -5299,6 +5300,42 @@ void MainWindow::ConnectGameBuilds() {
         if (answer == 0) {
             game_builds->Cancel(game);
         }
+    });
+    connect(launcher, &Launcher::BuildStorageRequested, this, [this] {
+        game_builds->List([this](const std::vector<Core::GameBuild::Stored>& stored) {
+            if (emulation_running) {
+                return;
+            }
+            const auto find = [this](u64 id) {
+                const auto* const model = game_list->GetModel();
+                const auto found = model->match(
+                    model->index(0, 0), GameListItemPath::ProgramIdRole,
+                    QVariant::fromValue(qulonglong{id}), 1, Qt::MatchExactly | Qt::MatchRecursive);
+                return found.isEmpty() ? QModelIndex{} : found.first();
+            };
+            std::vector<Spotlight::StoredBuild> builds;
+            for (const auto& build : stored) {
+                const QString title =
+                    find(build.title_id).data(GameListItemPath::TitleRole).toString();
+                builds.push_back(
+                    {.id = build.title_id,
+                     .game = title.isEmpty() ? tr("A game that isn’t in the library") : title,
+                     .size = build.size_on_disk,
+                     .complete = build.complete});
+            }
+            Spotlight::BuildStorageDialog dialog(
+                std::move(builds),
+                [find](u64 id) {
+                    const auto index = find(id);
+                    return index.data(GameListItemPath::HasIconRole).toBool()
+                               ? index.data(Qt::DecorationRole).value<QPixmap>()
+                               : QPixmap{};
+                },
+                this);
+            connect(&dialog, &Spotlight::BuildStorageDialog::RemoveRequested, game_builds,
+                    &GameBuilds::Remove);
+            dialog.exec();
+        });
     });
     connect(launcher, &Launcher::BuildMessageAccepted, this,
             [this, selected] { game_builds->AcceptMessage(selected()); });

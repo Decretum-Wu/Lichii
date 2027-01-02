@@ -342,6 +342,37 @@ void GameBuilds::Cancel(const Game& game) {
     manager->Cancel(game.id);
 }
 
+void GameBuilds::Remove(u64 id) {
+    first_builds.erase(id);
+    stopped_at.erase(id);
+    manager->SetStart(id, StartWith::Emulation);
+    QThreadPool::globalInstance()->start([self = QPointer(this), builds = manager, id] {
+        builds->Remove(id);
+        QMetaObject::invokeMethod(
+            qApp,
+            [self, id] {
+                if (self) {
+                    emit self->Changed(id);
+                }
+            },
+            Qt::QueuedConnection);
+    });
+}
+
+void GameBuilds::List(std::function<void(std::vector<Stored>)> then) {
+    QThreadPool::globalInstance()->start([self = QPointer(this), builds = manager,
+                                          then = std::move(then)] {
+        QMetaObject::invokeMethod(
+            qApp,
+            [self, list = builds->List(), then] {
+                if (self) {
+                    then(list);
+                }
+            },
+            Qt::QueuedConnection);
+    });
+}
+
 void GameBuilds::Choose(const Game& game, PlayWay way) {
     manager->SetStart(game.id, StartOf(way));
     emit Changed(game.id);

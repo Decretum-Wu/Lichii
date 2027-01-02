@@ -10,6 +10,7 @@
 #include "lichii/game_builds.h"
 #include "lichii/spotlight/build_choice.h"
 #include "lichii/spotlight/build_line.h"
+#include "lichii/spotlight/build_storage.h"
 #include "lichii/spotlight/build_strip.h"
 #include "lichii/spotlight/hero.h"
 #include "lichii/spotlight/nextendo_live.h"
@@ -280,6 +281,37 @@ private slots:
         builds.Cancel(game);
         QCOMPARE(builds.PageOf(game).view.state, State::NotBuilt);
         QVERIFY(!builds.PageOf(game).progress);
+    }
+
+    void StorageRemovesOnlyAfterAsking() {
+        constexpr u64 GiB = 1ULL << 30;
+        Spotlight::BuildStorageDialog dialog(
+            {{.id = 1, .game = QStringLiteral("Small"), .size = GiB, .complete = true},
+             {.id = 2, .game = QStringLiteral("Large"), .size = 2 * GiB, .complete = false}},
+            {}, &hero);
+        QSignalSpy removed(&dialog, &Spotlight::BuildStorageDialog::RemoveRequested);
+        dialog.show();
+        QVERIFY(VisibleText(&dialog).contains(QStringLiteral("3 GB on this PC")));
+        const auto press = [&](const char* name) {
+            auto* button = dialog.findChild<QAbstractButton*>(QString::fromLatin1(name));
+            QVERIFY(button != nullptr);
+            button->click();
+            QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+        };
+        press("remove2");
+        QCOMPARE(removed.count(), 0);
+        QVERIFY(VisibleText(&dialog).contains(QStringLiteral("Your save stays")));
+        press("keep2");
+        QCOMPARE(removed.count(), 0);
+        press("remove2");
+        press("confirm2");
+        QCOMPARE(removed.count(), 1);
+        QCOMPARE(removed[0][0].toULongLong(), 2ULL);
+        QVERIFY(VisibleText(&dialog).contains(QStringLiteral("1 GB on this PC")));
+        QVERIFY(!VisibleText(&dialog).contains(QStringLiteral("Large")));
+        press("remove1");
+        press("confirm1");
+        QVERIFY(VisibleText(&dialog).contains(QStringLiteral("No game is built")));
     }
 
     void LineMarksABuiltGame() {
