@@ -51,6 +51,7 @@ public:
     void SyncValues(std::span<SyncValuesType> values, VkBuffer base_src_buffer = VkBuffer{});
 
     void Barriers(bool is_prebarrier);
+    void RecordBarrier(bool is_prebarrier);
 
     void EndHostConditionalRendering();
 

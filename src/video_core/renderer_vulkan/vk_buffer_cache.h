@@ -363,6 +363,14 @@ public:
 
     bool CanReorderUpload(Buffer& buffer, std::span<const VideoCommon::BufferCopy> copies);
 
+    /// Whether the regions can be written in the upload command buffer, between barriers of the
+    /// writer's own. Unlike CanReorderUpload it leaves no mark, so the next write of the same bytes
+    /// can go there too; a writer that keeps its place marks them itself (Buffer::MarkUsage).
+    bool CanWriteAhead(Buffer& buffer, std::span<const VideoCommon::BufferCopy> copies);
+
+    /// Whether no submission in flight and nothing in the open command buffer uses the regions.
+    bool HasNoUnfinishedUse(Buffer& buffer, std::span<const VideoCommon::BufferCopy> copies);
+
     void FreeDeferredStagingBuffer(StagingBufferRef& ref);
 
     void PreCopyBarrier();

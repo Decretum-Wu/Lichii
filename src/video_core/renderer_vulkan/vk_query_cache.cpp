@@ -1469,6 +1469,7 @@ struct QueryCacheRuntimeImpl {
         , tfb_streamer(size_t(QueryType::StreamingByteCount), runtime, device, scheduler, memory_allocator, staging_pool)
         , primitives_succeeded_streamer(size_t(QueryType::StreamingPrimitivesSucceeded), runtime, tfb_streamer, device_memory_)
         , primitives_needed_minus_succeeded_streamer(size_t(QueryType::StreamingPrimitivesNeededMinusSucceeded), runtime, 0u)
+        , lazy_barriers{device_.IsMoltenVK()}
         , hcr_setup{}, hcr_is_set{}, is_hcr_running{}, maxwell3d{} {
 
         hcr_setup.sType = VK_STRUCTURE_TYPE_CONDITIONAL_RENDERING_BEGIN_INFO_EXT;
@@ -1512,10 +1513,16 @@ struct QueryCacheRuntimeImpl {
 
     std::vector<std::pair<DAddr, DAddr>> little_cache;
     std::vector<std::pair<VkBuffer, VkDeviceSize>> buffers_to_upload_to;
+    std::vector<Buffer*> upload_targets; ///< The buffers of buffers_to_upload_to
     std::vector<size_t> redirect_cache;
     std::vector<std::vector<VkBufferCopy>> copies_setup;
     /// A value copy by compute was recorded since the last pre-barrier of a sync (Barriers).
     bool value_copies_recorded{};
+    /// On MoltenVK the barriers of a sync wait for its first copy in the open command buffer: with
+    /// none, the render pass stays open.
+    bool lazy_barriers{};
+    bool prebarrier_owed{};
+    bool prebarrier_recorded{};
 
     // Host conditional rendering data
     std::optional<ConditionalRenderingResolvePass> conditional_resolve_pass;
@@ -1781,6 +1788,21 @@ VideoCommon::StreamerInterface* QueryCacheRuntime::GetStreamerInterface(QueryTyp
 }
 
 void QueryCacheRuntime::Barriers(bool is_prebarrier) {
+    if (impl->lazy_barriers) {
+        if (is_prebarrier) {
+            impl->prebarrier_owed = true;
+            impl->prebarrier_recorded = false;
+            return;
+        }
+        impl->prebarrier_owed = false;
+        if (!impl->prebarrier_recorded) {
+            return;
+        }
+    }
+    RecordBarrier(is_prebarrier);
+}
+
+void QueryCacheRuntime::RecordBarrier(bool is_prebarrier) {
     static constexpr VkMemoryBarrier READ_BARRIER{
         .sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER,
         .pNext = nullptr,
@@ -1868,9 +1890,11 @@ void QueryCacheRuntime::SyncValues(std::span<SyncValuesType> values, VkBuffer ba
     }
 
     // Vulkan part.
+    bool upload_first = impl->lazy_barriers && SyncValuesType::GeneratesBaseBuffer;
     if (VideoCommon::GpuSplit::PlayingUnlent() && VideoCommon::GpuSplit::QuerySyncEnabled()) {
         // EDEN_NX2_RENDER_QUERY_SYNC_E: outside a lent call, into the buffers the back obtained
         // for this op (and outdated the read downloads of); the back's cache is not entered.
+        upload_first = false;
         impl->buffers_to_upload_to.clear();
         for (const auto& [begin, end] : impl->little_cache) {
             const QuerySyncTarget* target = nullptr;
@@ -1893,6 +1917,7 @@ void QueryCacheRuntime::SyncValues(std::span<SyncValuesType> values, VkBuffer ba
         std::scoped_lock lk(impl->buffer_cache.mutex);
         impl->buffer_cache.BufferOperations([&] {
             impl->buffers_to_upload_to.clear();
+            impl->upload_targets.clear();
             for (auto& pair : impl->little_cache) {
                 static constexpr auto sync_info =
                     VideoCommon::ObtainBufferSynchronize::FullSynchronize;
@@ -1900,8 +1925,31 @@ void QueryCacheRuntime::SyncValues(std::span<SyncValuesType> values, VkBuffer ba
                 const auto [buffer, offset] = impl->buffer_cache.ObtainCPUBuffer(
                     pair.first, static_cast<u32>(pair.second - pair.first), sync_info, post_op);
                 impl->buffers_to_upload_to.emplace_back(buffer->Handle(), offset);
+                impl->upload_targets.push_back(buffer);
             }
         });
+        if (impl->lazy_barriers) {
+            // When nothing unfinished but other value writes uses the bytes, the values can be
+            // written ahead of the open command buffer, which leaves the render pass open.
+            const auto region = [&](size_t i) {
+                const size_t which = impl->redirect_cache[i];
+                return VideoCommon::BufferCopy{
+                    .src_offset = 0,
+                    .dst_offset = impl->buffers_to_upload_to[which].second + values[i].address -
+                                  impl->little_cache[which].first,
+                    .size = values[i].size,
+                };
+            };
+            for (size_t i = 0; upload_first && i < values.size(); ++i) {
+                upload_first = impl->buffer_cache.runtime.CanWriteAhead(
+                    *impl->upload_targets[impl->redirect_cache[i]], std::array{region(i)});
+            }
+            for (size_t i = 0; !upload_first && i < values.size(); ++i) {
+                const VideoCommon::BufferCopy copy = region(i);
+                impl->upload_targets[impl->redirect_cache[i]]->MarkUsage(copy.dst_offset,
+                                                                         copy.size);
+            }
+        }
         // The copies below are GPU writes the buffer cache doesn't record: reads taken before
         // them must not keep the bytes they downloaded as the newest.
         for (const auto& value : values) {
@@ -2029,6 +2077,33 @@ void QueryCacheRuntime::SyncValues(std::span<SyncValuesType> values, VkBuffer ba
         });
     }
 
+    if (upload_first) {
+        impl->scheduler.RecordWithUploadBuffer(
+            [src_buffer, groups = std::move(dst_groups), copies = std::move(flat_copies)](
+                vk::CommandBuffer, vk::CommandBuffer upload_cmdbuf) {
+                // After the earlier writes of the same bytes, and ahead of later uploads to them.
+                static constexpr VkMemoryBarrier ORDER_BARRIER{
+                    .sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER,
+                    .pNext = nullptr,
+                    .srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT,
+                    .dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT,
+                };
+                upload_cmdbuf.PipelineBarrier(vk::PIPELINE_STAGE_GRAPHICS_COMPUTE_TRANSFER,
+                                              VK_PIPELINE_STAGE_TRANSFER_BIT, 0, ORDER_BARRIER);
+                for (const DstCopyGroup& g : groups) {
+                    upload_cmdbuf.CopyBuffer(
+                        src_buffer, g.dst,
+                        vk::Span<VkBufferCopy>(copies.data() + g.first, g.count));
+                }
+                upload_cmdbuf.PipelineBarrier(VK_PIPELINE_STAGE_TRANSFER_BIT,
+                                              VK_PIPELINE_STAGE_TRANSFER_BIT, 0, ORDER_BARRIER);
+            });
+        return;
+    }
+    if (std::exchange(impl->prebarrier_owed, false)) {
+        RecordBarrier(true);
+        impl->prebarrier_recorded = true;
+    }
     impl->scheduler.RequestOutsideRenderPassOperationContext();
     Scheduler::CountCopy(dst_groups.size());
     const ComputeBufferCopy* const copier = impl->scheduler.BufferCopy();

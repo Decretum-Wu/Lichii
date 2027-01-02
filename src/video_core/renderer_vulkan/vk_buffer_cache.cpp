@@ -1256,6 +1256,27 @@ bool BufferCacheRuntime::CanReorderUpload(Buffer& buffer,
         }
         return false;
     }
+    const bool reorder = HasNoUnfinishedUse(buffer, copies);
+    // Whichever buffer the upload goes to, stamp its regions: a later upload to them stays in
+    // order behind it, since the upload command buffer has no barrier between its copies and the
+    // open command buffer runs after it.
+    for (const VideoCommon::BufferCopy& copy : copies) {
+        buffer.MarkUsage(copy.dst_offset, copy.size);
+    }
+    return reorder;
+}
+
+bool BufferCacheRuntime::CanWriteAhead(Buffer& buffer,
+                                       std::span<const VideoCommon::BufferCopy> copies) {
+    if (Settings::values.disable_buffer_reorder || BufferArena::Collecting()) {
+        return false;
+    }
+    buffer.NoteUpload();
+    return HasNoUnfinishedUse(buffer, copies);
+}
+
+bool BufferCacheRuntime::HasNoUnfinishedUse(Buffer& buffer,
+                                            std::span<const VideoCommon::BufferCopy> copies) {
     if (buffer.PrevUsageTick() != 0 && arena.IsFree(buffer.PrevUsageTick())) {
         buffer.ResetPrevUsageTracking();
     }
@@ -1292,12 +1313,6 @@ bool BufferCacheRuntime::CanReorderUpload(Buffer& buffer,
             buffer.ResetUsageTracking();
             reorder = true;
         }
-    }
-    // Whichever buffer the upload goes to, stamp its regions: a later upload to them stays in
-    // order behind it, since the upload command buffer has no barrier between its copies and the
-    // open command buffer runs after it.
-    for (const VideoCommon::BufferCopy& copy : copies) {
-        buffer.MarkUsage(copy.dst_offset, copy.size);
     }
     return reorder;
 }
