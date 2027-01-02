@@ -4097,6 +4097,136 @@ TEST_CASE("A Xenoblade Switch 2 render target reads back in the order its saves 
     CHECK(std::ranges::equal(sampled, drawn));
 }
 
+TEST_CASE("The first texture header gives an unlisted Switch 2 game's GOB order",
+          "[video_core][texture_cache][gob_layout]") {
+    using namespace Tegra::Texture;
+    const u64 saved_program_id = Settings::GetCurrentProgramID();
+    const bool saved_ampere = Tegra::g_nx2_ampere;
+    SCOPE_EXIT {
+        Settings::SetCurrentProgramID(saved_program_id);
+        Tegra::g_nx2_ampere = saved_ampere;
+    };
+    Tegra::g_nx2_ampere = true;
+    constexpr u64 program_id = 0x040047700D540000ULL; // 51 Worldwide Games
+    Settings::SetCurrentProgramID(program_id);
+    const bool maxwell = GENERATE(true, false);
+    CAPTURE(maxwell);
+
+    Fixture f{0x100000};
+    f.runtime.allow_cpu_uploads = true;
+    f.runtime.immediate_downloads = true;
+    f.runtime.separate_downloads = true;
+    f.runtime.allow_finish = true;
+    // On the heap: three channels don't fit on the 1 MiB stack a Windows thread gets.
+    std::deque<Tegra::Control::ChannelState> channels;
+    auto& channel = channels.emplace_back(1);
+    channel.memory_manager = f.memory.get();
+    channel.Init(f.system, program_id);
+    CHECK(f.memory->UsesNativeGobOrder());
+    // A second address space of the game, from before the order is known.
+    const auto second = std::make_shared<Tegra::MemoryManager>(f.system, f.device, 32, 1ULL << 31,
+                                                               16);
+    auto& second_channel = channels.emplace_back(3);
+    second_channel.memory_manager = second.get();
+    second_channel.Init(f.system, program_id);
+    f.cache->CreateChannel(second_channel);
+    f.cache->BindToChannel(f.state.bind_id);
+    SCOPE_EXIT {
+        f.cache->BindToChannel(f.state.bind_id);
+        f.cache->EraseChannel(second_channel.bind_id);
+    };
+    const bool read_back_before = GENERATE(false, true);
+    CAPTURE(read_back_before);
+
+    constexpr u32 width = 320;
+    constexpr u32 height = 180;
+    constexpr u32 block_height = 3;
+    constexpr size_t guest_size = 245760;
+    constexpr GPUVAddr target_addr = 0x200000;
+    constexpr GPUVAddr art_addr = 0x300000;
+    constexpr DAddr target_cpu = 0x10000;
+    constexpr DAddr art_cpu = 0x50000;
+    f.memory->Map(target_addr, target_cpu, 0x40000, Tegra::PTEKind::PITCH, true);
+    f.memory->Map(art_addr, art_cpu, 0x40000, Tegra::PTEKind::PITCH, true);
+    const auto header = [&](GPUVAddr address, bool hint) {
+        TICEntry tic{};
+        tic.address_low = static_cast<u32>(address);
+        tic.format.Assign(TextureFormat::A8B8G8R8);
+        tic.r_type.Assign(ComponentType::UNORM);
+        tic.g_type.Assign(ComponentType::UNORM);
+        tic.b_type.Assign(ComponentType::UNORM);
+        tic.a_type.Assign(ComponentType::UNORM);
+        tic.texture_type.Assign(TextureType::Texture2D);
+        tic.header_version.Assign(TICHeaderVersion::BlockLinear);
+        tic.block_height.Assign(block_height);
+        tic.load_store_hint.Assign(hint ? 1 : 0);
+        tic.width_minus_one.Assign(width - 1);
+        tic.height_minus_1.Assign(height - 1);
+        return tic;
+    };
+    std::vector<u8> drawn(size_t{width} * height * 4);
+    std::vector<u8> art(drawn.size());
+    for (size_t i = 0; i < drawn.size(); ++i) {
+        drawn[i] = static_cast<u8>(i * 7 + (i >> 8));
+        art[i] = static_cast<u8>(i * 5 + (i >> 9));
+    }
+    std::vector<u8> uploaded(art.size());
+    f.runtime.inspect_upload = [&](std::span<const u8> data, auto copies) {
+        for (const auto& copy : copies) {
+            for (u32 y = 0; y < copy.image_extent.height; ++y) {
+                const auto row = data.subspan(copy.buffer_offset + y * copy.buffer_row_length * 4,
+                                              copy.image_extent.width * 4);
+                const size_t texel = (copy.image_offset.y + y) * width + copy.image_offset.x;
+                std::ranges::copy(row, uploaded.begin() + texel * 4);
+            }
+        }
+    };
+
+    // Before any header: a target is drawn, and the game's own art is loaded.
+    SwizzleTexture(std::span{f.bytes + (art_cpu - target_cpu), guest_size}, art, 4, width, height,
+                   1, block_height, 0, 1, !maxwell);
+    bool retry = false;
+    const auto target = Access::FindOrInsert(
+        *f.cache, VideoCommon::ImageInfo{header(target_addr, false)}, target_addr, retry);
+    REQUIRE(target);
+    REQUIRE(Access::Image(*f.cache, target).guest_size_bytes == guest_size);
+    Access::WriteGpu(*f.cache, target, drawn);
+    if (read_back_before) {
+        f.cache->DownloadMemory(target_cpu, guest_size);
+    }
+    const auto art_image = Access::FindOrInsert(
+        *f.cache, VideoCommon::ImageInfo{header(art_addr, false)}, art_addr, retry);
+    REQUIRE(art_image);
+    Access::PrepareRead(*f.cache, art_image);
+    CHECK(std::ranges::equal(uploaded, art) == !maxwell);
+    const size_t uploads = f.runtime.uploaded.size();
+
+    CHECK(Access::ImageForView(*f.cache, header(target_addr, maxwell)) == target);
+    CHECK(f.memory->UsesNativeTiling());
+    CHECK(f.memory->UsesNativeGobOrder() == !maxwell);
+    CHECK(second->UsesNativeGobOrder() == !maxwell);
+    CHECK_FALSE(second->AwaitsGobOrder());
+
+    CHECK(Access::ImageForView(*f.cache, header(art_addr, maxwell)) == art_image);
+    Access::PrepareRead(*f.cache, art_image);
+    CHECK(std::ranges::equal(uploaded, art));
+    CHECK(f.runtime.uploaded.size() == uploads + (maxwell ? 1 : 0));
+
+    f.cache->DownloadMemory(target_cpu, guest_size);
+    std::vector<u8> expected(guest_size);
+    SwizzleTexture(expected, drawn, 4, width, height, 1, block_height, 0, 1, !maxwell);
+    CHECK(std::ranges::equal(std::span<const u8>{f.bytes, guest_size}, expected));
+
+    // A later header does not change it, and another address space of the game starts with it.
+    CHECK(Access::ImageForView(*f.cache, header(target_addr, !maxwell)));
+    CHECK(f.memory->UsesNativeGobOrder() == !maxwell);
+    Tegra::MemoryManager other{f.system, f.device, 32, 1ULL << 31, 16};
+    auto& later = channels.emplace_back(2);
+    later.memory_manager = &other;
+    later.Init(f.system, program_id);
+    CHECK(other.UsesNativeGobOrder() == !maxwell);
+}
+
 TEST_CASE("Xenoblade Switch 2 preserves native-order provenance across DMA, blits, flushes, and CPU writes",
           "[video_core][texture_cache][gob_layout]") {
     using namespace Tegra::Texture;

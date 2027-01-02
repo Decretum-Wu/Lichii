@@ -353,6 +353,118 @@ TEST_CASE("Copies of a volume's slices use the GOB order the device asked for",
     }
 }
 
+TEST_CASE("Copies made before the GOB order is known end up in the order the game uses",
+          "[video_core][dma][dma_slices]") {
+    DmaFixture f;
+    using F = DmaFixture;
+    const bool maxwell = GENERATE(true, false);
+    CAPTURE(maxwell);
+    f.memory->EnableNativeTiling();
+    f.memory->AwaitGobOrder(0x040047700D540000ULL);
+    REQUIRE(f.memory->AwaitsGobOrder());
+
+    constexpr u32 pitch = F::LineBytes;
+    const std::vector<u8> first = Pattern(pitch * F::Lines);
+    std::vector<u8> second = first;
+    std::ranges::reverse(second);
+    std::ranges::copy(first, f.Bytes(F::Pitch));
+    // Two writes of the same lines and one of another slice.
+    f.CopyLines({F::Pitch, pitch, 0}, {F::BlockLinear, 0, 0});
+    f.UploadLines(second, 0);
+    f.UploadLines(first, 3);
+    f.memory->SettleGobOrder(maxwell);
+    CHECK_FALSE(f.memory->AwaitsGobOrder());
+    CHECK(f.memory->UsesNativeGobOrder() == !maxwell);
+    CHECK(f.system.MaxwellGobProgram() == (maxwell ? 0x040047700D540000ULL : 0));
+
+    f.native_gob_order = !maxwell;
+    const std::vector<u8> before = f.ReadVolume(F::BlockLinear);
+    for (u32 line = 0; line < F::Lines; ++line) {
+        CAPTURE(line);
+        CHECK(std::memcmp(&before[F::LineOffset(0, line)], &second[line * pitch], pitch) == 0);
+        CHECK(std::memcmp(&before[F::LineOffset(3, line)], &first[line * pitch], pitch) == 0);
+    }
+
+    // One that was still being written when the order was settled.
+    f.memory->NoteNativeGobWrite({.address = F::BlockLinear,
+                                  .bytes_per_pixel = 1,
+                                  .width = F::Width,
+                                  .height = F::Height,
+                                  .depth = F::Depth,
+                                  .extent_x = 64,
+                                  .extent_y = 8});
+    CHECK((f.ReadVolume(F::BlockLinear) == before) == !maxwell);
+}
+
+TEST_CASE("An upload across slices is rewritten whole when the GOB order becomes known",
+          "[video_core][dma][dma_slices]") {
+    DmaFixture f;
+    using F = DmaFixture;
+    f.memory->EnableNativeTiling();
+    f.memory->AwaitGobOrder(0x040047700D540000ULL);
+    constexpr u32 lines = F::SliceLines + F::Lines;
+    const std::vector<u8> source = Pattern(F::LineBytes * lines);
+    f.UploadLines(source, 1, lines);
+    f.memory->SettleGobOrder(true);
+    const std::vector<u8> volume = f.ReadVolume(F::BlockLinear);
+    for (u32 line = 0; line < lines; ++line) {
+        CAPTURE(line);
+        CHECK(std::memcmp(&volume[F::LineOffset(1, line)], &source[line * F::LineBytes],
+                          F::LineBytes) == 0);
+    }
+}
+
+TEST_CASE("An upload cut to its surface is rewritten as it was cut once the GOB order is known",
+          "[video_core][dma][dma_rows]") {
+    DmaFixture f;
+    using F = DmaFixture;
+    // Whole, these rows would go on into the next rows of blocks.
+    constexpr u32 lines = 3;
+    constexpr u32 row_bytes = 336;
+    constexpr u32 copied = F::Width - F::OriginX;
+    constexpr size_t block_row_bytes = size_t{128} * (8 << F::BlockHeight) * (1 << F::BlockDepth);
+    const std::vector<u8> memory = Pattern(0x10000);
+    const std::vector<u8> source = Pattern(row_bytes * lines);
+    std::ranges::copy(memory, f.Bytes(F::BlockLinear));
+    f.memory->EnableNativeTiling();
+    f.memory->AwaitGobOrder(0x040047700D540000ULL);
+    f.line_bytes = row_bytes;
+    f.UploadLines(source, 0, lines);
+    f.memory->SettleGobOrder(true);
+
+    const std::vector<u8> volume = f.ReadVolume(F::BlockLinear);
+    for (u32 line = 0; line < lines; ++line) {
+        CAPTURE(line);
+        CHECK(std::memcmp(&volume[F::LineOffset(0, line)], &source[line * row_bytes], copied) == 0);
+    }
+    CHECK(std::ranges::equal(
+        std::span{f.Bytes(F::BlockLinear), memory.size()}.subspan(block_row_bytes),
+        std::span{memory}.subspan(block_row_bytes)));
+}
+
+TEST_CASE("Memory that was reused since a copy keeps its bytes when the GOB order becomes known",
+          "[video_core][dma][dma_slices]") {
+    DmaFixture f;
+    using F = DmaFixture;
+    f.memory->EnableNativeTiling();
+    f.memory->AwaitGobOrder(0x040047700D540000ULL);
+    f.UploadLines(Pattern(F::LineBytes * F::Lines), 0);
+    const std::vector<u8> reused = Pattern(F::VolumeBytes());
+    SECTION("the guest wrote it") {
+        std::ranges::copy(reused, f.Bytes(F::BlockLinear));
+    }
+    SECTION("the address maps other memory") {
+        // The memory of Pitch.
+        std::ranges::copy(reused, f.Bytes(F::Pitch));
+        f.memory->Map(F::BlockLinear, 0x10000, 0x10000, Tegra::PTEKind::GENERIC_16BX2, true);
+        f.memory->SettleGobOrder(true);
+        CHECK(std::ranges::equal(std::span{f.Bytes(F::Pitch), reused.size()}, reused));
+        return;
+    }
+    f.memory->SettleGobOrder(true);
+    CHECK(std::ranges::equal(std::span{f.Bytes(F::BlockLinear), reused.size()}, reused));
+}
+
 TEST_CASE("A DMA copy with a negative pitch takes its lines downwards",
           "[video_core][dma][dma_pitch]") {
     // The offset is the first line's, the highest in memory.
