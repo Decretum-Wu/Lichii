@@ -16,6 +16,9 @@ add_library(core STATIC
     constants.h
     core.cpp
     core.h
+    game_build/game_build.h
+    game_build/stand_in.cpp
+    game_build/unsupported.cpp
     game_settings.cpp
     game_settings.h
     core_timing.cpp
