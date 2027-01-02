@@ -7,6 +7,7 @@
 #include <QSignalSpy>
 #include <QtTest/QtTest>
 
+#include "lichii/game_builds.h"
 #include "lichii/spotlight/build_choice.h"
 #include "lichii/spotlight/build_line.h"
 #include "lichii/spotlight/build_strip.h"
@@ -222,6 +223,63 @@ private slots:
         strip.SetProgress(progress);
         QVERIFY(VisibleText(&strip).contains(QStringLiteral("About 9 min left")));
         QVERIFY(VisibleText(&strip).contains(QStringLiteral("94% kept · 6% redone")));
+    }
+
+    void BuildsFromStartToFinish() {
+        // The stand-in never reads the file, so any pointer that isn't null will do.
+        const auto file = std::shared_ptr<FileSys::VfsFile>(std::make_shared<int>(),
+                                                            reinterpret_cast<FileSys::VfsFile*>(1));
+        GameBuilds builds(Core::GameBuild::MakeStandIn(1.0), [file](const QString&) { return file; });
+        const GameBuilds::Game game{1, QStringLiteral("Test game"), QStringLiteral("game.nsp")};
+        QCOMPARE(builds.PageOf(game).view.state, State::NotBuilt);
+
+        bool asked = false;
+        connect(&builds, &GameBuilds::ChoiceReady, &builds, [&] { asked = true; });
+        builds.Ask(game);
+        QTRY_VERIFY(asked);
+        QCOMPARE(builds.PageOf(game).view.state, State::NotBuilt);
+
+        QSignalSpy finished(&builds, &GameBuilds::Finished);
+        builds.Start(game);
+        QTRY_VERIFY(builds.PageOf(game).progress &&
+                    builds.PageOf(game).progress->code.made > 0.1);
+        QCOMPARE(builds.PageOf(game).view.state, State::Building);
+
+        builds.Pause(game);
+        const auto paused = builds.PageOf(game).progress;
+        QVERIFY(paused && paused->stage == Spotlight::BuildProgress::Stage::Paused);
+        builds.Start(game);
+        QTRY_COMPARE(finished.count(), 1);
+        auto page = builds.PageOf(game);
+        QCOMPARE(page.view.state, State::Ready);
+        QCOMPARE(page.view.way, PlayWay::Build);
+        QVERIFY(!page.progress && !page.view.update);
+
+        builds.Choose(game, PlayWay::Emulation);
+        QCOMPARE(builds.PageOf(game).view.way, PlayWay::Emulation);
+
+        // An update keeps the game ready and never turns the build back on.
+        builds.Start(game);
+        QTRY_VERIFY(builds.PageOf(game).view.update.has_value());
+        page = builds.PageOf(game);
+        QCOMPARE(page.view.state, State::Ready);
+        QVERIFY(!page.progress);
+        QVERIFY(page.view.update->code.kept > 0.9);
+        QTRY_VERIFY(!builds.PageOf(game).view.update);
+        QCOMPARE(builds.PageOf(game).view.way, PlayWay::Emulation);
+        QCOMPARE(finished.count(), 1);
+    }
+
+    void CancelLeavesNothing() {
+        const auto file = std::shared_ptr<FileSys::VfsFile>(std::make_shared<int>(),
+                                                            reinterpret_cast<FileSys::VfsFile*>(1));
+        GameBuilds builds(Core::GameBuild::MakeStandIn(5.0), [file](const QString&) { return file; });
+        const GameBuilds::Game game{1, QStringLiteral("Test game"), QStringLiteral("game.nsp")};
+        builds.Start(game);
+        QTRY_VERIFY(builds.PageOf(game).progress.has_value());
+        builds.Cancel(game);
+        QCOMPARE(builds.PageOf(game).view.state, State::NotBuilt);
+        QVERIFY(!builds.PageOf(game).progress);
     }
 
     void LineMarksABuiltGame() {

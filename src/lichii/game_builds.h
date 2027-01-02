@@ -40,13 +40,6 @@ public:
     bool Supported() const {
         return supported;
     }
-    /// Games whose work the player paused. They stay paused when Lichii starts again.
-    void SetPaused(std::set<u64> games) {
-        paused = std::move(games);
-    }
-    const std::set<u64>& Paused() const {
-        return paused;
-    }
 
     Page PageOf(const Game& game) const;
     /// Finds out whether the game can be built, for PageOf.
@@ -60,15 +53,17 @@ public:
     void Pause(const Game& game);
     void Cancel(const Game& game);
     void Choose(const Game& game, Spotlight::PlayWay way);
+    /// The next start uses `way`, without changing the player's choice.
+    void ChooseOnce(const Game& game, Spotlight::PlayWay way);
     void AcceptMessage(const Game& game);
     void DismissMessage(const Game& game);
 
 signals:
     void Changed(quint64 id);
-    void PausedChanged();
     void ChoiceReady(const GameBuilds::Game& game, const Spotlight::BuildPlan& plan);
     void Finished(quint64 id);
-    void PlayOnceRequested(Spotlight::PlayWay way);
+    /// The player wants to go on with emulation after the built game stopped.
+    void PlayRequested();
 
 private:
     enum class Problem { None, Space, Failed, EndedBadly };
@@ -83,7 +78,6 @@ private:
     std::map<u64, Core::GameBuild::Check> checks;
     std::map<u64, double> stopped_at;
     std::set<u64> first_builds;
-    std::set<u64> paused;
     std::set<u64> no_space;
     std::set<u64> dismissed;
 };

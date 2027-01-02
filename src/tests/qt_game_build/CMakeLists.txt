@@ -33,6 +33,9 @@ struct GameListItemPlayTime {
 
 add_executable(qt_game_build_tests
     game_build.cpp
+    ../../core/game_build/stand_in.cpp
+    ../../lichii/game_builds.cpp
+    ../../lichii/game_builds.h
     ../../lichii/spotlight/big_picture.cpp
     ../../lichii/spotlight/big_picture.h
     ../../lichii/spotlight/build_choice.cpp

@@ -81,6 +81,7 @@ class QMenu;
 class QHBoxLayout;
 class WaitTreeWidget;
 class PerformanceOverlay;
+class GameBuilds;
 class SaveManager;
 class SaveSyncManager;
 namespace Spotlight {
@@ -608,6 +609,8 @@ private:
     bool CheckSaveFolder();
     /// Reads the save of the selected game again, once nothing changes for a moment.
     void RefreshSaveLine();
+    void ConnectGameBuilds();
+    void UpdateGameBuild();
     /// Says next to Play when the selected game's save was last backed up.
     void UpdateSaveLine();
     bool OpenModStore(QWidget* parent, u64 initial_title_id, const std::string& file_name,
@@ -716,6 +719,7 @@ private:
     bool save_sync_given_up = false;
     /// Shown when the loading screen is gone.
     QString save_warning;
+    GameBuilds* game_builds = nullptr;
     QTimer save_line_timer;
     /// The game and the profile that the line is about.
     std::pair<u64, std::string> save_line_shows;

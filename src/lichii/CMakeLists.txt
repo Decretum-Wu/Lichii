@@ -302,6 +302,7 @@ add_executable(lichii
     nup_dialogs.h nup_dialogs.cpp
     shader_warm_dialog.h shader_warm_dialog.cpp
     recommended_settings_dialog.h recommended_settings_dialog.cpp
+    game_builds.h game_builds.cpp
     save_manager.h save_manager.cpp
     save_sync_manager.h save_sync_manager.cpp
     save_sync_page.h save_sync_page.cpp

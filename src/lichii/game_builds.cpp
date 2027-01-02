@@ -5,6 +5,7 @@
 
 #include <utility>
 
+#include <QCoreApplication>
 #include <QPointer>
 #include <QThreadPool>
 
@@ -18,6 +19,10 @@ using Spotlight::GameBuildView;
 using Spotlight::PlayWay;
 
 namespace {
+
+StartWith StartOf(PlayWay way) {
+    return way == PlayWay::Build ? StartWith::Build : StartWith::Emulation;
+}
 
 bool Works(Phase phase) {
     return phase == Phase::Waiting || phase == Phase::Reading || phase == Phase::Building ||
@@ -240,9 +245,12 @@ void GameBuilds::Check(const Game& game, std::function<void(const Core::GameBuil
     QThreadPool::globalInstance()->start([self = QPointer(this), builds = manager, open_file = open,
                                           game, then = std::move(then)] {
         const auto file = open_file(game.path);
-        const auto check =
-            file ? builds->CheckGame(game.id, file)
-                 : Core::GameBuild::Check{.availability = Availability::Unreadable};
+        Core::GameBuild::Check check;
+        if (file) {
+            check = builds->CheckGame(game.id, file);
+        } else {
+            check.availability = Availability::Unreadable;
+        }
         QMetaObject::invokeMethod(
             qApp,
             [self, id = game.id, check, then] {
@@ -277,7 +285,7 @@ void GameBuilds::CatchUp(const std::vector<Game>& library) {
         Check(game, [this, game](const auto& check) {
             const State state = manager->GetState(game.id);
             const bool able = check.availability == Availability::Available;
-            if (able && !paused.contains(game.id)) {
+            if (able && !state.paused_by_user) {
                 if (state.phase == Phase::Paused) {
                     stopped_at.insert_or_assign(game.id, Fraction(state));
                     Start(game);
@@ -318,9 +326,6 @@ void GameBuilds::Start(const Game& game) {
     }
     dismissed.erase(game.id);
     no_space.erase(game.id);
-    if (paused.erase(game.id)) {
-        emit PausedChanged();
-    }
     if (!manager->GetState(game.id).build.complete) {
         first_builds.insert(game.id);
     }
@@ -328,25 +333,22 @@ void GameBuilds::Start(const Game& game) {
 }
 
 void GameBuilds::Pause(const Game& game) {
-    if (paused.insert(game.id).second) {
-        emit PausedChanged();
-    }
     manager->Pause(game.id);
 }
 
 void GameBuilds::Cancel(const Game& game) {
     first_builds.erase(game.id);
     stopped_at.erase(game.id);
-    if (paused.erase(game.id)) {
-        emit PausedChanged();
-    }
     manager->Cancel(game.id);
 }
 
 void GameBuilds::Choose(const Game& game, PlayWay way) {
-    manager->SetStart(game.id,
-                      way == PlayWay::Build ? StartWith::Build : StartWith::Emulation);
+    manager->SetStart(game.id, StartOf(way));
     emit Changed(game.id);
+}
+
+void GameBuilds::ChooseOnce(const Game& game, PlayWay way) {
+    manager->SetStartOnce(game.id, StartOf(way));
 }
 
 void GameBuilds::AcceptMessage(const Game& game) {
@@ -356,7 +358,8 @@ void GameBuilds::AcceptMessage(const Game& game) {
         break;
     case Problem::EndedBadly:
         DismissMessage(game);
-        emit PlayOnceRequested(PlayWay::Emulation);
+        ChooseOnce(game, PlayWay::Emulation);
+        emit PlayRequested();
         break;
     case Problem::None:
     case Problem::Space:

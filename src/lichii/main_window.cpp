@@ -60,15 +60,18 @@
 #include "lichii/pc_trial.h"
 #include "lichii/recommended_settings_dialog.h"
 #include "lichii/game/console_badge.h"
+#include "lichii/game_builds.h"
 #include "lichii/save_manager.h"
 #include "lichii/save_sync_manager.h"
 #include "lichii/saves_page.h"
+#include "lichii/saves_widgets.h"
 #include "lichii/save_recovery_dialog.h"
 #include "lichii/settings_transfer_dialog.h"
 #include "lichii/util/settings_archive.h"
 #include "lichii/shader_warm_dialog.h"
 #include <QAbstractItemView>
 #include "lichii/spotlight/big_picture_nav.h"
+#include "lichii/spotlight/build_choice.h"
 #include "lichii/spotlight/confirm.h"
 #include "lichii/spotlight/controller_keyboard.h"
 #include "lichii/spotlight/dialog.h"
@@ -1559,6 +1562,7 @@ void MainWindow::InitializeWidgets() {
         OpenGameSaves(game.data(GameListItemPath::ProgramIdRole).toULongLong(),
                       game.data(GameListItemPath::FullPathRole).toString().toStdString());
     });
+    ConnectGameBuilds();
     connect(launcher, &Spotlight::Launcher::BigPictureBootFinished, this, [this] {
         if (big_picture_active && !emulation_running && big_picture_nav != nullptr) {
             big_picture_nav->FocusInitial();
@@ -5200,6 +5204,116 @@ bool MainWindow::CheckSaveFolder() {
         }
     }
     return true;
+}
+
+void MainWindow::ConnectGameBuilds() {
+    // For looking at the screens without an engine: a whole build takes this many seconds.
+    bool stand_in = false;
+    const double seconds =
+        qEnvironmentVariable("EDEN_NX2_GAME_BUILD_STAND_IN").toDouble(&stand_in);
+    game_builds = new GameBuilds(
+        stand_in ? Core::GameBuild::MakeStandIn(seconds)
+                 : Core::GameBuild::MakeManager(*QtCommon::system),
+        [](const QString& path) {
+            return Core::GetGameFileFromPath(QtCommon::vfs, path.toStdString());
+        },
+        this);
+    if (!game_builds->Supported()) {
+        return;
+    }
+    const auto game_of = [](const QModelIndex& index) {
+        return GameBuilds::Game{
+            .id = index.data(GameListItemPath::ProgramIdRole).toULongLong(),
+            .title = index.data(GameListItemPath::TitleRole).toString(),
+            .path = index.data(GameListItemPath::FullPathRole).toString(),
+        };
+    };
+    const auto selected = [this, game_of] { return game_of(game_list->SelectedGame()); };
+    using Spotlight::Launcher;
+
+    connect(game_list, &GameList::LibraryChanged, this, [this, selected] {
+        UpdateGameBuild();
+        if (!emulation_running) {
+            game_builds->Look(selected());
+        }
+    });
+    connect(game_list, &GameList::PopulatingCompleted, this, [this, game_of] {
+        std::vector<GameBuilds::Game> library;
+        const auto* const model = game_list->GetModel();
+        for (const auto& index :
+             model->match(model->index(0, 0), GameListItem::TypeRole,
+                          QVariant::fromValue(GameListItemType::Game), -1,
+                          Qt::MatchExactly | Qt::MatchRecursive)) {
+            library.push_back(game_of(index));
+        }
+        game_builds->CatchUp(library);
+    });
+    connect(game_builds, &GameBuilds::Changed, this, [this, selected](quint64 id) {
+        if (id == selected().id) {
+            UpdateGameBuild();
+        }
+    });
+    connect(game_builds, &GameBuilds::ChoiceReady, this,
+            [this](const GameBuilds::Game& game, const Spotlight::BuildPlan& plan) {
+                const auto index = game_list->SelectedGame();
+                // The player moved on while the game was read.
+                if (emulation_running ||
+                    index.data(GameListItemPath::ProgramIdRole).toULongLong() != game.id) {
+                    return;
+                }
+                const QPixmap icon = index.data(GameListItemPath::HasIconRole).toBool()
+                                         ? index.data(Qt::DecorationRole).value<QPixmap>()
+                                         : QPixmap{};
+                Spotlight::BuildChoiceDialog dialog(plan, icon, this);
+                if (dialog.exec() == QDialog::Accepted) {
+                    game_builds->Start(game);
+                }
+            });
+    connect(game_builds, &GameBuilds::PlayRequested, game_list, &GameList::PlaySelected);
+
+    connect(launcher, &Launcher::BuildRequested, this,
+            [this, selected] { game_builds->Ask(selected()); });
+    connect(launcher, &Launcher::PlayWayChosen, this, [this, selected](Spotlight::PlayWay way) {
+        game_builds->Choose(selected(), way);
+    });
+    connect(launcher, &Launcher::PlayOnceRequested, this,
+            [this, selected](Spotlight::PlayWay way) {
+                game_builds->ChooseOnce(selected(), way);
+                game_list->PlaySelected();
+            });
+    connect(launcher, &Launcher::BuildPauseRequested, this,
+            [this, selected] { game_builds->Pause(selected()); });
+    connect(launcher, &Launcher::BuildContinueRequested, this,
+            [this, selected] { game_builds->Start(selected()); });
+    connect(launcher, &Launcher::BuildCancelRequested, this, [this, selected] {
+        const auto game = selected();
+        const int answer = SaveWidgets::Ask(
+            this, {.icon = QStringLiteral("trash"),
+                   .tint = Spotlight::Color::Destructive(),
+                   .title = tr("Stop building %1?").arg(game.title),
+                   .text = tr("This deletes the finished parts. To keep them for later, pause it "
+                              "instead."),
+                   .safe = tr("Your saves aren’t touched."),
+                   .choices = {tr("Stop and delete"), tr("Keep building")},
+                   .destructive = true});
+        if (answer == 0) {
+            game_builds->Cancel(game);
+        }
+    });
+    connect(launcher, &Launcher::BuildMessageAccepted, this,
+            [this, selected] { game_builds->AcceptMessage(selected()); });
+    connect(launcher, &Launcher::BuildMessageDismissed, this,
+            [this, selected] { game_builds->DismissMessage(selected()); });
+}
+
+void MainWindow::UpdateGameBuild() {
+    const auto index = game_list->SelectedGame();
+    const auto page = game_builds->PageOf({
+        .id = index.data(GameListItemPath::ProgramIdRole).toULongLong(),
+        .title = index.data(GameListItemPath::TitleRole).toString(),
+        .path = index.data(GameListItemPath::FullPathRole).toString(),
+    });
+    launcher->SetBuild(page.view, page.progress, page.message);
 }
 
 void MainWindow::RefreshSaveLine() {
