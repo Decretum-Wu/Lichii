@@ -503,6 +503,20 @@ Value* Lifter::LiftFloat(const IR::Inst& inst) {
         return Bits(MulAdd(Float(inst, 0), Float(inst, 1), Float(inst, 2)));
     CASE2(FPMulSub):
         return Bits(MulAdd(Float(inst, 0), b.CreateFNeg(Float(inst, 1)), Float(inst, 2)));
+    CASE2(FPRecipEstimate): // The console's estimates have 8 bits, and programs refine them: exact is as good
+        return Bits(b.CreateFDiv(llvm::ConstantFP::get(Float(inst, 0)->getType(), 1.0), Float(inst, 0)));
+    CASE2(FPRSqrtEstimate): {
+        auto* root = b.CreateUnaryIntrinsic(In::sqrt, Float(inst, 0));
+        return Bits(b.CreateFDiv(llvm::ConstantFP::get(root->getType(), 1.0), root));
+    }
+    CASE2(FPRecipStepFused):
+        return Bits(MulAdd(llvm::ConstantFP::get(Float(inst, 0)->getType(), 2.0), b.CreateFNeg(Float(inst, 0)),
+                           Float(inst, 1)));
+    CASE2(FPRSqrtStepFused): {
+        auto* l = Float(inst, 0);
+        return Bits(b.CreateFMul(MulAdd(llvm::ConstantFP::get(l->getType(), 3.0), b.CreateFNeg(l), Float(inst, 1)),
+                                 llvm::ConstantFP::get(l->getType(), 0.5)));
+    }
     CASE2(FPRoundInt):
         return Bits(Round(Float(inst, 0), static_cast<RoundingMode>(Number(inst, 1))));
     case Opcode::FPHalfToSingle:
@@ -581,6 +595,10 @@ Value* Lifter::LiftFloat(const IR::Inst& inst) {
         return WithZeroHalf(b.CreateFAdd(Pick(both, both, 64 / size, [](unsigned i) { return i * 2; }),
                                          Pick(both, both, 64 / size, [](unsigned i) { return i * 2 + 1; })));
     }
+    CASE2(FPVectorRecipEstimate):
+        return Quad(b.CreateFDiv(number(1.0), FloatLanes(inst, 0, size)));
+    CASE2(FPVectorRSqrtEstimate):
+        return Quad(b.CreateFDiv(number(1.0), b.CreateUnaryIntrinsic(In::sqrt, FloatLanes(inst, 0, size))));
     CASE2(FPVectorRSqrtStepFused): // (3 - a * b) / 2, rounded once
         return Floats(inst, size, [&](auto* l, auto* r) {
             return b.CreateFMul(MulAdd(number(3.0), b.CreateFNeg(l), r), number(0.5));

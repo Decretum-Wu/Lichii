@@ -132,7 +132,8 @@ Body Read(const Module& module, const Program& program, const Function& function
             if (inside(address)) {
                 jumps.emplace_back(static_cast<u32>(self), static_cast<u32>(address));
             } else { // A part of its own, so that what it reads hides nothing of the other ways
-                Part away{.away = true};
+                Part away;
+                away.away = true;
                 leave(away, address);
                 body.parts[self].next.push_back(static_cast<u32>(body.parts.size()));
                 body.parts.push_back(away);
@@ -194,7 +195,10 @@ Body Read(const Module& module, const Program& program, const Function& function
                     --self;
                 }
                 body.parts[self].next.push_back(static_cast<u32>(body.parts.size()));
-                body.parts.push_back({.end = Part::End::TailUnknown, .away = true});
+                Part away;
+                away.end = Part::End::TailUnknown;
+                away.away = true;
+                body.parts.push_back(away);
                 break;
             }
             default:

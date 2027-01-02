@@ -822,6 +822,13 @@ private:
             }
             return true;
         }
+        if ((word & 0xFFFFF01F) == 0xD503201F) { // Hints: YIELD and WFE only save power
+            return true;
+        }
+        if ((word & 0x3F208C00) == 0x38200000) {
+            LiftAtomic(word);
+            return true;
+        }
         const A64::LocationDescriptor location{pc, Dynarmic::FP::FPCR{0}};
         IR::Block block{location};
         A64::TranslateSingleInstruction(block, location, word);
@@ -831,7 +838,7 @@ private:
             missing = false;
             values[&inst] = LiftOperation(inst);
             if (missing) { // Nothing of it is done but reads: emulation starts at this instruction
-                ++result.emulated[std::string{IR::GetNameOf(inst.GetOpcode())}];
+                ++result.emulated[fmt::format("{} ({:08x})", IR::GetNameOf(inst.GetOpcode()), word)];
                 pending.reset();
                 return false;
             }
@@ -842,6 +849,23 @@ private:
             Set(slot, value);
         }
         return true;
+    }
+
+    /// LDADD, LDCLR, LDEOR, LDSET, LDSMAX, LDSMIN, LDUMAX and LDUMIN: Dynarmic makes most of them loops.
+    void LiftAtomic(u32 word) {
+        using Rmw = llvm::AtomicRMWInst;
+        static constexpr std::array operations{Rmw::Add, Rmw::And, Rmw::Xor, Rmw::Or,
+                                               Rmw::Max, Rmw::Min, Rmw::UMax, Rmw::UMin};
+        const unsigned bits = 8u << (word >> 30);
+        const u32 operation = (word >> 12) & 7;
+        const u32 rn = (word >> 5) & 31;
+        auto* value = b.CreateTrunc(X((word >> 16) & 31), IntType(bits));
+        if (operation == 1) {
+            value = b.CreateNot(value);
+        }
+        auto* old = b.CreateAtomicRMW(operations[operation], b.CreateGEP(i8, memory, Get(rn)), value,
+                                      llvm::Align{bits / 8}, llvm::AtomicOrdering::SequentiallyConsistent);
+        SetX(word & 31, b.CreateZExt(old, i64));
     }
 
     Value* LiftOperation(const IR::Inst& inst);
