@@ -86,6 +86,16 @@ void ComputeBufferCopy::Barrier(vk::CommandBuffer cmdbuf, const ComputeBufferCop
     cmdbuf.PipelineBarrier(src_stages, dst_stages, 0, barrier);
 }
 
+void ComputeBufferCopy::Record(vk::CommandBuffer cmdbuf, const ComputeBufferCopy* copier,
+                               VkBuffer src, VkBuffer dst,
+                               std::span<const VkBufferCopy> regions) {
+    if (copier != nullptr) {
+        copier->Copy(cmdbuf, src, dst, regions);
+    } else {
+        cmdbuf.CopyBuffer(src, dst, regions);
+    }
+}
+
 void ComputeBufferCopy::NoteConditionalRendering(const VkConditionalRenderingBeginInfoEXT* info) {
     if (info != nullptr) {
         conditional_rendering = *info;
