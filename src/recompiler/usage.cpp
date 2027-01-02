@@ -23,7 +23,7 @@ using IR::Opcode;
 struct Part {
     Slots use; ///< Read before it is written
     Slots def;
-    enum class End { Next, Call, CallUnknown, Return, TailCall, TailUnknown, Exit } end{End::Next};
+    enum class End { Next, Call, CallUnknown, System, Return, TailCall, TailUnknown, Exit } end{End::Next};
     u32 callee{};
     u32 at{};
     std::vector<u32> next; ///< Parts
@@ -91,9 +91,11 @@ void Scan(Part& part, u32 pc, u32 word) {
             written[vec(inst)] = true;
             break;
         case Opcode::A64SetNZCV:
+        case Opcode::A64SetNZCVRaw:
             written |= AllFlags();
             break;
         case Opcode::A64GetCFlag:
+        case Opcode::A64GetNZCVRaw:
         case Opcode::ConditionalSelect32:
         case Opcode::ConditionalSelect64:
         case Opcode::ConditionalSelectNZCV:
@@ -168,6 +170,13 @@ Body Read(const Module& module, const Program& program, const Function& function
                 body.parts.emplace_back();
                 continue;
             }
+            if (flow.kind == Flow::Kind::System) {
+                part.at = pc;
+                part.end = Part::End::System;
+                part.next.push_back(static_cast<u32>(body.parts.size()));
+                body.parts.emplace_back();
+                continue;
+            }
             open = false;
             switch (flow.kind) {
             case Flow::Kind::Condition:
@@ -231,9 +240,14 @@ Slots ProgramUsage::Passed() {
     return ~(Range(9, 17) | Range(SlotQ + 16, SlotQ + 31) | AllFlags());
 }
 
+Slots ProgramUsage::PassedByJump() {
+    return Passed() | Range(16, 17);
+}
+
 ProgramUsage FindUsage(const Module& module, const Program& program) {
     const Slots passed = ProgramUsage::Passed();
     const Slots all = ~Slots{};
+    const Slots system = Range(0, 7);
     // What a call through a register writes, when it keeps the calling convention
     const Slots clobbered = Range(0, 18) | Range(30, 30) | Range(SlotQ, SlotQ + 7) |
                             Range(SlotQ + 16, SlotQ + 31) | AllFlags();
@@ -283,6 +297,16 @@ ProgramUsage FindUsage(const Module& module, const Program& program) {
                     need |= body.parts[next].need;
                 }
                 add(self.writes, part.def);
+#ifdef LICHII_RECOMPILER_TEST_STOPS
+                self.leaves = true;
+#endif
+                const bool leaves = part.end == Part::End::Call || part.end == Part::End::TailCall
+                                        ? result.functions.at(part.callee).leaves
+                                        : part.end != Part::End::Next && part.end != Part::End::Return;
+                if (leaves && !self.leaves) {
+                    self.leaves = true;
+                    changed = true;
+                }
                 switch (part.end) {
                 case Part::End::Next:
                     break;
@@ -301,6 +325,12 @@ ProgramUsage FindUsage(const Module& module, const Program& program) {
                     live = (live & ~clobbered) | passed;
                     need = (need & ~clobbered) | passed;
                     break;
+                case Part::End::System:
+                    add(result.after_call[part.at], live);
+                    add(self.writes, system);
+                    live |= system;
+                    need |= system;
+                    break;
                 case Part::End::Return:
                     live = self.returns;
                     break;
@@ -314,8 +344,8 @@ ProgramUsage FindUsage(const Module& module, const Program& program) {
                 }
                 case Part::End::TailUnknown:
                     add(self.writes, all);
-                    live = passed | self.returns;
-                    need = passed;
+                    live = ProgramUsage::PassedByJump() | self.returns;
+                    need = ProgramUsage::PassedByJump();
                     break;
                 case Part::End::Exit:
                     add(self.writes, all);

@@ -1150,6 +1150,7 @@ struct Memory::Impl {
         }
         if (SoftwareReadTrapsEnabled()) {
             ArmSoftwareReadTraps(vaddr, size);
+            CloseReadPages(vaddr, size);
             return;
         }
         // Clean cached read areas also need invalidation when reactive flushing is enabled.
@@ -2049,12 +2050,25 @@ struct Memory::Impl {
                 continue; // Opened below once nothing watches it
             }
             if (watched) {
+                const u64 page = address >> LICHII_PAGEBITS;
+                {
+                    std::scoped_lock lock{read_open_mutex};
+                    if (read_open_pages.size() == 0) {
+                        read_open_pages.ResizeAndClear(current_page_table->entries.size());
+                    }
+                    read_open_pages.GetAndFault(page).store(1, std::memory_order_relaxed);
+                    read_open_any.store(true);
+                }
                 DownloadFromRasterizer(address, LICHII_PAGESIZE);
+                std::scoped_lock lock{read_open_mutex};
+                if (read_open_pages.GetAndFault(page).load(std::memory_order_relaxed) == 0) {
+                    continue; // The GPU wrote it again meanwhile
+                }
+                host_buffer->Protect(address, LICHII_PAGESIZE, Common::MemoryPermission::Read);
             } else {
                 ResetPageWatch(address, LICHII_PAGESIZE);
+                host_buffer->Protect(address, LICHII_PAGESIZE, Common::MemoryPermission::ReadWrite);
             }
-            host_buffer->Protect(address, LICHII_PAGESIZE,
-                                 watched ? Common::MemoryPermission::Read : Common::MemoryPermission::ReadWrite);
             const bool still = entry.Type() == Common::PageType::RasterizerCachedMemory;
             if (still == watched) {
                 return true;
@@ -2064,6 +2078,31 @@ struct Memory::Impl {
             }
         }
         return true;
+    }
+
+    /// The GPU wrote these pages: built code's next read of one it had opened has to ask again.
+    void CloseReadPages(u64 vaddr, u64 size) {
+        if (!read_open_any.load()) {
+            return;
+        }
+        vaddr &= 0xffffffffffffULL;
+        const u64 page_end = ((vaddr + size - 1) >> LICHII_PAGEBITS) + 1;
+        std::scoped_lock lock{read_open_mutex};
+        u64 run = page_end;
+        for (u64 page = vaddr >> LICHII_PAGEBITS; page <= page_end; ++page) {
+            const bool open = page < page_end &&
+                              read_open_pages.GetOrDefault(page).load(std::memory_order_relaxed) != 0 &&
+                              std::as_const(current_page_table->entries)[page].Type() ==
+                                  Common::PageType::RasterizerCachedMemory;
+            if (open) {
+                read_open_pages.GetAndFault(page).store(0, std::memory_order_relaxed);
+                run = std::min(run, page);
+            } else if (run < page) {
+                host_buffer->Protect(run << LICHII_PAGEBITS, (page - run) << LICHII_PAGEBITS,
+                                     Common::MemoryPermission{});
+                run = page_end;
+            }
+        }
     }
 
     void InvalidateGPUMemory(u8* p, size_t size) {
@@ -2297,6 +2336,10 @@ struct Memory::Impl {
     static constexpr u8 WatchHeld = 0x80;
     static constexpr u8 WatchHoldAfter = 8;
     Common::SparseLargeVector<std::atomic<u8>> page_watch_states;
+    /// Watched pages built code may read without a trap until the GPU writes them
+    std::mutex read_open_mutex;
+    std::atomic<bool> read_open_any{};
+    Common::SparseLargeVector<std::atomic<u8>> read_open_pages;
     std::span<Core::GPUDirtyMemoryManager> gpu_dirty_managers;
     std::mutex sys_core_guard;
 #ifdef __ANDROID__

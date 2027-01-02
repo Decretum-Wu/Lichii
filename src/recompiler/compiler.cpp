@@ -29,6 +29,7 @@
 #include "dynarmic/frontend/A64/a64_location_descriptor.h"
 #include "dynarmic/frontend/A64/a64_types.h"
 #include "dynarmic/frontend/A64/translate/a64_translate.h"
+#include "dynarmic/interface/A64/config.h"
 #include "dynarmic/ir/acc_type.h"
 #include "dynarmic/ir/basic_block.h"
 #include "dynarmic/ir/cond.h"
@@ -70,7 +71,7 @@ public:
         : out{out_}, module{module_}, program{program_}, usage{usage_}, result{result_}, context{out.getContext()},
           b{context}, i1{b.getInt1Ty()}, i8{b.getInt8Ty()}, i32{b.getInt32Ty()}, i64{b.getInt64Ty()},
           f32{b.getFloatTy()}, f64{b.getDoubleTy()}, quad{llvm::FixedVectorType::get(i64, 2)},
-          ptr{b.getPtrTy()}, type{llvm::FunctionType::get(b.getVoidTy(), {ptr}, false)},
+          ptr{b.getPtrTy()}, type{llvm::FunctionType::get(b.getVoidTy(), {ptr, i32}, false)},
           base{out.getOrInsertGlobal("guest_base", i8)} {
         llvm::MDBuilder md{context};
         auto* root = md.createTBAARoot("recompiler");
@@ -94,6 +95,8 @@ public:
         blocks.clear();
         slots.clear();
         calls.clear();
+        resumes.clear();
+        unlifted.clear();
         paths.clear();
         for (const Block& block : source.blocks) {
             paths[block.begin].kept.set();
@@ -106,6 +109,24 @@ public:
             LiftBlock(source, block);
         }
         b.SetInsertPoint(entry);
+        if (!resumes.empty()) {
+            auto* start = NewBlock("start");
+            auto* resume = NewBlock("resume");
+            b.CreateCondBr(b.CreateICmpEQ(function->getArg(1), b.getInt32(0)), start, resume, Likely());
+            b.SetInsertPoint(resume);
+            auto* nowhere = NewBlock("nowhere");
+            auto* at = b.CreateSub(Load(i64, offsetof(GuestState, pc)), Address(0));
+            auto* jump = b.CreateSwitch(at, nowhere, static_cast<unsigned>(resumes.size()));
+            for (const auto& [pc, block] : resumes) {
+                jump->addCase(b.getInt64(pc), block);
+                if (!unlifted.contains(pc)) { // Emulation would be sent back there without end
+                    result.resumes.emplace_back(pc, source.entry);
+                }
+            }
+            b.SetInsertPoint(nowhere);
+            b.CreateUnreachable();
+            b.SetInsertPoint(start);
+        }
         ReadSlots(~Slots{});
         b.CreateBr(blocks.at(source.entry));
         // Only now is it known which registers the function uses.
@@ -265,7 +286,26 @@ private:
         if (pc == source.entry) {
             result.unstarted.push_back(pc);
         }
+        unlifted.insert(pc);
         Return(Address(pc));
+    }
+    /// From here on is code the function can also be entered at, with the registers of the state.
+    void Resume(u32 pc, const Slots& live) {
+        auto* block = NewBlock("resume");
+        b.SetInsertPoint(block);
+        calls.emplace_back(Mark(), live);
+        resumes.emplace_back(pc, block);
+    }
+    /// The same after the code left: nothing else comes here.
+    void ResumeOnly(u32 pc, const Slots& live) {
+        Resume(pc, live);
+        path->dirty.reset();
+        path->kept.reset();
+        flags.reset();
+    }
+    Slots After(u32 pc) const {
+        const auto it = usage.after_call.find(pc);
+        return it == usage.after_call.end() ? ~Slots{} : it->second;
     }
     /// The code of a function that starts at a guest address, or one that returns at once.
     Value* Lookup(Value* target) {
@@ -282,12 +322,11 @@ private:
     void Call(Value* callee, Value* target, u32 pc, const Usage* known) {
         auto* back = Address(s64{pc} + 4);
         SetX(30, back);
-        const auto it = usage.after_call.find(pc);
-        const Slots after = it == usage.after_call.end() ? ~Slots{} : it->second;
+        const Slots after = After(pc);
         const Slots changed = known ? known->writes : ~Slots{};
         SaveHere(known ? known->reads | (changed & after) : ProgramUsage::Passed() | after);
         Store(target, offsetof(GuestState, pc));
-        b.CreateCall(type, callee, {state});
+        b.CreateCall(type, callee, {state, b.getInt32(0)});
         auto* same = b.CreateICmpEQ(Load(i64, offsetof(GuestState, pc)), back);
         auto* next = NewBlock("back");
         auto* away = NewBlock("away");
@@ -297,11 +336,18 @@ private:
         b.CreateRetVoid();
         b.SetInsertPoint(next);
         RestoreHere(changed);
+        if (!known || known->leaves) {
+            auto* on = NewBlock("on");
+            b.CreateBr(on);
+            Resume(pc + 4, after);
+            b.CreateBr(on);
+            b.SetInsertPoint(on);
+        }
     }
     void TailCall(Value* callee, Value* target, const Usage* known) {
-        SaveHere(own.returns | (known ? known->reads : ProgramUsage::Passed()));
+        SaveHere(own.returns | (known ? known->reads : ProgramUsage::PassedByJump()));
         Store(target, offsetof(GuestState, pc));
-        auto* call = b.CreateCall(type, callee, {state});
+        auto* call = b.CreateCall(type, callee, {state, b.getInt32(0)});
         call->setTailCallKind(llvm::CallInst::TCK_MustTail);
         b.CreateRetVoid();
     }
@@ -347,11 +393,24 @@ private:
         for (u32 pc = block.begin; pc < block.end; pc += 4) {
             const u32 word = module.Word(pc);
             const Flow flow = DecodeFlow(word);
+#ifdef LICHII_RECOMPILER_TEST_STOPS // Stops and goes on at many places, to test just that
+            if (pc % (LICHII_RECOMPILER_TEST_STOPS * 4) == 0 && pc != source.entry &&
+                std::ranges::find(resumes, pc, [](const auto& resume) { return resume.first; }) == resumes.end()) {
+                Return(Address(pc));
+                ResumeOnly(pc, ~Slots{});
+            }
+#endif
             if (flow.kind == Flow::Kind::Next) {
                 if (!LiftInstruction(pc, word)) {
                     Leave(source, pc);
-                    return;
+                    ResumeOnly(pc + 4, ~Slots{});
                 }
+                continue;
+            }
+            if (flow.kind == Flow::Kind::System) {
+                Store(b.getInt32(((word >> 5) & 0xFFFF) + 1), offsetof(GuestState, system_call));
+                Return(Address(s64{pc} + 4));
+                ResumeOnly(pc + 4, After(pc));
                 continue;
             }
             if (flow.kind == Flow::Kind::Call || flow.kind == Flow::Kind::CallReg) {
@@ -366,7 +425,7 @@ private:
                 } else {
                     SetX(30, Address(s64{pc} + 4));
                     Return(Address(target));
-                    return;
+                    ResumeOnly(pc + 4, ~Slots{});
                 }
                 continue;
             }
@@ -420,7 +479,7 @@ private:
             TailCall(Lookup(to), to, nullptr);
             break;
         }
-        default: // SVC and traps: emulation runs them
+        default: // Traps: emulation runs them
             Leave(source, pc);
             break;
         }
@@ -665,8 +724,8 @@ private:
         auto* load = b.CreateAlignedLoad(IntType(bits), Pointer(inst), llvm::Align{bits / 8});
         load->setAtomic(llvm::AtomicOrdering::SequentiallyConsistent);
         Store(Arg(inst, 1), offsetof(GuestState, exclusive_address));
-        Store(b.CreateZExt(load, i64), offsetof(GuestState, exclusive_value));
-        return load;
+        Store(load, offsetof(GuestState, exclusive_value));
+        return bits == 128 ? b.CreateBitCast(load, quad) : load;
     }
     Value* WriteExclusive(const IR::Inst& inst, unsigned bits) {
         auto* address = Arg(inst, 1);
@@ -676,8 +735,9 @@ private:
         auto* done = NewBlock("exclusive_done");
         b.CreateCondBr(mine, attempt, done);
         b.SetInsertPoint(attempt);
-        auto* expected = b.CreateTrunc(Load(i64, offsetof(GuestState, exclusive_value)), IntType(bits));
-        auto* swap = b.CreateAtomicCmpXchg(b.CreateGEP(i8, memory, address), expected, Arg(inst, 2),
+        auto* expected = Load(IntType(bits), offsetof(GuestState, exclusive_value));
+        auto* value = b.CreateBitCast(Arg(inst, 2), IntType(bits));
+        auto* swap = b.CreateAtomicCmpXchg(b.CreateGEP(i8, memory, address), expected, value,
                                            llvm::Align{bits / 8},
                                            llvm::AtomicOrdering::SequentiallyConsistent,
                                            llvm::AtomicOrdering::SequentiallyConsistent);
@@ -908,6 +968,8 @@ private:
     std::map<u32, llvm::BasicBlock*> blocks;
     std::map<u32, llvm::AllocaInst*> slots;
     std::vector<std::pair<llvm::Instruction*, Slots>> calls;
+    std::vector<std::pair<u32, llvm::BasicBlock*>> resumes;
+    std::set<u32> unlifted; ///< Instructions left to emulation
     std::map<u32, Path> paths;
     Path* path{};
     std::unordered_map<const IR::Inst*, Value*> values;

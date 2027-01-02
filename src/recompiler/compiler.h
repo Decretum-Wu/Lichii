@@ -18,6 +18,7 @@ struct CompileResult {
     std::vector<u8> object; ///< Functions are named f_<offset in hex>; `guest_base` is the module's base
     std::string error;
     std::vector<u32> unstarted; ///< Functions whose first instruction is left to emulation
+    std::vector<std::pair<u32, u32>> resumes; ///< Places a function can go on from, and the function
     std::map<std::string, u32> emulated; ///< Instructions left to emulation, by what they need
 };
 

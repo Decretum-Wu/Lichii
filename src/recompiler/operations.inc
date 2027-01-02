@@ -80,11 +80,38 @@ Value* Lifter::LiftOperation(const IR::Inst& inst) {
     case Opcode::ConditionalSelectNZCV:
     CASE2(FPCompare):
         return nullptr; // FlagsOf reads them where they are used
+    case Opcode::A64GetCTR:
+        return b.getInt32(0x8444c004);
+    case Opcode::A64GetDCZID:
+        return b.getInt32(4);
+    case Opcode::A64DataCacheOperationRaised: { // The caches stay coherent by themselves: only zeroing does something
+        if (static_cast<A64::DataCacheOperation>(Number(inst, 1)) == A64::DataCacheOperation::ZeroByVA) {
+            auto* line = b.CreateGEP(i8, memory, b.CreateAnd(Arg(inst, 2), ~u64{63}));
+            auto* zeros = llvm::Constant::getNullValue(llvm::FixedVectorType::get(i64, 8));
+            b.CreateAlignedStore(zeros, line, llvm::Align{1})->setMetadata(llvm::LLVMContext::MD_tbaa, guest_tag);
+        }
+        return nullptr;
+    }
     case Opcode::GetCarryFromOp:
         if (inst.HasUses()) {
             missing = true;
         }
         return nullptr;
+    case Opcode::A64GetNZCVRaw: {
+        Value* all = b.getInt32(0);
+        for (int i = 0; i < 4; ++i) {
+            all = b.CreateOr(all, b.CreateShl(b.CreateZExt(Get(SlotFlags + i), i32), 31 - i));
+        }
+        return all;
+    }
+    case Opcode::A64SetNZCVRaw: {
+        flags.reset();
+        auto* all = Arg(inst, 0);
+        for (int i = 0; i < 4; ++i) {
+            Set(SlotFlags + i, b.CreateTrunc(b.CreateAnd(b.CreateLShr(all, 31 - i), 1), i8));
+        }
+        return nullptr;
+    }
     case Opcode::A64GetTPIDR:
         return Load(i64, offsetof(GuestState, tpidr));
     case Opcode::A64GetTPIDRRO:
@@ -109,8 +136,10 @@ Value* Lifter::LiftOperation(const IR::Inst& inst) {
         WriteMemory(inst);
         return nullptr;
     CASE4(A64ExclusiveReadMemory):
+    case Opcode::A64ExclusiveReadMemory128:
         return ReadExclusive(inst, size);
     CASE4(A64ExclusiveWriteMemory):
+    case Opcode::A64ExclusiveWriteMemory128:
         return WriteExclusive(inst, size);
     CASE4(A64AtomicAdd):
         return Atomic(inst, Rmw::Add, size);
@@ -265,6 +294,19 @@ Value* Lifter::LiftVector(const IR::Inst& inst) {
         return Quad(Pick(value, value, 128 / size, [&](unsigned i) { return i ^ (group / size - 1); }));
     };
     const unsigned count = size == 0 ? 0 : 128 / size;
+    const auto pairs = [&](ID id) {
+        auto* l = Lanes(inst, 0, size);
+        auto* r = Lanes(inst, 1, size);
+        return Quad(b.CreateBinaryIntrinsic(id, Pick(l, r, count, [](unsigned i) { return i * 2; }),
+                                            Pick(l, r, count, [](unsigned i) { return i * 2 + 1; })));
+    };
+    const auto low_pairs = [&](ID id) {
+        auto* both = b.CreateBitCast(Pick(Arg(inst, 0), Arg(inst, 1), 2, [](unsigned i) { return i * 2; }),
+                                     IntVector(size));
+        return WithZeroHalf(b.CreateBinaryIntrinsic(
+            id, Pick(both, both, count / 2, [](unsigned i) { return i * 2; }),
+            Pick(both, both, count / 2, [](unsigned i) { return i * 2 + 1; })));
+    };
     switch (op) {
     case Opcode::ZeroVector:
         return llvm::Constant::getNullValue(quad);
@@ -432,6 +474,30 @@ Value* Lifter::LiftVector(const IR::Inst& inst) {
                                      IntVector(size));
         return WithZeroHalf(b.CreateAdd(Pick(both, both, count / 2, [](unsigned i) { return i * 2; }),
                                         Pick(both, both, count / 2, [](unsigned i) { return i * 2 + 1; })));
+    }
+    CASE3(VectorPairedMaxS):
+        return pairs(In::smax);
+    CASE3(VectorPairedMaxU):
+        return pairs(In::umax);
+    CASE3(VectorPairedMinS):
+        return pairs(In::smin);
+    CASE3(VectorPairedMinU):
+        return pairs(In::umin);
+    CASE3(VectorPairedMaxLowerS):
+        return low_pairs(In::smax);
+    CASE3(VectorPairedMaxLowerU):
+        return low_pairs(In::umax);
+    CASE3(VectorPairedMinLowerS):
+        return low_pairs(In::smin);
+    CASE3(VectorPairedMinLowerU):
+        return low_pairs(In::umin);
+    CASE3(VectorSignedAbsoluteDifference):
+    CASE3(VectorUnsignedAbsoluteDifference): {
+        const bool is_signed = IR::GetNameOf(op).starts_with("VectorSigned");
+        auto* l = Lanes(inst, 0, size);
+        auto* r = Lanes(inst, 1, size);
+        return Quad(b.CreateSub(b.CreateBinaryIntrinsic(is_signed ? In::smax : In::umax, l, r),
+                                b.CreateBinaryIntrinsic(is_signed ? In::smin : In::umin, l, r)));
     }
     CASE4(VectorReduceAdd):
         return Quad(b.CreateInsertElement(llvm::Constant::getNullValue(IntVector(size)),

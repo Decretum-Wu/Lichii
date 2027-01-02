@@ -37,11 +37,11 @@ namespace Core {
 namespace {
 
 /// Changes with anything that changes what is built.
-constexpr u32 BuildVersion = 2;
+constexpr u32 BuildVersion = 4;
 /// Functions built together: more of them make better code, fewer use the cores better.
 constexpr size_t UnitSize = 400;
 
-__attribute__((sysv_abi)) void NoCode(Recompiler::GuestState*) {}
+__attribute__((sysv_abi)) void NoCode(Recompiler::GuestState*, u32) {}
 
 std::vector<std::vector<u8>> BuildModule(const Recompiler::Module& module, const std::filesystem::path& folder) {
     using Clock = std::chrono::steady_clock;
@@ -54,10 +54,12 @@ std::vector<std::vector<u8>> BuildModule(const Recompiler::Module& module, const
     const size_t units = (count + UnitSize - 1) / UnitSize;
     std::vector<std::vector<u8>> objects(units);
     std::atomic<size_t> next{};
+    std::atomic<size_t> finished{};
     std::atomic<u32> failed{};
     std::map<std::string, u32> emulated;
     std::mutex mutex;
     std::set<u32> enterable = program.taken;
+    std::vector<std::pair<u32, u32>> resumes;
     {
         std::vector<std::jthread> workers;
         const u32 cores = std::max(1u, std::thread::hardware_concurrency());
@@ -74,10 +76,15 @@ std::vector<std::vector<u8>> BuildModule(const Recompiler::Module& module, const
                         ++failed;
                     }
                     objects[unit] = std::move(built.object);
+                    if (const size_t done = finished.fetch_add(1) + 1; done * 10 / units != (done - 1) * 10 / units) {
+                        LOG_INFO(Core_ARM, "Recompiler: {}: {} of {} parts after {:.0f} s", module.name, done, units,
+                                 seconds());
+                    }
                     std::scoped_lock lock{mutex};
                     for (const auto& [what, times] : built.emulated) {
                         emulated[what] += times;
                     }
+                    resumes.insert(resumes.end(), built.resumes.begin(), built.resumes.end());
                     // Emulation would be sent back to these without end
                     for (const u32 entry : built.unstarted) {
                         enterable.erase(entry);
@@ -103,12 +110,17 @@ std::vector<std::vector<u8>> BuildModule(const Recompiler::Module& module, const
     if (failed != 0) {
         return {};
     }
-    // Which functions may be entered from outside, then the objects
-    std::vector<u8> index(enterable.size() * 4);
-    size_t at = 0;
+    // After the objects: where the code may be entered from outside, and the function that is there
     for (const u32 entry : enterable) {
-        std::memcpy(index.data() + at, &entry, 4);
-        at += 4;
+        resumes.emplace_back(entry, entry);
+    }
+    std::ranges::sort(resumes);
+    std::vector<u8> index(resumes.size() * 8);
+    size_t at = 0;
+    for (const auto& [place, entry] : resumes) {
+        std::memcpy(index.data() + at, &place, 4);
+        std::memcpy(index.data() + at + 4, &entry, 4);
+        at += 8;
     }
     objects.push_back(std::move(index));
     if (Common::FS::CreateDirs(folder)) {
@@ -178,6 +190,8 @@ void RecompiledProgram::Prepare() {
     }
     code_begin -= 4;
     table.assign((end - code_begin) / 4, &NoCode);
+    resumes.assign(table.size(), 0);
+    resumed.assign(1, &NoCode);
     if (const char* value = std::getenv("LICHII_RECOMPILE_STATS"); value != nullptr && value[0] == '1') {
         stops = std::make_unique<Stop[]>(table.size());
     }
@@ -208,12 +222,24 @@ void RecompiledProgram::Prepare() {
             continue;
         }
         u32 entries = 0;
-        for (size_t at = 0; at + 4 <= index.size(); at += 4) {
+        u32 inside = 0;
+        for (size_t at = 0; at + 8 <= index.size(); at += 8) {
+            u32 place{};
             u32 entry{};
-            std::memcpy(&entry, index.data() + at, 4);
-            if (const auto function = code->Find(entry)) {
-                table[(module.base + entry - code_begin) / 4] = function;
+            std::memcpy(&place, index.data() + at, 4);
+            std::memcpy(&entry, index.data() + at + 4, 4);
+            const auto function = code->Find(entry);
+            if (!function) {
+                continue;
+            }
+            const u64 slot = (module.base + place - code_begin) / 4;
+            if (place == entry) {
+                table[slot] = function;
                 ++entries;
+            } else {
+                resumes[slot] = static_cast<u32>(resumed.size());
+                resumed.push_back(function);
+                ++inside;
             }
         }
         module.faults = std::make_unique<Recompiler::FaultRange>(code->Memory(), [this](u64 address, bool write) {
@@ -221,8 +247,8 @@ void RecompiledProgram::Prepare() {
         });
         module.code = std::move(code);
         module.image = {};
-        LOG_INFO(Core_ARM, "Recompiler: {} at {:#x} uses built code, {} functions can be entered", module.name,
-                 module.base, entries);
+        LOG_INFO(Core_ARM, "Recompiler: {} at {:#x} uses built code, {} functions can be entered and go on at {} places",
+                 module.name, module.base, entries, inside);
     }
 }
 
@@ -254,22 +280,28 @@ void RecompiledProgram::Run(Recompiler::GuestState& state) const {
     const u32 host = _mm_getcsr();
     const u32 rounding = (state.fpcr >> 22) & 3; // Nearest, up, down, zero: x86 swaps up and down
     _mm_setcsr(0x1F80 | ((rounding & 1) << 14) | ((rounding & 2) << 12) | ((state.fpcr & (1u << 24)) ? 0x8040 : 0));
-    while (std::atomic_ref{state.halt}.load(std::memory_order_relaxed) == 0 && Starts(state.pc)) {
-        const u64 from = state.pc;
-        table[(state.pc - code_begin) / 4](&state);
-        if (state.pc == from) { // Its first instruction is left to emulation
-            break;
+    state.system_call = 0;
+    while (std::atomic_ref{state.halt}.load(std::memory_order_relaxed) == 0 && state.system_call == 0 &&
+           Starts(state.pc)) {
+        const u64 index = (state.pc - code_begin) / 4;
+        if (const Recompiler::Code start = table[index]; start != &NoCode) {
+            start(&state, 0);
+        } else {
+            resumed[resumes[index]](&state, 1);
         }
     }
     _mm_setcsr(host);
 }
 
-void RecompiledProgram::Count(u64 stopped_at, u64 built_ticks, u64 emulated_ticks) {
+void RecompiledProgram::CountBuilt(u64 ticks) {
+    built_total.fetch_add(ticks, std::memory_order_relaxed);
+}
+
+void RecompiledProgram::CountEmulated(u64 stopped_at, u64 emulated_ticks) {
     const u64 index = (stopped_at - code_begin) / 4;
     Stop& stop = stops[index < table.size() ? index : 0];
     stop.times.fetch_add(1, std::memory_order_relaxed);
     stop.emulated_ticks.fetch_add(emulated_ticks, std::memory_order_relaxed);
-    built_total.fetch_add(built_ticks, std::memory_order_relaxed);
     emulated_total.fetch_add(emulated_ticks, std::memory_order_relaxed);
     const u64 now = std::chrono::duration_cast<std::chrono::seconds>(
                         std::chrono::steady_clock::now().time_since_epoch())
@@ -322,6 +354,7 @@ void RecompiledProgram::Invalidate(u64 address, u64 size) {
                     module.name, address);
         const auto first = table.begin() + static_cast<s64>((module.base + module.text_offset - code_begin) / 4);
         std::fill_n(first, module.text_size / 4, &NoCode);
+        std::fill_n(resumes.begin() + (first - table.begin()), module.text_size / 4, 0);
     }
 }
 

@@ -723,29 +723,37 @@ void ArmDynarmic64::ReportStaticExecution() const {
 Dynarmic::HaltReason ArmDynarmic64::RunGuest() {
 #ifdef LICHII_ENABLE_RECOMPILER
     if (m_recompiled) {
-        const bool counts = m_recompiled->Counts();
         while (true) {
-            const u64 start = counts ? __rdtsc() : 0;
-            auto reason = m_jit->Run();
-            if (counts) {
-                m_recompiled->Count(m_built_state.pc, std::exchange(m_built_ticks, 0), __rdtsc() - start);
-            }
-            if (!m_enter_built) {
-                if (Dynarmic::Has(reason, BreakLoop)) {
-                    std::atomic_ref{m_built_state.halt}.store(0);
+            if (m_recompiled->Starts(m_jit->GetPC())) {
+                RunBuilt();
+                if (m_built_state.system_call != 0) {
+                    m_cb->CallSVC(m_built_state.system_call - 1);
+                    m_jit->ClearHalt(SupervisorCall);
+                    return SupervisorCall;
                 }
-                return reason;
+                if (std::atomic_ref{m_built_state.halt}.exchange(0) != 0) {
+                    m_jit->ClearHalt(BreakLoop);
+                    return BreakLoop;
+                }
             }
-            m_enter_built = false;
-            m_jit->SetPC(m_jit->GetPC() - 4);
-            reason &= ~EnterBuilt;
-            if (static_cast<u32>(reason) != 0) {
+            const u64 from = m_jit->GetPC();
+            const u64 start = m_recompiled->Counts() ? __rdtsc() : 0;
+            auto reason = m_jit->Run();
+            if (start != 0) {
+                m_recompiled->CountEmulated(from, __rdtsc() - start);
+            }
+            if (m_enter_built) {
+                m_enter_built = false;
+                m_jit->SetPC(m_jit->GetPC() - 4);
+                reason &= ~EnterBuilt;
+                if (static_cast<u32>(reason) == 0) {
+                    continue;
+                }
+            }
+            if (Dynarmic::Has(reason, BreakLoop)) {
                 std::atomic_ref{m_built_state.halt}.store(0);
-                return reason;
             }
-            if (RunBuilt()) {
-                return BreakLoop;
-            }
+            return reason;
         }
     }
 #endif
@@ -753,7 +761,7 @@ Dynarmic::HaltReason ArmDynarmic64::RunGuest() {
 }
 
 #ifdef LICHII_ENABLE_RECOMPILER
-bool ArmDynarmic64::RunBuilt() {
+void ArmDynarmic64::RunBuilt() {
     auto& state = m_built_state;
     auto& jit = *m_jit;
     const auto registers = jit.GetRegisters();
@@ -771,7 +779,9 @@ bool ArmDynarmic64::RunBuilt() {
 
     const u64 start = m_recompiled->Counts() ? __rdtsc() : 0;
     m_recompiled->Run(state);
-    m_built_ticks = start != 0 ? __rdtsc() - start : 0;
+    if (start != 0) {
+        m_recompiled->CountBuilt(__rdtsc() - start);
+    }
 
     std::array<u64, 31> written;
     std::copy_n(state.x.begin(), written.size(), written.begin());
@@ -785,11 +795,6 @@ bool ArmDynarmic64::RunBuilt() {
     }
     jit.SetPstate(flags);
     m_cb->m_tpidr_el0 = state.tpidr;
-    if (std::atomic_ref{state.halt}.exchange(0) == 0) {
-        return false;
-    }
-    jit.ClearHalt(BreakLoop);
-    return true;
 }
 #endif
 

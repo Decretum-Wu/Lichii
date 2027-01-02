@@ -23,6 +23,7 @@ struct Usage {
     Slots reads;   ///< May be read before they are written
     Slots writes;  ///< May be written
     Slots returns; ///< A caller may read them after it returns
+    bool leaves{}; ///< It may stop on the way other than by being halted
 };
 
 struct ProgramUsage {
@@ -32,6 +33,9 @@ struct ProgramUsage {
     /// What a call through a register may read and write, and its caller may read after it, as the
     /// calling convention says: no one reads X9 to X17, V16 to V31 and the flags across a call.
     static Slots Passed();
+    /// The same for a jump through a register: a library's call stubs use X16 and X17 to tell the loader
+    /// which function they want.
+    static Slots PassedByJump();
 };
 
 ProgramUsage FindUsage(const Module& module, const Program& program);

@@ -43,9 +43,9 @@ public:
 
     bool Starts(u64 address) const {
         const u64 index = (address - code_begin) / 4;
-        return index < table.size() && table[index] != table[0];
+        return index < table.size() && (table[index] != table[0] || resumes[index] != 0);
     }
-    /// Runs until the guest is somewhere no built function starts, or is asked to halt.
+    /// Runs until the guest is somewhere built code can't go on, makes a system call, or is asked to halt.
     void Run(Recompiler::GuestState& state) const;
     /// The program's code changed: what was built from the old code isn't used any more.
     void Invalidate(u64 address, u64 size);
@@ -54,7 +54,8 @@ public:
     bool Counts() const {
         return stops.get() != nullptr;
     }
-    void Count(u64 stopped_at, u64 built_ticks, u64 emulated_ticks);
+    void CountBuilt(u64 ticks);
+    void CountEmulated(u64 stopped_at, u64 emulated_ticks);
 
 private:
     struct Stop {
@@ -78,6 +79,8 @@ private:
     Kernel::KProcess& process;
     std::vector<Module> modules;
     std::vector<Recompiler::Code> table; ///< By instruction from code_begin. The first says "none"
+    std::vector<u32> resumes;            ///< By instruction: where in `resumed` the function is, or 0
+    std::vector<Recompiler::Code> resumed;
     u64 code_begin{};
     u64 memory{};
     std::unique_ptr<Stop[]> stops; ///< Like `table`. The first is for everything outside the modules
