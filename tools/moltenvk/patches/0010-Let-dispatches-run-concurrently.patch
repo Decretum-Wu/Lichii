@@ -1,0 +1,91 @@
+Subject: [PATCH] Let dispatches of one compute encoder run concurrently
+
+Vulkan orders dispatches only where the application records a barrier or an
+event wait, but every dispatch went into a serial compute encoder, which waits
+for the one before it.
+
+Use a concurrent encoder for dispatches and for the copies, fills and clears
+that MoltenVK dispatches itself. A pipeline barrier or an event wait becomes a
+memory barrier before the next dispatch of the encoder, and MoltenVK's own
+dispatches are ordered after everything before them and before everything after
+them, as the serial encoder did.
+
+diff --git a/MoltenVK/MoltenVK/Commands/MVKCmdPipeline.mm b/MoltenVK/MoltenVK/Commands/MVKCmdPipeline.mm
+index 9997524..eebbc2c 100644
+--- a/MoltenVK/MoltenVK/Commands/MVKCmdPipeline.mm
++++ b/MoltenVK/MoltenVK/Commands/MVKCmdPipeline.mm
+@@ -110,7 +110,8 @@ VkResult MVKCmdPipelineBarrier<N>::setContent(MVKCommandBuffer* cmdBuff,
+ 
+ template <size_t N>
+ void MVKCmdPipelineBarrier<N>::encode(MVKCommandEncoder* cmdEncoder) {
+-	
++	cmdEncoder->setComputeBarrierPending();
++
+ 	auto& mtlFeats = cmdEncoder->getMetalFeatures();
+ 
+ #if MVK_MACOS
+@@ -578,6 +579,7 @@ VkResult MVKCmdWaitEvents<N>::setContent(MVKCommandBuffer* cmdBuff,
+ 
+ template <size_t N>
+ void MVKCmdWaitEvents<N>::encode(MVKCommandEncoder* cmdEncoder) {
++	cmdEncoder->setComputeBarrierPending();
+ 	for (MVKEvent* mvkEvt : _mvkEvents) {
+ 		mvkEvt->encodeWait(cmdEncoder->_mtlCmdBuffer);
+ 	}
+diff --git a/MoltenVK/MoltenVK/Commands/MVKCommandBuffer.h b/MoltenVK/MoltenVK/Commands/MVKCommandBuffer.h
+index dc4183d..ed5bc20 100644
+--- a/MoltenVK/MoltenVK/Commands/MVKCommandBuffer.h
++++ b/MoltenVK/MoltenVK/Commands/MVKCommandBuffer.h
+@@ -358,6 +358,9 @@ public:
+ 	 */
+ 	id<MTLComputeCommandEncoder> getMTLComputeEncoder(MVKCommandUse cmdUse);
+ 
++	/** Orders later dispatches of the current compute encoder, which may run concurrently, after the earlier ones. */
++	void setComputeBarrierPending() { _mtlComputeBarrierPending = true; }
++
+ 	/**
+ 	 * Returns the current Metal BLIT encoder for the specified use,
+      * which determines the label assigned to the returned encoder.
+@@ -521,6 +524,7 @@ protected:
+ 	uint32_t _multiviewPassIndex;
+     uint32_t _flushCount;
+ 	MVKCommandUse _mtlComputeEncoderUse;
++	bool _mtlComputeBarrierPending = false;
+ 	MVKCommandUse _mtlBlitEncoderUse;
+ 	bool _isRenderingEntireAttachment;
+ };
+diff --git a/MoltenVK/MoltenVK/Commands/MVKCommandBuffer.mm b/MoltenVK/MoltenVK/Commands/MVKCommandBuffer.mm
+index 8cbe570..c607593 100644
+--- a/MoltenVK/MoltenVK/Commands/MVKCommandBuffer.mm
++++ b/MoltenVK/MoltenVK/Commands/MVKCommandBuffer.mm
+@@ -880,9 +880,16 @@ void MVKCommandEncoder::endCurrentMetalEncoding() {
+ }
+ 
+ static MTLDispatchType getDispatchType(MVKCommandUse use) {
++	static const bool serial = getenv("EDEN_MVK_SERIAL") != nullptr;
+ 	switch (use) {
+ 		case kMVKCommandUseAccumOcclusionQuery:
+ 			return MTLDispatchTypeConcurrent;
++		// Ordered by getMTLComputeEncoder().
++		case kMVKCommandUseDispatch:
++		case kMVKCommandUseCopyBuffer:
++		case kMVKCommandUseFillBuffer:
++		case kMVKCommandUseClearColorImage:
++			return serial ? MTLDispatchTypeSerial : MTLDispatchTypeConcurrent;
+ 		default:
+ 			return MTLDispatchTypeSerial;
+ 	}
+@@ -911,7 +918,13 @@ id<MTLComputeCommandEncoder> MVKCommandEncoder::getMTLComputeEncoder(MVKCommandU
+ 		_mtlComputeEncoder = [_mtlCmdBuffer computeCommandEncoderWithDispatchType:getDispatchType(cmdUse)];
+ 		retainIfImmediatelyEncoding(_mtlComputeEncoder);
+ 		beginMetalComputeEncoding(cmdUse);
++	} else if (getDispatchType(cmdUse) == MTLDispatchTypeConcurrent && !wantsSeparateComputeEncoder(cmdUse) &&
++			   (_mtlComputeBarrierPending || cmdUse != kMVKCommandUseDispatch || _mtlComputeEncoderUse != cmdUse)) {
++		// The application orders its dispatches with pipeline barriers. Work MoltenVK dispatches
++		// for other commands was written for a serial encoder, so order it after everything.
++		[_mtlComputeEncoder memoryBarrierWithScope: MTLBarrierScopeBuffers | MTLBarrierScopeTextures];
+ 	}
++	_mtlComputeBarrierPending = false;
+ 	if (_mtlComputeEncoderUse != cmdUse) {
+ 		_mtlComputeEncoderUse = cmdUse;
+ 		_cmdBuffer->setMetalObjectLabel(_mtlComputeEncoder, mvkMTLComputeCommandEncoderLabel(cmdUse));
