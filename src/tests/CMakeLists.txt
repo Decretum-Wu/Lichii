@@ -273,6 +273,7 @@ add_executable(tests
     video_core/maxwell_half_fmz.cpp
     video_core/constant_fold_immediates.cpp
     video_core/maxwell_permute_lod.cpp
+    video_core/held_writes.cpp
     video_core/submission_policy.cpp
     video_core/vertex_bind_tracker.cpp
     video_core/native_pending_policy.cpp
@@ -313,6 +314,7 @@ add_executable(tests
     video_core/phi_identity_operand.cpp
     video_core/mesh_fallback.cpp
     video_core/mesh_fallback_distribution.cpp
+    video_core/mesh_store_order.cpp
     video_core/mesh_vertex_input.cpp
     video_core/multi_range_refresh.cpp
     video_core/command_fetch_order.cpp

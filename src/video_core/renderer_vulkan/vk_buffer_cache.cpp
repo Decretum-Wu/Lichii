@@ -22,6 +22,7 @@
 #include "video_core/renderer_vulkan/vertex_repack.h"
 
 #include "video_core/renderer_vulkan/maxwell_to_vk.h"
+#include "video_core/renderer_vulkan/vk_compute_buffer_copy.h"
 #include "video_core/renderer_vulkan/vk_scheduler.h"
 #include "video_core/renderer_vulkan/vk_staging_buffer_pool.h"
 #include "video_core/renderer_vulkan/vk_texel_buffer_range.h"
@@ -761,8 +762,13 @@ StagingBufferRef BufferCacheRuntime::DownloadStagingBuffer(size_t size, bool def
     return staging_pool.Request(size, MemoryUsage::Download, deferred);
 }
 
+void BufferCacheRuntime::NoteRead(VkBuffer buffer, u64 offset, u64 size) {
+    scheduler.NoteHeldRead(buffer, offset, size);
+}
+
 void BufferCacheRuntime::BindTexelBuffer(const TexelSource& buffer, u32 offset, u32 size,
                                          VideoCore::Surface::PixelFormat format, bool is_image) {
+    NoteRead(buffer.handle, offset, size);
     const bool is_null = buffer.is_null;
     if (is_null && device.HasNullDescriptor()) {
         guest_descriptor_queue->AddTexelBuffer(VK_NULL_HANDLE, 0, 0, 0, VK_FORMAT_R8_UNORM);
@@ -1345,11 +1351,12 @@ void BufferCacheRuntime::CopyListPageBatch(std::vector<VideoCommon::Nx2ListPageC
         return;
     }
     const std::span records{copies};
-    scheduler.Record([copies = std::move(copies)](vk::CommandBuffer cmdbuf) {
+    scheduler.Record([copies = std::move(copies),
+                      copier = scheduler.CacheBufferCopy()](vk::CommandBuffer cmdbuf) {
         for (const auto& copy : copies) {
             if (!copy.superseded) {
                 const VkBufferCopy region = MakeBufferCopy(copy.region);
-                cmdbuf.CopyBuffer(copy.src, copy.dst, region);
+                ComputeBufferCopy::Record(cmdbuf, copier, copy.src, copy.dst, {&region, 1});
             }
         }
     }, location);
@@ -1380,7 +1387,8 @@ void BufferCacheRuntime::RecordListPageCopiesDirect(
                                                                                     copies.end());
     const size_t count = batch.size();
     scheduler.RequestOutsideRenderPassOperationContext(location);
-    scheduler.Record([batch = std::move(batch)](vk::CommandBuffer cmdbuf) {
+    scheduler.Record([batch = std::move(batch),
+                      copier = scheduler.CacheBufferCopy()](vk::CommandBuffer cmdbuf) {
         constexpr VkMemoryBarrier pre_barrier{
             .sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER,
             .pNext = nullptr,
@@ -1394,14 +1402,15 @@ void BufferCacheRuntime::RecordListPageCopiesDirect(
             .dstAccessMask =
                 VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT | VK_ACCESS_HOST_READ_BIT,
         };
-        cmdbuf.PipelineBarrier(vk::PIPELINE_STAGE_GRAPHICS_COMPUTE_TRANSFER,
-                               VK_PIPELINE_STAGE_TRANSFER_BIT, 0, pre_barrier);
+        ComputeBufferCopy::Barrier(cmdbuf, copier, vk::PIPELINE_STAGE_GRAPHICS_COMPUTE_TRANSFER,
+                                   VK_PIPELINE_STAGE_TRANSFER_BIT, pre_barrier);
         for (const auto& copy : batch) {
             const VkBufferCopy region = MakeBufferCopy(copy.region);
-            cmdbuf.CopyBuffer(copy.src, copy.dst, region);
+            ComputeBufferCopy::Record(cmdbuf, copier, copy.src, copy.dst, {&region, 1});
         }
-        cmdbuf.PipelineBarrier(VK_PIPELINE_STAGE_TRANSFER_BIT,
-                               vk::PIPELINE_STAGE_GRAPHICS_COMPUTE_TRANSFER_HOST, 0, post_barrier);
+        ComputeBufferCopy::Barrier(cmdbuf, copier, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                                   vk::PIPELINE_STAGE_GRAPHICS_COMPUTE_TRANSFER_HOST,
+                                   post_barrier);
     }, location);
     Scheduler::CountCopy(count, location);
 }
@@ -1499,6 +1508,8 @@ bool BufferCacheRuntime::BindMultiRangeTextureBuffer(u64 key, u32 offset, u32 si
 void BufferCacheRuntime::BindIndexBuffer(PrimitiveTopology topology, IndexFormat index_format,
                                          u32 first, u32 num_indices, VkBuffer buffer,
                                          u32 offset, u32 size, u32 restart) {
+    NoteRead(buffer, offset, size);
+    scheduler.Held().NoteIndexBinding(buffer, offset, size);
     VkIndexType vk_index_type = MaxwellToVK::IndexFormat(index_format);
     VkDeviceSize vk_offset = offset;
     VkBuffer vk_buffer = buffer;
@@ -1584,6 +1595,8 @@ void BufferCacheRuntime::BindVertexBuffer(u32 index, VkBuffer buffer, u32 offset
     if (index >= device.GetMaxVertexInputBindings()) {
         return;
     }
+    NoteRead(buffer, offset, size);
+    scheduler.Held().NoteVertexBinding(index, buffer, offset, size);
     if (buffer != VK_NULL_HANDLE && size != 0 && IsVertexRepacked(index)) {
         const BufferArena::ImmediateScope immediate{arena};
         const auto repacked =
@@ -1613,6 +1626,9 @@ void BufferCacheRuntime::BindVertexBuffers(VideoCommon::HostBindings<Buffer>& bi
         bindings.buffers.size(), boost::container::default_init);
     for (u32 i = 0; i < bindings.buffers.size(); ++i) {
         auto handle = bindings.buffers[i]->Handle();
+        NoteRead(handle, bindings.offsets[i], bindings.sizes[i]);
+        scheduler.Held().NoteVertexBinding(bindings.min_index + i, handle, bindings.offsets[i],
+                                           bindings.sizes[i]);
         if (handle == VK_NULL_HANDLE) {
             bindings.offsets[i] = 0;
             bindings.sizes[i] = VK_WHOLE_SIZE;

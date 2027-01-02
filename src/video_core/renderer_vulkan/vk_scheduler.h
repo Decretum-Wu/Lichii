@@ -30,6 +30,7 @@
 #include "video_core/renderer_vulkan/vk_buffer_arena.h"
 #include "video_core/renderer_vulkan/vk_compute_buffer_copy.h"
 #include "video_core/renderer_vulkan/fragment_barrier_state.h"
+#include "video_core/renderer_vulkan/held_writes.h"
 #include "video_core/renderer_vulkan/frame_pacer.h"
 #include "video_core/renderer_vulkan/vk_master_semaphore.h"
 #include "video_core/vulkan_common/vulkan_wrapper.h"
@@ -172,6 +173,22 @@ public:
     void RequestOutsideRenderPassOperationContext(
         std::source_location location = std::source_location::current());
 
+    /// Small writes left for the next work outside a render pass. `record` records the ones taken
+    /// from HeldWrites; RequestOutsideRenderPassOperationContext and submissions call it.
+    void SetHeldWriteRecorder(std::function<void()> record) {
+        record_held_writes = std::move(record);
+    }
+    [[nodiscard]] HeldWrites& Held() noexcept {
+        return held_writes;
+    }
+
+    /// A draw being prepared reads the bytes: ends the render pass if a held write changes them.
+    void NoteHeldRead(VkBuffer buffer, u64 offset, u64 size) {
+        if (!held_writes.Empty() && held_writes.Touches(buffer, offset, size)) [[unlikely]] {
+            RequestOutsideRenderPassOperationContext();
+        }
+    }
+
     void DeferFragmentBarrier() {
         JoinRecorders();
         fragment_barrier.Defer(state.renderpass != VK_NULL_HANDLE);
@@ -195,8 +212,14 @@ public:
 
     /// Call outside a render pass, right before requesting one: leaves a slot at this point of the
     /// command buffer. While the pass that begins next stays the active one, Hoist runs commands
-    /// at the slot, before that pass, so they need not end it.
-    void OpenHoistSlot();
+    /// at the slot, before that pass, so they need not end it. `pipeline` draws first in it.
+    void OpenHoistSlot(const GraphicsPipeline* pipeline);
+
+    /// Whether every draw since the slot was of this pipeline.
+    [[nodiscard]] bool HoistPassDrawsOnly(const GraphicsPipeline* pipeline) const {
+        JoinRecorders();
+        return hoist_pipeline == pipeline;
+    }
 
     /// Drops the slot: what is recorded next may write what a hoisted command would read.
     void CloseHoistSlot() {
@@ -300,6 +323,12 @@ public:
     /// The compute copier of the query value, list slot and upload batch copies, or null.
     [[nodiscard]] const ComputeBufferCopy* BufferCopy() const noexcept {
         return buffer_copy.get();
+    }
+
+    /// The compute copier of the buffer cache's other copies, or null. Only on MoltenVK, where a
+    /// transfer copy between dispatches costs two more encoders.
+    [[nodiscard]] const ComputeBufferCopy* CacheBufferCopy() const noexcept {
+        return cache_buffer_copy;
     }
 
     /// Marks that the active render pass has enabled transform feedback.
@@ -591,6 +620,12 @@ public:
     std::mutex submit_mutex;
 
 private:
+    void RecordHeldWrites() {
+        if (!held_writes.Empty()) {
+            record_held_writes();
+        }
+    }
+
     std::chrono::steady_clock::time_point last_flush{};
     std::chrono::steady_clock::time_point next_idle_gpu_check{};
     bool flush_pending{};
@@ -600,6 +635,7 @@ private:
     u64 hoist_pass_serial{};   ///< render_pass_serial of the pass the slot precedes
     u64 hoist_record_serial{}; ///< record_serial right after the slot was recorded
     bool hoist_awaits_pass{};  ///< The pass after the slot has not begun yet
+    const GraphicsPipeline* hoist_pipeline{}; ///< The only one drawn with since the slot, if any
     u64 record_serial{};    ///< Commands recorded
     u64 submitted_serial{}; ///< record_serial at the last Flush or Finish
     u64 recording_chunk{};
@@ -936,6 +972,8 @@ private:
     bool upload_cmdbuf_has_writes{};
 
     DeferredClear deferred_clear;
+    HeldWrites held_writes;
+    std::function<void()> record_held_writes;
 
     std::unique_ptr<CommandChunk> chunk;
     std::function<void()> on_submit;
@@ -959,6 +997,7 @@ private:
     u32 empty_waiters{};   ///< Threads waiting for work_queue.empty() (guarded by queue_mutex)
     /// Ahead of the worker thread, which ends before it goes.
     std::unique_ptr<ComputeBufferCopy> buffer_copy;
+    const ComputeBufferCopy* cache_buffer_copy; ///< buffer_copy on MoltenVK, or null
     std::jthread worker_thread;
 
     FramePacer frame_pacer;

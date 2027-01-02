@@ -890,6 +890,10 @@ GraphicsPipeline* RasterizerVulkan::TakeReusableDraw(bool is_indexed, bool is_in
         scheduler.BoundGraphicsPipeline() != draw.pipeline) {
         return full(FullDraw::RenderPass);
     }
+    // The bindings it keeps could read a write held since.
+    if (draw.held_writes != scheduler.Held().Serial()) {
+        return full(FullDraw::RenderPass);
+    }
     if (!draw.pipeline->TakesDeltaDraws()) {
         ++fast_draw_stats.delta_blockers[static_cast<size_t>(draw.pipeline->DeltaDrawBlocker())];
         return full(FullDraw::DeltaPipeline);
@@ -997,6 +1001,7 @@ void RasterizerVulkan::NoteResolvedDraw(GraphicsPipeline* pipeline, bool is_inde
         .map_serial = map_serial,
         .tick = scheduler.CurrentTick(),
         .render_pass = scheduler.RenderPassSerial(),
+        .held_writes = scheduler.Held().Serial(),
         .topology = topology,
         .is_indexed = is_indexed,
     };
@@ -2785,6 +2790,10 @@ void RasterizerVulkan::DrawIndirect() {
         ++trace_indirect;
     }
     buffer_cache.SetDrawIndirect(&params);
+    // Its argument buffers are found only once the render pass is requested.
+    if (!scheduler.Held().Empty()) {
+        scheduler.RequestOutsideRenderPassOperationContext();
+    }
     PrepareDraw(params.is_indexed, [this, &params](GraphicsPipeline&) {
         if (VideoCommon::RenderTrace::SampleFrame(render_trace_frame) && render_trace_draws <= 2048) {
             LOG_DEBUG(Render_Vulkan,
@@ -2898,19 +2907,10 @@ VideoCommon::OotNetwork::BypassState* RasterizerVulkan::OotNetworkBypass() {
 
 void RasterizerVulkan::TrackOotTonemappedImage() {
     const auto& target = maxwell3d->regs.rt[0];
-    auto& bypass = oot_network_bypass;
-    constexpr auto relaxed = std::memory_order_relaxed;
-    // The scene draws repeat one target; only a change of target takes the lock.
-    if (target.format != Tegra::RenderTargetFormat::B10G11R11_FLOAT ||
-        target.tile_mode.is_pitch_linear || bypass.latest_address.load(relaxed) == target.Address() ||
-        !VideoCommon::OotNetwork::IsTonemapCandidate(
-            target.Address(), target.width, target.height, bypass.input_width.load(relaxed),
-            bypass.input_height.load(relaxed), bypass.output_address.load(relaxed))) {
-        return;
+    if (target.format == Tegra::RenderTargetFormat::B10G11R11_FLOAT &&
+        !target.tile_mode.is_pitch_linear) {
+        VideoCommon::OotNetwork::TrackDraw(oot_network_bypass, target);
     }
-    std::scoped_lock lock{bypass.mutex};
-    bypass.latest_draw = target;
-    bypass.latest_address.store(target.Address(), relaxed);
 }
 
 void RasterizerVulkan::TraceDrawFailure(std::string_view reason) {
@@ -7210,6 +7210,7 @@ void RasterizerVulkan::FlushWork(bool ends_pass) {
         return;
     }
     u32 budget = SubmissionPolicy::DefaultNativeBudget;
+    u32 boundary_budget = SubmissionPolicy::DefaultNativeBudget / 2;
     if (native && !android) {
         static const std::optional<u32> configured_budget = []() -> std::optional<u32> {
             if (const char* value = std::getenv("EDEN_NX2_FLUSH_DRAWS")) {
@@ -7222,7 +7223,12 @@ void RasterizerVulkan::FlushWork(bool ends_pass) {
             }
             return std::nullopt;
         }();
-        budget = configured_budget.value_or(SubmissionPolicy::DefaultNativeBudget);
+        if (configured_budget) {
+            budget = *configured_budget;
+            boundary_budget = budget / 2;
+        } else if (device.IsMoltenVK()) {
+            budget = SubmissionPolicy::TileBasedNativeBudget;
+        }
     }
     u32 legacy_budget = 4096;
     if (!native && !android) {
@@ -7239,12 +7245,12 @@ void RasterizerVulkan::FlushWork(bool ends_pass) {
         draw_counter_tick = tick;
     }
     bool pass_boundary = false;
-    if (native && !android && draw_counter + 1 >= budget / 2 && draw_counter + 1 < budget) {
+    if (native && !android && draw_counter + 1 >= boundary_budget && draw_counter + 1 < budget) {
         pass_boundary = ends_pass || scheduler.IsBetweenRenderPasses() ||
                         (texture_cache.RenderTargetsDirty() && scheduler.IsRenderPassActive());
     }
     auto action = SubmissionPolicy::Advance(draw_counter, native, android, budget, legacy_budget,
-                                            pass_boundary);
+                                            pass_boundary, boundary_budget);
     if (action != SubmissionPolicy::Action::Flush && native && !android &&
         scheduler.IdleGpuAwaitsWork()) {
         draw_counter = 0;

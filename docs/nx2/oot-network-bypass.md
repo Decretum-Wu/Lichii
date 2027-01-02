@@ -34,8 +34,8 @@ output shaders use the same constant-buffer handle offsets as the update.
 
 - On 1.1.1, `ShaderCache::ComputeShader` calls `KeplerCompute::BypassOotNetwork`. The output
   pass uses a point copy when the sizes match and a bilinear copy when the tonemap is smaller,
-  including 1440x810 into 1920x1080 in handheld. The prepass and network are skipped while the
-  replacement works. The known intermediate program is also skipped between a skipped prepass
+  including 1920x1080 into 2560x1440 docked and 1440x810 into 1920x1080 in handheld. The prepass
+  and network are skipped while the replacement works. The known intermediate program is also skipped between a skipped prepass
   and the output copy.
 - On 1.0.0, `KeplerCompute::BypassOotBaseNetwork` recognizes the known output programs from
   `DispatchNativeCompute` before translation, which can reject their per-tap gathers. The game
@@ -45,23 +45,25 @@ output shaders use the same constant-buffer handle offsets as the update.
 - Both paths use `AccelerateSurfaceCopy` and get the output format, size and block-linear layout
   from the output pass's texture descriptor at cb0+0xd0.
 
-The images are learned at run time, not hard-coded. The copy writes the image the output pass
-would write (cb0+0xd0). It reads render target 0 of the latest B10G11R11 draw since the previous
-output pass that has the size of the image the output pass samples (cb0+0xc0) and is not the
-output (`RasterizerVulkan::TrackOotTonemappedImage`). The scene draws come first, so that is the
-tonemap pass whichever shader draws it. The sizes and the output come from the previous output
-pass, so the first output pass runs as usual. Builds up to 228 copied render target 0 of the
-latest draw with one of three known tonemap fragment shaders. Where the game used another tonemap
-shader, that image was no longer drawn, so the 3D froze under a live HUD (#1688). #1875 then
-copied the sampled image itself, which is the scene before the tonemap: dark scenes came out
-brighter, bright ones darker and with less colour. The prepass and
-the network are skipped only while the output pass is being replaced. The update also has output
-programs this does not replace (for example the scaled field upscale `e4cda162ff6009e2`, see
-docs/native-dlss-replacement.md). A frame that ends in one of them would read the skipped
-network's stale result, so a skipped prepass that no replacement followed brings the network back
-from the next frame. The log names the first program after the network the first time that
-happens. The replacement requires two
-B10G11R11 block-linear images, and the tonemapped image must fit the output dimensions.
+The images are learned at run time, not hard-coded. The copy writes the image the output pass would
+write (cb0+0xd0). It reads render target 0 of the latest B10G11R11 draw since the previous output
+pass that has the size of the image the output pass samples (cb0+0xc0) and is not the output
+(`RasterizerVulkan::TrackOotTonemappedImage`). A target can be up to 15 pixels wider than the image,
+because the game rounds its width up to 16. The scene draws come first, so that is the tonemap pass
+whichever shader draws it. The game's dynamic resolution changes the scene's size between frames, so
+the latest targets of any size are kept until the output pass tells this frame's. Builds up to 228
+copied render target 0 of the latest draw with one of three known tonemap fragment shaders. Where
+the game used another tonemap shader, that image was no longer drawn, so the 3D froze under a live
+HUD (#1688). #1875 then copied the sampled image itself, which is the scene before the tonemap: dark
+scenes came out brighter, bright ones darker and with less colour. The prepass and the network are
+skipped only while the output pass is being replaced. The update picks one of several output
+programs by how far the scene is from the output's size: 1:1, 3/4 (1920x1080 to 2560x1440, which
+docked uses without the Max Resolution patch) or another scale. `IsOutputProgram` lists the known
+ones, shared with the temporal upscaler (`FindOcarinaUpscalePass`). A frame that ends in an unknown
+one would read the skipped network's stale result, so a skipped prepass that no replacement followed
+brings the network back from the next frame. The log names the first program after the network the
+first time that happens. The replacement requires two B10G11R11 block-linear images, and the
+tonemapped image must fit the output dimensions.
 If no tonemapped image was drawn or the copy fails, dispatch falls back to the
 game's shader. The state lives in the rasterizer (`OotNetwork::BypassState`) because the tonemap
 pass draws on the 3D engine and the network's passes do not all run on the same compute engine.

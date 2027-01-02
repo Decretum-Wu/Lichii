@@ -139,7 +139,8 @@ Scheduler::Scheduler(const Device& device_, StateTracker& state_tracker_)
       master_semaphore{std::make_unique<MasterSemaphore>(device)},
       command_pool{std::make_unique<CommandPool>(*master_semaphore, device)},
       upload_batch{std::make_unique<UploadBatch>()},
-      buffer_copy{ComputeBufferCopy::Create(device_)} {
+      buffer_copy{ComputeBufferCopy::Create(device_)},
+      cache_buffer_copy{device_.IsMoltenVK() ? buffer_copy.get() : nullptr} {
 
     // The submission timestamps also feed the performance overlay's GPU %, so they exist
     // without EDEN_DKB_FRAME_TRACE; nothing is written to them until a sample is asked for.
@@ -413,7 +414,7 @@ std::optional<double> Scheduler::GpuBusyMs() const {
     return gpu_busy->ms;
 }
 
-void Scheduler::OpenHoistSlot() {
+void Scheduler::OpenHoistSlot(const GraphicsPipeline* pipeline) {
     JoinRecorders();
     hoist_slot.reset();
     hoist_awaits_pass = false;
@@ -430,6 +431,7 @@ void Scheduler::OpenHoistSlot() {
     hoist_slot = std::move(slot);
     hoist_record_serial = record_serial;
     hoist_awaits_pass = true;
+    hoist_pipeline = pipeline;
 }
 
 bool Scheduler::ContinuesActivePass(const Framebuffer* framebuffer) const {
@@ -686,6 +688,7 @@ void Scheduler::RequestOutsideRenderPassOperationContext(std::source_location lo
         CountRenderPassEnd(location.file_name(), location.line());
     }
     EndRenderPass();
+    RecordHeldWrites();
 }
 
 bool Scheduler::UpdateGraphicsPipeline(GraphicsPipeline* pipeline) {
@@ -700,6 +703,9 @@ bool Scheduler::UpdateGraphicsPipeline(GraphicsPipeline* pipeline) {
     }
 
     state.graphics_pipeline = pipeline;
+    if (hoist_pipeline != pipeline) {
+        hoist_pipeline = nullptr;
+    }
 
     if (!pipeline) {
         return true;
@@ -1494,6 +1500,7 @@ void Scheduler::EndPendingOperations() {
         query_cache->CounterClose(VideoCommon::QueryType::ZPassPixelCount64);
     }
     EndRenderPass();
+    RecordHeldWrites();
 }
 
 void Scheduler::EndRenderPass()

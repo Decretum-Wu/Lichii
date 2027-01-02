@@ -651,6 +651,7 @@ public:
     }
 
     void PushMultiRangeSource(const Buffer& buffer, u32 offset, u32 size) {
+        NoteRead(buffer.Handle(), offset, size);
         const vk::MemoryLocation location = buffer.Location();
         multi_range_sources.push_back(MultiRangeSource{
             .handle = buffer.Handle(),
@@ -733,8 +734,12 @@ private:
             // A descriptor range of 0 is invalid; an unmapped binding covers the null buffer.
             const VkDeviceSize range = buffer.IsNull() && size == 0 ? NullBufferSize() : size;
             guest_descriptor_queue->AddBuffer(handle, buffer.DeviceAddress(), offset, range);
+            NoteRead(handle, offset, range);
         }
     }
+
+    /// Scheduler::NoteHeldRead, out of line: the scheduler is incomplete here.
+    void NoteRead(VkBuffer buffer, u64 offset, u64 size);
 
     /// Buffer uploads and the uniform stream: the buffer side's own pool with the arena on.
     [[nodiscard]] StagingBufferPool& UploadPool() noexcept {

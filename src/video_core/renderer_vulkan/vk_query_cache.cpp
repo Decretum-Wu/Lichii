@@ -1469,6 +1469,7 @@ struct QueryCacheRuntimeImpl {
         , tfb_streamer(size_t(QueryType::StreamingByteCount), runtime, device, scheduler, memory_allocator, staging_pool)
         , primitives_succeeded_streamer(size_t(QueryType::StreamingPrimitivesSucceeded), runtime, tfb_streamer, device_memory_)
         , primitives_needed_minus_succeeded_streamer(size_t(QueryType::StreamingPrimitivesNeededMinusSucceeded), runtime, 0u)
+        , holds_values{device_.IsMoltenVK()}
         , hcr_setup{}, hcr_is_set{}, is_hcr_running{}, maxwell3d{} {
 
         hcr_setup.sType = VK_STRUCTURE_TYPE_CONDITIONAL_RENDERING_BEGIN_INFO_EXT;
@@ -1492,7 +1493,72 @@ struct QueryCacheRuntimeImpl {
             .pQueueFamilyIndices = nullptr,
         };
         hcr_resolve_buffer = memory_allocator.CreateBuffer(buffer_ci, MemoryUsage::DeviceLocal);
+        scheduler.SetHeldWriteRecorder([this] { RecordHeldWrites(); });
     }
+
+    ~QueryCacheRuntimeImpl() {
+        scheduler.SetHeldWriteRecorder([&held = scheduler.Held()] { (void)held.Take(); });
+    }
+
+    /// One pre-barrier, the values and one post-barrier, outside the render pass that just ended.
+    void RecordHeldWrites() {
+        const std::vector<HeldWrites::Write> writes = scheduler.Held().Take();
+        const StagingBufferRef ref =
+            staging_pool.Request(writes.size() * sizeof(u64), MemoryUsage::Upload);
+        boost::container::small_vector<VkBufferCopy, 8> copies;
+        boost::container::small_vector<ValueCopyGroup, 4> groups;
+        for (size_t i = 0; i < writes.size(); ++i) {
+            const HeldWrites::Write& write = writes[i];
+            std::memcpy(ref.mapped_span.data() + i * sizeof(u64), &write.value, write.size);
+            if (groups.empty() || groups.back().dst != write.buffer) {
+                groups.push_back({.dst = write.buffer, .first = static_cast<u32>(i), .count = 0});
+            }
+            ++groups.back().count;
+            copies.push_back({
+                .srcOffset = ref.offset + i * sizeof(u64),
+                .dstOffset = write.offset,
+                .size = write.size,
+            });
+        }
+        Scheduler::CountCopy(groups.size());
+        RecordSyncBarrier(true);
+        RecordValueCopies(ref.buffer, groups, copies, false);
+        RecordSyncBarrier(false);
+    }
+
+    struct ValueCopyGroup {
+        VkBuffer dst;
+        u32 first;
+        u32 count;
+    };
+
+    /// Leaves the values of a sync to RecordHeldWrites, or returns false when one has to be
+    /// written here. The sync has found each value's buffer.
+    template <typename SyncValuesType>
+    bool HoldValues(std::span<const SyncValuesType> values) {
+        // Uploads and draws queued before the sync stay before it.
+        scheduler.JoinRecorders();
+        for (size_t i = 0; i < values.size(); ++i) {
+            const auto& value = values[i];
+            const size_t which = redirect_cache[i];
+            const HeldWrites::Write write{
+                .buffer = buffers_to_upload_to[which].first,
+                .offset =
+                    buffers_to_upload_to[which].second + value.address - little_cache[which].first,
+                .value = value.value,
+                .size = static_cast<u32>(value.size),
+            };
+            if (value.size > sizeof(write.value) || !scheduler.Held().CanHold(write)) {
+                return false;
+            }
+            scheduler.Held().Hold(write);
+        }
+        return true;
+    }
+
+    void RecordSyncBarrier(bool is_prebarrier);
+    void RecordValueCopies(VkBuffer src_buffer, std::span<const ValueCopyGroup> dst_groups,
+                           std::span<const VkBufferCopy> flat_copies, bool after_value_copies);
 
     VideoCore::RasterizerInterface* rasterizer;
     Tegra::MaxwellDeviceMemoryManager& device_memory;
@@ -1516,6 +1582,9 @@ struct QueryCacheRuntimeImpl {
     std::vector<std::vector<VkBufferCopy>> copies_setup;
     /// A value copy by compute was recorded since the last pre-barrier of a sync (Barriers).
     bool value_copies_recorded{};
+    /// Tile based GPUs: the values wait for the next work outside a render pass (HeldWrites).
+    const bool holds_values;
+    bool sync_barrier_owed{}; ///< Between the barriers of a sync whose values may be held
 
     // Host conditional rendering data
     std::optional<ConditionalRenderingResolvePass> conditional_resolve_pass;
@@ -1780,7 +1849,7 @@ VideoCommon::StreamerInterface* QueryCacheRuntime::GetStreamerInterface(QueryTyp
     }
 }
 
-void QueryCacheRuntime::Barriers(bool is_prebarrier) {
+void QueryCacheRuntimeImpl::RecordSyncBarrier(bool is_prebarrier) {
     static constexpr VkMemoryBarrier READ_BARRIER{
         .sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER,
         .pNext = nullptr,
@@ -1793,21 +1862,67 @@ void QueryCacheRuntime::Barriers(bool is_prebarrier) {
         .srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT,
         .dstAccessMask = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT,
     };
-    impl->scheduler.RequestOutsideRenderPassOperationContext();
-    const ComputeBufferCopy* const copier = impl->scheduler.BufferCopy();
+    const ComputeBufferCopy* const copier = scheduler.BufferCopy();
     if (is_prebarrier) {
-        impl->value_copies_recorded = false;
-        impl->scheduler.Record([copier](vk::CommandBuffer cmdbuf) {
+        scheduler.Record([copier](vk::CommandBuffer cmdbuf) {
             ComputeBufferCopy::Barrier(cmdbuf, copier, vk::PIPELINE_STAGE_GRAPHICS_COMPUTE_TRANSFER,
                                        VK_PIPELINE_STAGE_TRANSFER_BIT, READ_BARRIER);
         });
     } else {
-        impl->scheduler.Record([copier](vk::CommandBuffer cmdbuf) {
+        scheduler.Record([copier](vk::CommandBuffer cmdbuf) {
             ComputeBufferCopy::Barrier(cmdbuf, copier, VK_PIPELINE_STAGE_TRANSFER_BIT,
                                        vk::PIPELINE_STAGE_GRAPHICS_COMPUTE_TRANSFER_HOST,
                                        WRITE_BARRIER);
         });
     }
+}
+
+void QueryCacheRuntime::Barriers(bool is_prebarrier) {
+    if (is_prebarrier) {
+        impl->value_copies_recorded = false;
+        impl->sync_barrier_owed = impl->holds_values;
+        if (impl->sync_barrier_owed) {
+            return;
+        }
+    } else if (std::exchange(impl->sync_barrier_owed, false)) {
+        return;
+    }
+    impl->scheduler.RequestOutsideRenderPassOperationContext();
+    impl->RecordSyncBarrier(is_prebarrier);
+}
+
+void QueryCacheRuntimeImpl::RecordValueCopies(VkBuffer src_buffer,
+                                              std::span<const ValueCopyGroup> dst_groups,
+                                              std::span<const VkBufferCopy> flat_copies,
+                                              bool after_value_copies) {
+    const ComputeBufferCopy* const copier = scheduler.BufferCopy();
+    scheduler.RecordWithTwoArrays<ValueCopyGroup, VkBufferCopy>(
+        dst_groups, flat_copies,
+        [src_buffer, copier, after_value_copies](std::span<const ValueCopyGroup> groups,
+                                                 std::span<const VkBufferCopy> copies) {
+            return [src_buffer, groups, copies, copier, after_value_copies](
+                       vk::CommandBuffer cmdbuf) {
+                if (after_value_copies) {
+                    static constexpr VkMemoryBarrier VALUE_COPY_BARRIER{
+                        .sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER,
+                        .pNext = nullptr,
+                        .srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT,
+                        .dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT,
+                    };
+                    cmdbuf.PipelineBarrier(VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                                           VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0,
+                                           VALUE_COPY_BARRIER);
+                }
+                for (const ValueCopyGroup& g : groups) {
+                    if (copier != nullptr) {
+                        copier->Copy(cmdbuf, src_buffer, g.dst, copies.subspan(g.first, g.count));
+                    } else {
+                        cmdbuf.CopyBuffer(src_buffer, g.dst,
+                                          vk::Span<VkBufferCopy>(copies.data() + g.first, g.count));
+                    }
+                }
+            };
+        });
 }
 
 template <typename SyncValuesType>
@@ -1910,6 +2025,9 @@ void QueryCacheRuntime::SyncValues(std::span<SyncValuesType> values, VkBuffer ba
     }
 
     if constexpr (SyncValuesType::GeneratesBaseBuffer) {
+        if (impl->holds_values && impl->HoldValues(std::span<const SyncValuesType>{values})) {
+            return;
+        }
         struct InlineUpdate {
             VkBuffer buffer;
             u64 offset;
@@ -1950,6 +2068,9 @@ void QueryCacheRuntime::SyncValues(std::span<SyncValuesType> values, VkBuffer ba
         }
         if (use_update_buffer) {
             impl->scheduler.RequestOutsideRenderPassOperationContext();
+            if (impl->sync_barrier_owed) {
+                impl->RecordSyncBarrier(true);
+            }
             impl->scheduler.RecordWithArray<InlineUpdate>(
                 updates, [](std::span<const InlineUpdate> span) {
                     return [span](vk::CommandBuffer cmdbuf) {
@@ -1958,6 +2079,9 @@ void QueryCacheRuntime::SyncValues(std::span<SyncValuesType> values, VkBuffer ba
                         }
                     };
                 });
+            if (impl->sync_barrier_owed) {
+                impl->RecordSyncBarrier(false);
+            }
             return;
         }
     }
@@ -2001,11 +2125,7 @@ void QueryCacheRuntime::SyncValues(std::span<SyncValuesType> values, VkBuffer ba
         src_buffer = base_src_buffer;
     }
 
-    struct DstCopyGroup {
-        VkBuffer dst;
-        u32 first;
-        u32 count;
-    };
+    using DstCopyGroup = QueryCacheRuntimeImpl::ValueCopyGroup;
     boost::container::small_vector<DstCopyGroup, 4> dst_groups;
     dst_groups.reserve(num_dst);
     boost::container::small_vector<VkBufferCopy, 8> flat_copies;
@@ -2036,33 +2156,13 @@ void QueryCacheRuntime::SyncValues(std::span<SyncValuesType> values, VkBuffer ba
     // call after the first waits for the earlier ones.
     const bool after_value_copies = copier != nullptr && impl->value_copies_recorded;
     impl->value_copies_recorded = copier != nullptr;
-    impl->scheduler.RecordWithTwoArrays<DstCopyGroup, VkBufferCopy>(
-        dst_groups, flat_copies,
-        [src_buffer, copier, after_value_copies](std::span<const DstCopyGroup> groups,
-                                                 std::span<const VkBufferCopy> copies) {
-            return [src_buffer, groups, copies, copier, after_value_copies](
-                       vk::CommandBuffer cmdbuf) {
-                if (after_value_copies) {
-                    static constexpr VkMemoryBarrier VALUE_COPY_BARRIER{
-                        .sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER,
-                        .pNext = nullptr,
-                        .srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT,
-                        .dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT,
-                    };
-                    cmdbuf.PipelineBarrier(VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-                                           VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0,
-                                           VALUE_COPY_BARRIER);
-                }
-                for (const DstCopyGroup& g : groups) {
-                    if (copier != nullptr) {
-                        copier->Copy(cmdbuf, src_buffer, g.dst, copies.subspan(g.first, g.count));
-                    } else {
-                        cmdbuf.CopyBuffer(src_buffer, g.dst,
-                                          vk::Span<VkBufferCopy>(copies.data() + g.first, g.count));
-                    }
-                }
-            };
-        });
+    if (impl->sync_barrier_owed) {
+        impl->RecordSyncBarrier(true);
+    }
+    impl->RecordValueCopies(src_buffer, dst_groups, flat_copies, after_value_copies);
+    if (impl->sync_barrier_owed) {
+        impl->RecordSyncBarrier(false);
+    }
 }
 
 } // namespace Vulkan

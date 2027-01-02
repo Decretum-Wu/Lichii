@@ -14,6 +14,7 @@ using Vulkan::SubmissionPolicy::Action;
 using Vulkan::SubmissionPolicy::Advance;
 using Vulkan::SubmissionPolicy::DefaultNativeBudget;
 using Vulkan::SubmissionPolicy::ParseBudget;
+using Vulkan::SubmissionPolicy::TileBasedNativeBudget;
 
 } // namespace
 
@@ -152,6 +153,18 @@ TEST_CASE("Native submissions can flush at a pass boundary from half the budget"
         REQUIRE(Advance(counter, true, false, DefaultNativeBudget, 4096, true) != Action::Flush);
     }
     REQUIRE(Advance(counter, true, false, DefaultNativeBudget, 4096, true) == Action::Flush);
+    REQUIRE(counter == 0);
+}
+
+TEST_CASE("Tile based submissions wait for a pass boundary up to a larger budget",
+          "[video_core][submission_policy]") {
+    u32 counter{};
+    for (u32 work = 1; work < TileBasedNativeBudget; ++work) {
+        REQUIRE(Advance(counter, true, false, TileBasedNativeBudget) != Action::Flush);
+    }
+    REQUIRE(Advance(counter, true, false, TileBasedNativeBudget) == Action::Flush);
+    counter = DefaultNativeBudget;
+    REQUIRE(Advance(counter, true, false, TileBasedNativeBudget, 4096, true) == Action::Flush);
     REQUIRE(counter == 0);
 }
 

@@ -1,0 +1,108 @@
+Subject: [PATCH] Defer occlusion query accumulation until the results are needed
+
+Metal restarts visibility results at every render pass boundary, so MoltenVK
+adds the visibility slots of each query into the query pool with a compute
+pass. That compute pass ran after every render pass in which an occlusion
+query ended.
+
+Keep the slots pending instead, and accumulate before
+vkCmdCopyQueryPoolResults(), before a query pool reset, and at the end of the
+command buffer. A full visibility buffer still forces an accumulation, and
+queries ended outside a render pass are still accumulated at once.
+
+KhronosGroup/MoltenVK#2867 by martinellimarco, without its Whats_New.md line.
+
+diff --git a/MoltenVK/MoltenVK/Commands/MVKCommandBuffer.mm b/MoltenVK/MoltenVK/Commands/MVKCommandBuffer.mm
+index 8cbe570..3e0e807 100644
+--- a/MoltenVK/MoltenVK/Commands/MVKCommandBuffer.mm
++++ b/MoltenVK/MoltenVK/Commands/MVKCommandBuffer.mm
+@@ -443,6 +443,7 @@ void MVKCommandEncoder::encodeCommandsImpl(MVKCommand* command) {
+ }
+ 
+ void MVKCommandEncoder::endEncoding() {
++	_occlusionQueryState.flushAccumulation(this);
+     endCurrentMetalEncoding();
+     finishQueries();
+ }
+diff --git a/MoltenVK/MoltenVK/Commands/MVKCommandEncoderState.h b/MoltenVK/MoltenVK/Commands/MVKCommandEncoderState.h
+index 9d6b9b3..8253f1e 100644
+--- a/MoltenVK/MoltenVK/Commands/MVKCommandEncoderState.h
++++ b/MoltenVK/MoltenVK/Commands/MVKCommandEncoderState.h
+@@ -534,6 +534,13 @@ public:
+ 	/** Ends an occlusion query. */
+ 	void endOcclusionQuery(MVKCommandEncoder* cmdEncoder, MVKOcclusionQueryPool* pQueryPool, uint32_t query);
+ 
++	/**
++	 * Adds the visibility results collected so far to their query pools. Accumulation is otherwise
++	 * deferred (see endOcclusionQuery); call this before results are copied or reset and when the
++	 * command buffer ends. If a Metal render pass is active it is ended first.
++	 */
++	void flushAccumulation(MVKCommandEncoder* cmdEncoder);
++
+ 	void encode(id<MTLRenderCommandEncoder> encoder, MVKCommandEncoder* mvkEncoder);
+ 
+ 	void prepareHelperDraw(id<MTLRenderCommandEncoder> encoder, MVKCommandEncoder* mvkEncoder);
+diff --git a/MoltenVK/MoltenVK/Commands/MVKCommandEncoderState.mm b/MoltenVK/MoltenVK/Commands/MVKCommandEncoderState.mm
+index 719965e..a35924d 100644
+--- a/MoltenVK/MoltenVK/Commands/MVKCommandEncoderState.mm
++++ b/MoltenVK/MoltenVK/Commands/MVKCommandEncoderState.mm
+@@ -1893,19 +1893,34 @@ void MVKOcclusionQueryCommandEncoderState::beginOcclusionQuery(MVKCommandEncoder
+ 
+ void MVKOcclusionQueryCommandEncoderState::endOcclusionQuery(MVKCommandEncoder* cmdEncoder, MVKOcclusionQueryPool* pQueryPool, uint32_t query) {
+ 	assert(_currentPool == pQueryPool && _currentQueryIndex == query && "Ended query that wasn't active!");
+-	_shouldAccumulate = true;
+ 	if (cmdEncoder->_mtlRenderEncoder) {
++		// Leave the accumulation to flushAccumulation() or to a full visibility buffer (nextMetalQuery()),
++		// instead of adding a compute pass after every render pass in which a query ends.
+ 		nextMetalQuery(cmdEncoder);
+ 		_metalVisibilityResultMode = VisibilityResultModeNeedsUpdate;
+ 	} else {
+ 		// Called outside of a render pass
+ 		// Run accumulation immediately
++		_shouldAccumulate = true;
+ 		endMetalRenderPass(cmdEncoder);
+ 	}
+ 	_currentVisibilityResultMode = MTLVisibilityResultModeDisabled;
+ 	_currentPool = nullptr;
+ }
+ 
++void MVKOcclusionQueryCommandEncoderState::flushAccumulation(MVKCommandEncoder* cmdEncoder) {
++	if (_mtlRenderPassQueries.empty()) { return; }
++	_shouldAccumulate = true;
++	if (cmdEncoder->_mtlRenderEncoder) {
++		// Inside a Metal render pass: end it, endMetalRenderEncoding runs the accumulation and the
++		// pass is restarted on the next draw (same mechanism as a full visibility buffer).
++		cmdEncoder->encodeStoreActions(true);
++		cmdEncoder->endMetalRenderEncoding();
++	} else {
++		endMetalRenderPass(cmdEncoder);
++	}
++}
++
+ void MVKOcclusionQueryCommandEncoderState::nextMetalQuery(MVKCommandEncoder* cmdEncoder) {
+ 	if (!isMetalVisibilityActive(_metalVisibilityResultMode))
+ 		return; // No draws were run
+diff --git a/MoltenVK/MoltenVK/GPUObjects/MVKQueryPool.mm b/MoltenVK/MoltenVK/GPUObjects/MVKQueryPool.mm
+index 5231d79..fe06a87 100644
+--- a/MoltenVK/MoltenVK/GPUObjects/MVKQueryPool.mm
++++ b/MoltenVK/MoltenVK/GPUObjects/MVKQueryPool.mm
+@@ -163,6 +163,9 @@ void MVKQueryPool::encodeCopyResults(MVKCommandEncoder* cmdEncoder,
+ 
+ 	if (queryCount == 0) { return; }
+ 
++	// Occlusion results may still be waiting in the visibility buffer of this command buffer.
++	cmdEncoder->_occlusionQueryState.flushAccumulation(cmdEncoder);
++
+ 	// If this asked for 64-bit results with no availability and packed stride, then we can do
+ 	// a straight copy. Otherwise, we need a shader.
+ 	if (mvkIsAnyFlagEnabled(flags, VK_QUERY_RESULT_64_BIT) &&
+@@ -248,6 +251,9 @@ void MVKOcclusionQueryPool::resetResults(uint32_t firstQuery, uint32_t queryCoun
+     NSUInteger firstOffset = getVisibilityResultOffset(firstQuery);
+     NSUInteger lastOffset = getVisibilityResultOffset(firstQuery + queryCount);
+     if (cmdEncoder) {
++        // Pending accumulations for these queries must land before the reset, not after it.
++        cmdEncoder->_occlusionQueryState.flushAccumulation(cmdEncoder);
++
+         id<MTLBlitCommandEncoder> blitEncoder = cmdEncoder->getMTLBlitEncoder(kMVKCommandUseResetQueryPool);
+ 
+         [blitEncoder fillBuffer: getVisibilityResultMTLBuffer()
