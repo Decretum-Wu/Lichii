@@ -62,6 +62,17 @@ std::optional<u32> ARPManager::GetSupportedLanguages(u64 title_id) const {
     return u32{languages};
 }
 
+u64 ARPManager::GetDefaultLocalCommunicationId(u64 title_id) const {
+    const auto iter = entries.find(title_id);
+    if (iter == entries.end() || iter->second.control.size() != sizeof(FileSys::RawNACP)) {
+        return 0;
+    }
+    u64_le id{};
+    std::memcpy(&id, iter->second.control.data() + offsetof(FileSys::RawNACP, local_communication),
+                sizeof(id));
+    return id;
+}
+
 Result ARPManager::Register(u64 title_id, ApplicationLaunchProperty launch,
                             std::vector<u8> control) {
     if (title_id == 0) {

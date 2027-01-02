@@ -7,6 +7,7 @@
 #pragma once
 
 #include <functional>
+#include <map>
 #include <memory>
 #include <optional>
 #include <string>
@@ -20,6 +21,17 @@ namespace Network {
 
 using AnnounceMultiplayerRoom::GameInfo;
 using AnnounceMultiplayerRoom::RoomInformation;
+
+struct LobbyPlayer {
+    u64 id{};
+    std::string name;
+    IPv4Address ip{};
+};
+
+struct LobbyRoster {
+    LobbyPlayer self;
+    std::vector<LobbyPlayer> peers;
+};
 
 enum class LDNPacketType : u8 {
     Scan,
@@ -107,6 +119,7 @@ public:
         GameInfo game_info;  ///< Name of the game they're currently playing, or empty if they're
                              /// not playing anything.
         IPv4Address fake_ip; ///< Fake Ip address associated with this member.
+        u64 lobby_id{};
     };
     using MemberList = std::vector<MemberInformation>;
 
@@ -132,9 +145,11 @@ public:
     /**
      * Returns information about the members in the room we're currently connected to.
      */
-    const MemberList& GetMemberInformation() const;
+    MemberList GetMemberInformation() const;
 
     MemberList GetMemberInformationSnapshot() const;
+    void SetLobbyNames(std::map<std::string, std::string> names);
+    std::optional<LobbyRoster> GetLobbyRoster(u64 program_id) const;
 
     struct ENetIdentity {
         IPv4Address ip;
@@ -190,7 +205,7 @@ public:
      * Sends an LDN packet to the room.
      * @param packet The WiFi packet to send.
      */
-    void SendLdnPacket(const LDNPacket& packet);
+    void SendLdnPacket(const LDNPacket& packet, u64 generation);
 
     /**
      * Sends a chat message to the room.

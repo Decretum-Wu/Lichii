@@ -922,6 +922,35 @@ TEST_CASE("Lobby sockets never route private networks through the host", "[core]
     }
 }
 
+TEST_CASE("Lobby UDP skips an occupied native port before publishing its automatic bind",
+          "[core][sockets][lobby]") {
+    using namespace Network;
+    NetworkInstance network_instance;
+    ProxySocket previous;
+    REQUIRE(previous.Initialize(Domain::INET, Type::DGRAM, Protocol::UDP) == Errno::SUCCESS);
+    REQUIRE(previous.Bind({Domain::INET, {}, 0}) == Errno::SUCCESS);
+    const auto last = previous.GetSockName().first.portno;
+    const u16 next = last == 65535 ? 49152 : last + 1;
+    Socket other;
+    REQUIRE(other.Initialize(Domain::INET, Type::DGRAM, Protocol::UDP) == Errno::SUCCESS);
+    const auto occupied = other.Bind({Domain::INET, {}, next});
+    REQUIRE((occupied == Errno::SUCCESS || occupied == Errno::ADDRINUSE));
+
+    RoomSocket client;
+    REQUIRE(client.Initialize(Domain::INET, Type::DGRAM, Protocol::UDP) == Errno::SUCCESS);
+    REQUIRE(client.Bind({Domain::INET, {}, 0}) == Errno::SUCCESS);
+    const auto port = client.GetSockName().first.portno;
+    CHECK(port != next);
+    Socket competitor;
+    REQUIRE(competitor.Initialize(Domain::INET, Type::DGRAM, Protocol::UDP) == Errno::SUCCESS);
+    CHECK(competitor.Bind({Domain::INET, {}, port}) == Errno::ADDRINUSE);
+    const SockAddrIn probe{Domain::INET, {127, 0, 0, 1}, port};
+    REQUIRE(client.SetRcvTimeo(1000) == Errno::SUCCESS);
+    std::array<u8, 4> data{1, 2, 3, 4};
+    REQUIRE(client.SendTo(0, data, &probe).first == 4);
+    REQUIRE(client.Recv(0, data).first == 4);
+}
+
 TEST_CASE("Lobby UDP shares a port between room discovery and native replies",
           "[core][sockets][lobby]") {
     using namespace Network;

@@ -43,6 +43,7 @@ public:
     std::pair<SockAddrIn, Errno> GetSockName() override;
 
     Errno Bind(SockAddrIn addr) override;
+    Errno Bind(SockAddrIn addr, const std::function<Errno(u16)>& reserve_port);
 
     Errno Listen(s32 backlog) override;
 
@@ -161,6 +162,7 @@ public:
 
 private:
     bool Matches(const ProxyPacket& packet);
+    Errno BindRoom(SockAddrIn addr);
     Errno EnsureBound(bool native);
 
     std::function<void()> notify_change;
@@ -168,7 +170,8 @@ private:
     std::mutex mutex;
     std::condition_variable changed;
     std::optional<SockAddrIn> peer;
-    bool native_bound = false;
+    enum class NativeState { Unbound, Reserved, Active };
+    NativeState native_state = NativeState::Unbound;
     bool nonblocking = false;
     u32 timeout = 0;
     bool closed = false;

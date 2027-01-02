@@ -43,6 +43,7 @@ public:
     Result GetControlProperty(std::vector<u8>* out_control_property, u64 title_id) const;
 
     std::optional<u32> GetSupportedLanguages(u64 title_id) const;
+    u64 GetDefaultLocalCommunicationId(u64 title_id) const;
 
     // Adds a new entry to the internal database with the provided parameters, returning
     // ResultProcessIdNotRegistered if attempting to re-register a title ID without an intermediate

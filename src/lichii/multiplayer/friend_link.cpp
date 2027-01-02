@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include <algorithm>
+#include <map>
 #include <QDateTime>
 #include <QDesktopServices>
 #include <QFile>
@@ -48,6 +49,16 @@ Common::UUID Profile() {
 
 QString ProfileKey(const Common::UUID& profile) {
     return QString::fromStdString(profile.RawString());
+}
+
+void UpdateLobbyNames(const FriendPlay::Membership& membership) {
+    if (const auto member = Network::GetRoomMember().lock()) {
+        const auto labels = MemberLabels(membership.members);
+        std::map<std::string, std::string> names;
+        for (size_t i = 0; i < membership.members.size(); ++i)
+            names.emplace(membership.members[i].nickname, labels.at(i).toStdString());
+        member->SetLobbyNames(std::move(names));
+    }
 }
 
 bool RoomAvailable() {
@@ -480,8 +491,10 @@ FriendPlay::Events Controller::Events() {
                         if (state != State::Joining && state != State::Playing)
                             return;
                         membership = value;
-                        if (state == State::Playing)
+                        if (state == State::Playing) {
+                            UpdateLobbyNames(value);
                             dialog->UpdateRoom(value);
+                        }
                     },
                     Qt::QueuedConnection);
             },
@@ -596,6 +609,7 @@ void Controller::Joined() {
         return;
     }
     state = State::Playing;
+    UpdateLobbyNames(membership);
     if (auto member = Network::GetRoomMember().lock()) {
         chat = member->BindOnChatMessageReceived([this](const Network::ChatEntry& entry) {
             QMetaObject::invokeMethod(

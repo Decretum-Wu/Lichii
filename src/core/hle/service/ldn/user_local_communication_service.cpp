@@ -9,6 +9,7 @@
 #include "core/core.h"
 #include "core/hle/kernel/k_event.h"
 #include "core/hle/service/cmif_serialization.h"
+#include "core/hle/service/glue/glue_manager.h"
 #include "core/hle/service/ldn/ldn_results.h"
 #include "core/hle/service/ldn/ldn_types.h"
 #include "core/hle/service/ldn/user_local_communication_service.h"
@@ -72,9 +73,6 @@ IUserLocalCommunicationService::~IUserLocalCommunicationService() {
     if (is_initialized) {
         // Stops a LAN play worker that would signal the event
         lan_discovery.Finalize();
-        if (auto room_member = Network::GetRoomMember().lock()) {
-            room_member->Unbind(ldn_packet_received);
-        }
     }
 
     service_context.CloseEvent(state_change_event);
@@ -297,33 +295,25 @@ Result IUserLocalCommunicationService::Initialize(ClientProcessId aruid) {
     const auto network_interface = Network::GetSelectedNetworkInterface();
     R_UNLESS(network_interface, ResultAirplaneModeEnabled);
 
+    const auto program_id = system.ResolveCallerProgramId(aruid.pid);
+    const auto default_id = system.GetARPManager().GetDefaultLocalCommunicationId(program_id);
+
     // A joined room carries the guest's sockets, so it carries LDN too
     auto room_member = Network::GetRoomMember().lock();
     if (Settings::values.lan_play.GetValue() && !(room_member && room_member->IsConnected())) {
-        R_TRY(lan_discovery.Initialize([&]() { OnEventFired(); }, network_interface));
+        R_TRY(lan_discovery.Initialize([&]() { OnEventFired(); }, network_interface, default_id));
         is_initialized = true;
         R_SUCCEED();
     }
 
-    if (room_member) {
-        ldn_packet_received = room_member->BindOnLdnPacketReceived(
-            [this](const Network::LDNPacket& packet) { OnLDNPacketReceived(packet); });
-    } else {
-        LOG_ERROR(Service_LDN, "Couldn't bind callback!");
-        R_RETURN(ResultAirplaneModeEnabled);
-    }
-
-    lan_discovery.Initialize([&]() { OnEventFired(); });
+    R_UNLESS(room_member, ResultAirplaneModeEnabled);
+    R_TRY(lan_discovery.Initialize([&]() { OnEventFired(); }, {}, default_id, program_id));
     is_initialized = true;
     R_SUCCEED();
 }
 
 Result IUserLocalCommunicationService::Finalize() {
     LOG_INFO(Service_LDN, "called");
-    if (auto room_member = Network::GetRoomMember().lock()) {
-        room_member->Unbind(ldn_packet_received);
-    }
-
     is_initialized = false;
 
     R_RETURN(lan_discovery.Finalize());
@@ -332,10 +322,6 @@ Result IUserLocalCommunicationService::Finalize() {
 Result IUserLocalCommunicationService::Initialize2(u32 version, ClientProcessId process_id) {
     LOG_INFO(Service_LDN, "called, version={}, process_id={}", version, process_id.pid);
     R_RETURN(Initialize(process_id));
-}
-
-void IUserLocalCommunicationService::OnLDNPacketReceived(const Network::LDNPacket& packet) {
-    lan_discovery.ReceivePacket(packet);
 }
 
 void IUserLocalCommunicationService::OnEventFired() {

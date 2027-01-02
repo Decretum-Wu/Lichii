@@ -3,6 +3,7 @@
 
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include <utility>
 #include "core/hle/service/ldn/lan_discovery.h"
 #include "common/random.h"
 #include "core/internal_network/local_redirect.h"
@@ -113,11 +114,38 @@ DisconnectReason LANDiscovery::GetDisconnectReason() const {
     return disconnect_reason;
 }
 
+IntentId LANDiscovery::ResolveIntentId(IntentId intent) const {
+    if (intent.local_communication_id == ~u64{}) {
+        intent.local_communication_id = default_local_communication_id;
+    }
+    return intent;
+}
+
+void LANDiscovery::OnRoomChanged() {
+    std::scoped_lock lock{packet_mutex};
+    const auto identity = room_member->GetENetIdentity();
+    const u64 current = identity ? identity->generation : 0;
+    const auto previous = std::exchange(room_generation, current);
+    if (previous == current || (!previous && state != State::Error))
+        return;
+
+    scan_results.clear();
+    host_ip.reset();
+    ResetStations();
+    disconnect_reason = current ? DisconnectReason::None : DisconnectReason::SignalLost;
+    SetState(current ? State::Initialized : State::Error);
+    connection_event.notify_all();
+    lan_event();
+}
+
 Result LANDiscovery::Scan(std::span<NetworkInfo> out_networks, s16& out_count,
                           const ScanFilter& filter) {
     R_UNLESS(!Network::LocalRedirect::Isolated(), ResultAirplaneModeEnabled);
+    u64 generation;
     {
         std::scoped_lock lock{packet_mutex};
+        R_UNLESS(state != State::Error, ResultConnectionFailed);
+        generation = room_generation;
         scan_results.clear();
 
         SendBroadcast(Network::LDNPacketType::Scan);
@@ -127,14 +155,43 @@ Result LANDiscovery::Scan(std::span<NetworkInfo> out_networks, s16& out_count,
     std::this_thread::sleep_for(std::chrono::seconds(1));
 
     std::scoped_lock lock{packet_mutex};
-    for (const auto& [key, info] : scan_results) {
+    R_UNLESS(generation == room_generation, ResultConnectionFailed);
+    auto intent = ResolveIntentId(filter.network_id.intent_id);
+    const bool missing_default = !direct_lan && title_id && !default_local_communication_id &&
+                                 filter.network_id.intent_id.local_communication_id == ~u64{} &&
+                                 IsFlagSet(filter.flag, ScanFilterFlag::LocalCommunicationId);
+    if (missing_default) {
+        const auto lobby = Network::GetLobbyRoster(title_id);
+        if (!lobby)
+            return ResultSuccess;
+        std::optional<u64> agreed_id;
+        for (auto& [key, result] : scan_results) {
+            if (!result.lobby_sender ||
+                std::ranges::find(lobby->peers, result.lobby_sender, &Network::LobbyPlayer::id) ==
+                    lobby->peers.end()) {
+                result.lobby_sender = 0;
+                continue;
+            }
+            const auto id = result.info.network_id.intent_id.local_communication_id;
+            if (id == ~u64{} || (agreed_id && *agreed_id != id))
+                return ResultSuccess;
+            agreed_id = id;
+        }
+        if (!agreed_id)
+            return ResultSuccess;
+        intent.local_communication_id = *agreed_id;
+    }
+
+    for (const auto& [key, result] : scan_results) {
+        if (missing_default && !result.lobby_sender)
+            continue;
+        const auto& info = result.info;
         if (out_count >= static_cast<s16>(out_networks.size())) {
             break;
         }
 
         if (IsFlagSet(filter.flag, ScanFilterFlag::LocalCommunicationId)) {
-            if (filter.network_id.intent_id.local_communication_id !=
-                info.network_id.intent_id.local_communication_id) {
+            if (intent.local_communication_id != info.network_id.intent_id.local_communication_id) {
                 continue;
             }
         }
@@ -154,7 +211,7 @@ Result LANDiscovery::Scan(std::span<NetworkInfo> out_networks, s16& out_count,
             }
         }
         if (IsFlagSet(filter.flag, ScanFilterFlag::SceneId)) {
-            if (filter.network_id.intent_id.scene_id != info.network_id.intent_id.scene_id) {
+            if (intent.scene_id != info.network_id.intent_id.scene_id) {
                 continue;
             }
         }
@@ -261,7 +318,7 @@ Result LANDiscovery::CreateNetwork(const SecurityConfig& security_config,
         Common::Random::GetMT19937()};
     network_info.network_id.session_id.high = bits_engine();
     network_info.network_id.session_id.low = bits_engine();
-    network_info.network_id.intent_id = network_config.intent_id;
+    network_info.network_id.intent_id = ResolveIntentId(network_config.intent_id);
 
     NodeInfo& node0 = network_info.ldn.nodes[0];
     const Result rc2 = GetNodeInfo(node0, user_config, network_config.local_communication_version);
@@ -315,6 +372,7 @@ Result LANDiscovery::Connect(const NetworkInfo& network_info_, const UserConfig&
     std::reverse(std::begin(node_host), std::end(node_host)); // htonl
     host_ip = node_host;
     network_info = network_info_;
+    network_info.network_id.intent_id = ResolveIntentId(network_info_.network_id.intent_id);
     InitNodeStateChange();
     if (direct_lan) {
         // The host's handshake needs packet_mutex, and the TCP connect waits on the host
@@ -366,8 +424,9 @@ Result LANDiscovery::DisconnectImpl() {
 }
 
 Result LANDiscovery::Initialize(
-    LanEventFunc lan_event_, const std::optional<Network::NetworkInterface>& direct_lan_interface) {
-    std::scoped_lock lock{packet_mutex};
+    LanEventFunc lan_event_, const std::optional<Network::NetworkInterface>& direct_lan_interface,
+    u64 default_id, u64 program_id) {
+    std::unique_lock lock{packet_mutex};
     if (inited) {
         return ResultSuccess;
     }
@@ -388,15 +447,34 @@ Result LANDiscovery::Initialize(
     }
 
     connected_clients.clear();
+    default_local_communication_id = default_id;
+    title_id = program_id;
+    room_generation = 0;
+    disconnect_reason = DisconnectReason::None;
     lan_event = lan_event_;
 
     SetState(State::Initialized);
 
     inited = true;
+    if (!direct_lan) {
+        room_member = Network::GetRoomMember().lock();
+        if (room_member) {
+            lock.unlock();
+            room_state_changed = room_member->BindOnStateChanged(
+                [this](const Network::RoomMember::State&) { OnRoomChanged(); });
+            OnRoomChanged();
+            ldn_packet_received = room_member->BindOnLdnPacketReceived(
+                [this](const Network::LDNPacket& packet) { ReceivePacket(packet); });
+        }
+    }
     return ResultSuccess;
 }
 
 Result LANDiscovery::Finalize() {
+    if (room_member) {
+        room_member->Unbind(ldn_packet_received);
+        room_member->Unbind(room_state_changed);
+    }
     {
         std::scoped_lock lock{packet_mutex};
         if (inited) {
@@ -412,6 +490,7 @@ Result LANDiscovery::Finalize() {
         }
 
         SetState(State::None);
+        room_member.reset();
     }
 
     // Its worker delivers packets under packet_mutex.
@@ -478,13 +557,11 @@ Network::IPv4Address LANDiscovery::GetLocalIp() const {
     if (direct_lan) {
         return direct_lan->GetLocalIp();
     }
-    Network::IPv4Address local_ip{0xFF, 0xFF, 0xFF, 0xFF};
-    if (auto room_member = Network::GetRoomMember().lock()) {
-        if (room_member->IsConnected()) {
-            local_ip = room_member->GetFakeIpAddress();
-        }
+    if (room_member) {
+        if (const auto identity = room_member->GetENetIdentity())
+            return identity->ip;
     }
-    return local_ip;
+    return {0xFF, 0xFF, 0xFF, 0xFF};
 }
 
 template <typename Data>
@@ -544,11 +621,8 @@ void LANDiscovery::SendPacket(const Network::LDNPacket& packet) {
         direct_lan->Send(packet);
         return;
     }
-    if (auto room_member = Network::GetRoomMember().lock()) {
-        if (room_member->IsConnected()) {
-            room_member->SendLdnPacket(packet);
-        }
-    }
+    if (room_member && room_generation)
+        room_member->SendLdnPacket(packet, room_generation);
 }
 
 void LANDiscovery::ReceivePacket(const Network::LDNPacket& packet) {
@@ -577,7 +651,20 @@ void LANDiscovery::ReceivePacket(const Network::LDNPacket& packet) {
             scan_results.find(info.common.bssid) == scan_results.end()) {
             break;
         }
-        scan_results.insert({info.common.bssid, info});
+        u64 sender{};
+        if (!direct_lan && title_id && !default_local_communication_id) {
+            auto host = info.ldn.nodes[0].ipv4_address;
+            std::ranges::reverse(host);
+            const auto lobby = Network::GetLobbyRoster(title_id);
+            if (lobby && host == packet.local_ip && info.ldn.node_count > 0 &&
+                info.common.network_type == PackedNetworkType::Ldn) {
+                const auto peer =
+                    std::ranges::find(lobby->peers, packet.local_ip, &Network::LobbyPlayer::ip);
+                if (peer != lobby->peers.end())
+                    sender = peer->id;
+            }
+        }
+        scan_results.emplace(info.common.bssid, ScanResult{info, sender});
 
         break;
     }

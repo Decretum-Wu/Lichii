@@ -19,6 +19,7 @@ std::weak_ptr<Room> GetRoom();
 
 /// Returns a pointer to the room member handle
 std::weak_ptr<RoomMember> GetRoomMember();
+std::optional<LobbyRoster> GetLobbyRoster(u64 program_id = 0);
 
 /// Unregisters the network device, the room, and the room member and shut them down.
 void Shutdown();

@@ -85,7 +85,8 @@ public:
 
     /// With a direct_lan_interface, packets go over that interface's LAN instead of the joined room.
     Result Initialize(LanEventFunc lan_event_ = empty_func,
-                      const std::optional<Network::NetworkInterface>& direct_lan_interface = {});
+                      const std::optional<Network::NetworkInterface>& direct_lan_interface = {},
+                      u64 default_id = 0, u64 program_id = 0);
     Result Finalize();
 
     bool IsDirectLan() const {
@@ -110,6 +111,8 @@ protected:
     void OnNetworkInfoChanged();
 
     bool IsNodeStateChanged();
+    void OnRoomChanged();
+    IntentId ResolveIntentId(IntentId intent) const;
     bool IsFlagSet(ScanFilterFlag flag, ScanFilterFlag search_flag) const;
     int GetStationCount() const;
     MacAddress GetFakeMac() const;
@@ -129,13 +132,23 @@ protected:
     static constexpr Ssid fake_ssid{"YuzuFakeSsidForLdn"};
 
     bool inited{};
+    u64 default_local_communication_id{};
+    u64 title_id{};
+    std::shared_ptr<Network::RoomMember> room_member;
+    Network::RoomMember::CallbackHandle<Network::RoomMember::State> room_state_changed;
+    Network::RoomMember::CallbackHandle<Network::LDNPacket> ldn_packet_received;
+    u64 room_generation{};
     mutable std::mutex packet_mutex;
     std::condition_variable connection_event;
     std::chrono::nanoseconds connection_timeout{std::chrono::seconds(5)};
     std::array<LanStation, StationCountMax> stations;
     std::array<NodeLatestUpdate, NodeCountMax> node_changes{};
     std::array<u8, NodeCountMax> node_last_states{};
-    ::Common::unordered_map<MacAddress, NetworkInfo, MACAddressHash> scan_results{};
+    struct ScanResult {
+        NetworkInfo info;
+        u64 lobby_sender{};
+    };
+    ::Common::unordered_map<MacAddress, ScanResult, MACAddressHash> scan_results{};
     NodeInfo node_info{};
     NetworkInfo network_info{};
     State state{State::None};

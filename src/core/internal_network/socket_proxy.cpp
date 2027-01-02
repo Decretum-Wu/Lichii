@@ -205,6 +205,10 @@ std::pair<SockAddrIn, Errno> ProxySocket::GetSockName() {
 }
 
 Errno ProxySocket::Bind(SockAddrIn addr) {
+    return Bind(addr, {});
+}
+
+Errno ProxySocket::Bind(SockAddrIn addr, const std::function<Errno(u16)>& reserve_port) {
     std::lock_guard guard(packets_mutex);
     if (closed) {
         return Errno::BADF;
@@ -271,11 +275,18 @@ Errno ProxySocket::Bind(SockAddrIn addr) {
         for (u32 attempts = 0; attempts < 16384; ++attempts) {
             const u16 candidate = registry.next_ephemeral_port;
             registry.next_ephemeral_port = candidate == 65535 ? 49152 : candidate + 1;
-            if (!occupied(candidate, true)) {
-                addr.portno = candidate;
-                available = true;
-                break;
+            if (occupied(candidate, true))
+                continue;
+            if (reserve_port) {
+                const auto error = reserve_port(candidate);
+                if (error == Errno::ADDRINUSE)
+                    continue;
+                if (error != Errno::SUCCESS)
+                    return error;
             }
+            addr.portno = candidate;
+            available = true;
+            break;
         }
         if (!available) {
             return Errno::ADDRINUSE;
@@ -635,9 +646,18 @@ Errno RoomSocket::Bind(SockAddrIn addr) {
         return Socket::Bind(addr);
     }
     std::lock_guard lock{mutex};
-    if (native_bound)
+    if (native_state != NativeState::Unbound)
         return Errno::INVAL;
-    return room->Bind(addr);
+    return BindRoom(addr);
+}
+
+Errno RoomSocket::BindRoom(SockAddrIn addr) {
+    return room->Bind(addr, [this](u16 port) {
+        const auto result = Socket::Bind({Domain::INET, {}, port});
+        if (result == Errno::SUCCESS)
+            native_state = NativeState::Reserved;
+        return result;
+    });
 }
 
 Errno RoomSocket::Listen(s32 backlog) {
@@ -654,15 +674,17 @@ Errno RoomSocket::EnsureBound(bool native) {
     if (!native) {
         if (local.portno != 0)
             return Errno::SUCCESS;
-        const u16 port = native_bound ? Socket::GetSockName().first.portno : 0;
-        return room->Bind({Domain::INET, {}, port});
+        const u16 port =
+            native_state == NativeState::Active ? Socket::GetSockName().first.portno : 0;
+        return BindRoom({Domain::INET, {}, port});
     }
-    if (native_bound)
-        return Errno::SUCCESS;
-    const auto result = Socket::Bind({Domain::INET, {}, local.portno});
-    if (result == Errno::SUCCESS)
-        native_bound = true;
-    return result;
+    if (native_state == NativeState::Unbound) {
+        const auto result = Socket::Bind({Domain::INET, {}, local.portno});
+        if (result != Errno::SUCCESS)
+            return result;
+    }
+    native_state = NativeState::Active;
+    return Errno::SUCCESS;
 }
 
 Errno RoomSocket::Connect(SockAddrIn addr) {
@@ -695,7 +717,7 @@ std::pair<SockAddrIn, Errno> RoomSocket::GetSockName() {
     if (room) {
         std::lock_guard lock{mutex};
         auto result = room->GetSockName();
-        if (!native_bound || result.first.portno != 0)
+        if (native_state != NativeState::Active || result.first.portno != 0)
             return result;
     }
     return Socket::GetSockName();
@@ -734,7 +756,7 @@ std::pair<s32, Errno> RoomSocket::SendTo(u32 flags, std::span<const u8> message,
         bool activated;
         {
             std::lock_guard lock{mutex};
-            activated = !native_bound && route == Route::Native;
+            activated = native_state != NativeState::Active && route == Route::Native;
             if (const auto error = EnsureBound(route == Route::Native); error != Errno::SUCCESS)
                 return {-1, error};
         }
@@ -780,7 +802,7 @@ std::optional<PollEvents> RoomSocket::EmulatedPoll(PollEvents events) {
         return std::nullopt;
     std::lock_guard lock{mutex};
     const auto ready = *room->EmulatedPoll(events);
-    if (!native_bound || (peer && Destination(*peer) == Route::Room) ||
+    if (native_state != NativeState::Active || (peer && Destination(*peer) == Route::Room) ||
         True(ready & (PollEvents::In | PollEvents::RdNorm)))
         return ready;
     return std::nullopt;
@@ -805,14 +827,15 @@ std::pair<s32, Errno> RoomSocket::RecvMsg(int flags, std::span<u8> message, Sock
         return Socket::RecvMsg(flags, message, addr, msg_flags);
     using namespace std::chrono;
     std::unique_lock lock{mutex};
-    const auto deadline = timeout == 0 && native_bound
+    const auto deadline = timeout == 0 && native_state == NativeState::Active
                               ? steady_clock::time_point::max()
                               : steady_clock::now() + milliseconds{timeout == 0 ? 5000 : timeout};
     for (;;) {
         const auto queued = room->RecvMsg(flags | FLAG_MSG_DONTWAIT, message, addr, msg_flags);
         if (queued.second != Errno::AGAIN)
             return queued;
-        const bool native = native_bound && (!peer || Destination(*peer) == Route::Native);
+        const bool native =
+            native_state == NativeState::Active && (!peer || Destination(*peer) == Route::Native);
         if (native) {
             const auto result =
                 Socket::RecvMsg(flags | FLAG_MSG_DONTWAIT, message, addr, msg_flags);

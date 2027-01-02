@@ -50,6 +50,7 @@ public:
         VerifyUser::UserData user_data;
         ENetPeer* peer; ///< The remote peer.
         std::optional<GuestBinding> guest;
+        u64 lobby_id{};
     };
     using MemberList = std::vector<Member>;
     MemberList members;                     ///< Information about the members of this room
@@ -464,6 +465,11 @@ void Room::RoomImpl::HandleJoinRequest(const ENetEvent* event) {
         if (policy && !member.guest) {
             host_state = HostState::Present;
         }
+        std::random_device random;
+        std::uniform_int_distribution<u64> generate{1, 0x7FFFFFFFFFFFFFFFULL};
+        do {
+            member.lobby_id = generate(random);
+        } while (std::ranges::find(members, member.lobby_id, &Member::lobby_id) != members.end());
         members.push_back(std::move(member));
     }
 
@@ -872,6 +878,10 @@ void Room::RoomImpl::BroadcastRoomInformation() {
             packet.Write(member.user_data.display_name);
             packet.Write(member.user_data.avatar_url);
         }
+        packet.Write(room_information.preferred_game.id);
+        for (const auto& member : members) {
+            packet.Write(member.lobby_id);
+        }
     }
 
     ENetPacket* enet_packet =
@@ -925,7 +935,7 @@ void Room::RoomImpl::ForwardPacket(const ENetEvent* event) {
         return;
     }
 
-    if (policy) {
+    if (policy || !proxy) {
         const auto sender = std::ranges::find(members, event->peer, &Member::peer);
         if (sender == members.end() || sender->fake_ip != local_ip) {
             return;

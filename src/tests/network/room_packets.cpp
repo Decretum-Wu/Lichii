@@ -121,6 +121,103 @@ Network::Packet ChatFromRoom(const std::string& message) {
 
 } // Anonymous namespace
 
+TEST_CASE("Lobby identities last one admission and only peers playing the lobby game are friends",
+          "[network][room]") {
+    const NetworkScope network;
+    const u16 port = LocalHost()->address.port;
+    const auto room = Network::GetRoom().lock();
+    const auto host = Network::GetRoomMember().lock();
+    Network::RoomMember guest;
+    const Network::GameInfo game{"Fixture", 123, "1"};
+    REQUIRE(room->Create("room", "", "127.0.0.1", port, "", 2, "Host", game));
+    host->Join("Host", "127.0.0.1", port);
+    REQUIRE(WaitUntil([&] { return host->GetState() == Network::RoomMember::State::Moderator; }));
+    host->SendGameInfo(game);
+    guest.Join("Guest", "127.0.0.1", port);
+    guest.SendGameInfo({"Other", 456, "1"});
+    REQUIRE(WaitUntil([&] {
+        const auto members = host->GetMemberInformationSnapshot();
+        return members.size() == 2 && members.back().game_info.id == 456;
+    }));
+    REQUIRE(Network::GetLobbyRoster(game.id));
+    CHECK(Network::GetLobbyRoster(game.id)->peers.empty());
+    guest.SendGameInfo(game);
+    const auto playing = [&] {
+        const auto a = host->GetLobbyRoster(game.id);
+        const auto b = guest.GetLobbyRoster(game.id);
+        return a && b && a->peers.size() == 1 && b->peers.size() == 1;
+    };
+    REQUIRE(WaitUntil(playing));
+    host->SetLobbyNames({{"Guest", "River (2)"}});
+    const auto a = *host->GetLobbyRoster(game.id);
+    const auto b = *guest.GetLobbyRoster(game.id);
+    CHECK(a.self.id != 0);
+    CHECK(b.self.id != 0);
+    CHECK(a.self.id != b.self.id);
+    CHECK(a.self.id == b.peers.front().id);
+    CHECK(b.self.id == a.peers.front().id);
+    CHECK(a.peers.front().name == "River (2)");
+    CHECK(b.peers.front().name == "Host");
+    CHECK(a.peers.front().ip == b.self.ip);
+    CHECK(host->GetLobbyRoster(456)->peers.empty());
+
+    guest.Leave();
+    CHECK_FALSE(guest.GetLobbyRoster(game.id));
+    REQUIRE(WaitUntil([&] { return host->GetLobbyRoster(game.id)->peers.empty(); }));
+    guest.Join("Guest", "127.0.0.1", port);
+    REQUIRE(WaitUntil(playing));
+    CHECK(guest.GetLobbyRoster(game.id)->self.id != b.self.id);
+    CHECK(host->GetLobbyRoster(game.id)->self.id == a.self.id);
+    SECTION("kick") {
+        host->SendModerationRequest(Network::IdModKick, "Guest");
+    }
+    SECTION("ban") {
+        host->SendModerationRequest(Network::IdModBan, "Guest");
+    }
+    SECTION("room closed") {
+        room->Destroy();
+        REQUIRE(WaitUntil([&] { return !Network::GetLobbyRoster(game.id); }));
+    }
+    REQUIRE(WaitUntil([&] { return !guest.GetLobbyRoster(game.id); }));
+    const auto roster = Network::GetLobbyRoster(game.id);
+    CHECK((!roster || roster->peers.empty()));
+    guest.Leave();
+    host->Leave();
+}
+
+TEST_CASE("A policy lobby revokes friendship when its guest loses admission", "[network][room]") {
+    std::atomic<bool> admitted{true};
+    const NetworkScope network;
+    const u16 port = LocalHost()->address.port;
+    const auto room = Network::GetRoom().lock();
+    const auto host = Network::GetRoomMember().lock();
+    const Network::GameInfo game{"Fixture", 123, "1"};
+    const Network::Room::MembershipPolicy policy{
+        "Host", [&](u16, std::string_view nickname) -> std::optional<std::string> {
+            if (admitted && nickname == "Guest")
+                return "private membership";
+            return std::nullopt;
+        }};
+    REQUIRE(room->Create("room", "", "127.0.0.1", port, "", 2, "", game, nullptr, {}, policy));
+    Network::RoomMember guest;
+    host->Join("Host", "127.0.0.1", port);
+    REQUIRE(WaitUntil([&] { return host->GetState() == Network::RoomMember::State::Joined; }));
+    host->SendGameInfo(game);
+    guest.Join("Guest", "127.0.0.1", port);
+    guest.SendGameInfo(game);
+    CHECK(WaitUntil([&] {
+        const auto roster = Network::GetLobbyRoster(game.id);
+        return roster && roster->peers.size() == 1;
+    }));
+    admitted = false;
+    CHECK(WaitUntil([&] {
+        const auto roster = Network::GetLobbyRoster(game.id);
+        return roster && roster->peers.empty() && !guest.GetLobbyRoster(game.id);
+    }));
+    guest.Leave();
+    host->Leave();
+}
+
 TEST_CASE("Ordinary rooms still accept more than eight members", "[network][room]") {
     const NetworkScope network;
     const u16 port = LocalHost()->address.port;
@@ -287,6 +384,26 @@ TEST_CASE("A room member ignores packets without data", "[network][room]") {
                 };
                 send({});
                 send(joined);
+                Network::Packet legacy;
+                legacy.Write(static_cast<u8>(Network::IdRoomInformation))
+                    .Write("Legacy")
+                    .Write("")
+                    .Write(u32{2})
+                    .Write(host->address.port)
+                    .Write("Game")
+                    .Write("Host")
+                    .Write(u32{1})
+                    .Write("player")
+                    .Write(Network::IPv4Address{192, 168, 0, 2})
+                    .Write("Game")
+                    .Write(u64{123})
+                    .Write("1")
+                    .Write("")
+                    .Write("")
+                    .Write("");
+                send(legacy);
+                legacy.Write(u64{123});
+                send(legacy);
                 send({});
                 send(ChatFromRoom("still here"));
             }
@@ -300,6 +417,11 @@ TEST_CASE("A room member ignores packets without data", "[network][room]") {
     member->Join("player", "127.0.0.1", host->address.port, 0, Network::NoPreferredIP, "", "");
     CHECK(WaitUntil([&] { return chatted.load(); }));
     CHECK(member->GetState() == Network::RoomMember::State::Joined);
+    CHECK(member->GetRoomInformationSnapshot().name == "Legacy");
+    CHECK(member->GetRoomInformationSnapshot().preferred_game.id == 0);
+    CHECK(member->GetMemberInformationSnapshot().size() == 1);
+    const auto roster = Network::GetLobbyRoster(123);
+    CHECK((roster && !roster->self.id && roster->peers.empty()));
     member->Leave();
     member->Unbind(handle);
     hosting = false;

@@ -897,7 +897,7 @@ void LobbyDialog::UpdateMode() {
     const auto reason = target ? Unavailable(*target) : QString{};
     game_field->SetGame(game);
     submit->setEnabled(consoles > 0 && !submitting && reason.isEmpty());
-    game_info->setVisible(!reason.isEmpty() || !game);
+    game_info->setVisible((!target && consoles) || !reason.isEmpty() || !game);
     if (!reason.isEmpty()) {
         game_info->setText(
             tr("%1 · %2  ·  %3").arg(Text(target->game_name), Text(target->game.version), reason));
@@ -905,6 +905,7 @@ void LobbyDialog::UpdateMode() {
         game_info->setText(games.empty() ? tr("Add a game to your library first.")
                                          : tr("No games can host a lobby"));
     } else if (!target && consoles) {
+        game_info->setText(tr("Players in this lobby can join friends-only worlds."));
         const bool at_limit = capacity->value() == capacity->maximum();
         capacity->setMaximum(std::min(FriendPlay::MaxPlayers, consoles));
         if (at_limit)

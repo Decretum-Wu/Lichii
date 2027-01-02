@@ -27,6 +27,7 @@
 #include "core/hle/service/nx2_stub_interface.h"
 #include "core/hle/service/server_manager.h"
 #include "core/internal_network/local_redirect.h"
+#include "network/network.h"
 
 namespace Service::Friend {
 
@@ -129,14 +130,27 @@ constexpr std::array<u8, 667> DefaultFriendIcon{
     0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
     0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
     0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0xFF, 0xD9};
-
-// The friend list of the game's profile while Nextendo online play is on, read from the cache
-// the frontend refreshes.
-std::vector<Common::Nextendo::Friend> Friends(const Core::System& system) {
+std::vector<Common::Nextendo::Friend> AccountFriends(const Core::System& system) {
     if (!Network::LocalRedirect::OnlinePlayAllowed()) {
         return {};
     }
     return Common::Nextendo::CachedFriends(Account::Nextendo::CurrentProfile(system)).friends;
+}
+
+std::vector<Common::Nextendo::Friend> Friends(const Core::System& system) {
+    const auto program_id = system.GetApplicationProcessProgramID();
+    if (const auto lobby = Network::GetLobbyRoster(program_id)) {
+        std::vector<Common::Nextendo::Friend> friends;
+        for (const auto& peer : lobby->peers) {
+            auto& entry = friends.emplace_back();
+            entry.pid = peer.id;
+            entry.name = Common::Nextendo::ProfileNickname(peer.name, 32);
+            entry.status = 2;
+            entry.app_id = program_id;
+        }
+        return friends;
+    }
+    return AccountFriends(system);
 }
 
 bool WantsNsaIds(Core::System& system) {
@@ -509,14 +523,28 @@ private:
     // Names the signed-in account and its friends; other ids get a zeroed record.
     void GetProfileList(HLERequestContext& ctx) {
         const auto ids = RequestedIds(ctx);
-        const auto friends = Friends(system);
+        const auto lobby = Network::GetLobbyRoster(system.GetApplicationProcessProgramID());
+        const auto friends =
+            lobby ? std::vector<Common::Nextendo::Friend>{} : AccountFriends(system);
         const auto account =
-            Account::Nextendo::LinkedAccount(Account::Nextendo::CurrentProfile(system));
+            lobby ? std::nullopt
+                  : Account::Nextendo::LinkedAccount(Account::Nextendo::CurrentProfile(system));
         std::vector<ProfileImpl> profiles(
             std::min(ids.size(), ctx.GetWriteBufferNumElements<ProfileImpl>()));
         u32 resolved = 0;
         for (std::size_t i = 0; i < profiles.size(); ++i) {
             const u64 id = ids[i];
+            if (lobby) {
+                const auto peer = std::ranges::find(lobby->peers, id, &Network::LobbyPlayer::id);
+                if (id && (id == lobby->self.id || peer != lobby->peers.end())) {
+                    const auto& name = id == lobby->self.id ? lobby->self.name : peer->name;
+                    profiles[i].network_user_id = id;
+                    CopyString(profiles[i].nickname, Common::Nextendo::ProfileNickname(name, 32));
+                    profiles[i].is_valid = 1;
+                    ++resolved;
+                }
+                continue;
+            }
             const auto* entry = FindFriend(friends, id);
             // Animal Crossing knows the account by its BAAS id (NetworkServiceAccountId).
             const bool own = account && id != 0 && (account->pid == id || account->baas_nsa == id);
@@ -604,7 +632,7 @@ private:
     // Keeps the game's presence data, which the frontend sends to Nextendo with the presence.
     void UpdateUserPresence(HLERequestContext& ctx) {
         LOG_DEBUG(Service_Friend, "called");
-        if (Network::LocalRedirect::OnlinePlayAllowed() &&
+        if (Network::LocalRedirect::OnlinePlayAllowed() && !Network::GetLobbyRoster() &&
             ctx.GetReadBufferSize() >= sizeof(UserPresenceImpl)) {
             UserPresenceImpl presence{};
             std::memcpy(&presence, ctx.ReadBuffer().data(), sizeof(presence));
@@ -719,9 +747,11 @@ private:
         setting.play_log_permission = 5;
         setting.friend_request_reception = 1;
         setting.friend_code_next_issuable_time = 99999999999;
-        std::string_view friend_code = "0000-0000-0000";
+        const auto lobby = Network::GetLobbyRoster();
+        std::string_view friend_code = lobby ? "" : "0000-0000-0000";
         const auto account =
-            Account::Nextendo::LinkedAccount(Account::Nextendo::CurrentProfile(system));
+            lobby ? std::nullopt
+                  : Account::Nextendo::LinkedAccount(Account::Nextendo::CurrentProfile(system));
         if (account && !account->friend_code.empty()) {
             // Nextendo codes read SW-0000-0000-0000; the console shows the digits.
             friend_code = account->friend_code;

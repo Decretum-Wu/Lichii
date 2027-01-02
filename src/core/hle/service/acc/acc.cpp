@@ -33,6 +33,7 @@
 #include "core/hle/service/kernel_helpers.h"
 #include "core/hle/service/server_manager.h"
 #include "core/internal_network/local_redirect.h"
+#include "network/network.h"
 #include "core/loader/loader.h"
 
 namespace Service::Account {
@@ -137,7 +138,8 @@ private:
 
     Result GetAccountId(Out<u64> out_account_id) {
         LOG_WARNING(Service_ACC, "(STUBBED) called");
-        *out_account_id = account_id.Hash();
+        const auto lobby = Network::GetLobbyRoster();
+        *out_account_id = lobby ? lobby->self.id : account_id.Hash();
         R_SUCCEED();
     }
 
@@ -468,8 +470,13 @@ protected:
     }
 
     void UseSwitch2Nickname(ProfileBase& profile_base) const {
-        const auto nickname = Nextendo::Switch2Nickname(system.GetApplicationProcessProgramID(),
-                                                        user_id, profile_base.username.size());
+        const auto lobby = Network::GetLobbyRoster(system.GetApplicationProcessProgramID());
+        const auto nickname =
+            lobby && lobby->self.id && user_id == Nextendo::CurrentProfile(system)
+                ? std::optional{Common::Nextendo::ProfileNickname(lobby->self.name,
+                                                                  profile_base.username.size())}
+                : Nextendo::Switch2Nickname(system.GetApplicationProcessProgramID(), user_id,
+                                            profile_base.username.size());
         if (nickname) {
             profile_base.username.fill(0);
             std::memcpy(profile_base.username.data(), nickname->data(), nickname->size());
@@ -576,7 +583,8 @@ protected:
 
         IPC::ResponseBuilder rb{ctx, 4};
         rb.Push(ResultSuccess);
-        rb.PushRaw<u64>(profile_manager.GetLastOpenedUser().Hash());
+        const auto lobby = Network::GetLobbyRoster();
+        rb.PushRaw<u64>(lobby ? lobby->self.id : profile_manager.GetLastOpenedUser().Hash());
     }
 
     void Store(HLERequestContext& ctx) {
@@ -781,7 +789,7 @@ private:
 // Otherwise, while Nextendo Network is on, with the id token of the profile's account.
 static bool ReplyNextendoIdToken(Core::System& system, HLERequestContext& ctx,
                                  const Common::UUID& profile) {
-    if (Network::LocalRedirect::Isolated()) {
+    if (Network::LocalRedirect::Isolated() || Network::GetLobbyRoster()) {
         return false;
     }
     if (Network::LocalRedirect::LoopbackOnly()) {
@@ -888,6 +896,9 @@ private:
     // The profile's Nextendo account id while Nextendo Network is on, so the game server sees the
     // same account its nx2 token names.
     u64 NetworkServiceAccountId() const {
+        if (const auto lobby = Network::GetLobbyRoster()) {
+            return lobby->self.id;
+        }
         if (const auto account = Nextendo::LinkedAccount(profile); account && account->pid != 0) {
             return Common::Nextendo::NetworkServiceAccountId(
                 system.GetApplicationProcessProgramID(), *account);
@@ -950,7 +961,8 @@ private:
     }
 
     void LoadNetworkServiceLicenseKindAsync(HLERequestContext& ctx) {
-        const bool available = Nextendo::LinkedAccount(profile).has_value();
+        const bool available =
+            !Network::GetLobbyRoster() && Nextendo::LinkedAccount(profile).has_value();
         if (!available) {
             LOG_WARNING(Service_ACC,
                         "Profile {} has no Nextendo account: no network service account for "

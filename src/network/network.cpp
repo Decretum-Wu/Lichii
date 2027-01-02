@@ -32,6 +32,11 @@ std::weak_ptr<RoomMember> GetRoomMember() {
     return g_room_member;
 }
 
+std::optional<LobbyRoster> GetLobbyRoster(u64 program_id) {
+    const auto member = GetRoomMember().lock();
+    return member ? member->GetLobbyRoster(program_id) : std::nullopt;
+}
+
 void Shutdown() {
     if (g_room_member) {
         if (g_room_member->IsConnected())
