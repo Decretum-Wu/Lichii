@@ -2363,7 +2363,10 @@ void TextureCache<P>::TickFrame() {
     sentenced_image_bytes[sentenced_image_index] = 0;
     sentenced_framebuffers.Tick();
     sentenced_image_view.Tick();
-    if (buffer_views.size() >= buffer_view_limit + BUFFER_VIEW_BATCH) {
+    // A draw holds the lock while it uses its views. One that waits for a fence can present, and
+    // end the frame, inside it: the next frame sweeps.
+    if (buffer_views.size() >= buffer_view_limit + BUFFER_VIEW_BATCH &&
+        !mutex.HeldTwiceByCurrentThread()) {
         SweepBufferViews();
     }
     TickAsyncDecode();

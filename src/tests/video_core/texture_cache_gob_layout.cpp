@@ -5043,6 +5043,40 @@ TEST_CASE("Texture buffer views that the game keeps reading stay, however many t
     CHECK(std::ranges::equal(views, first, {}, &ImageViewInOut::id, &ImageViewInOut::id));
 }
 
+TEST_CASE("A frame that ends inside a draw leaves the texture buffer views alone",
+          "[video_core][texture_cache][buffer_views]") {
+    using VideoCommon::ImageViewInOut;
+    constexpr u32 count = 20000;
+    constexpr GPUVAddr pool = 0x800000;
+    Fixture f{0x200000};
+    auto& cache = *f.cache;
+    f.memory->Map(pool, 0x10000, 0x200000, Tegra::PTEKind::PITCH, true);
+    Access::ImageTable(cache).Refresh(pool, count - 1);
+    std::vector<ImageViewInOut> views(count);
+    for (u32 i = 0; i < count; ++i) {
+        const auto tic = MakeTextureBuffer(pool + 0x180000 + i * 4, 4);
+        std::memcpy(f.bytes + i * sizeof(tic), &tic, sizeof(tic));
+        views[i].index = i;
+    }
+    const auto end_frame = [&] {
+        std::scoped_lock lock{cache.mutex};
+        cache.TickFrame();
+    };
+    {
+        std::scoped_lock draw{cache.mutex};
+        cache.FillImageViews(views, false, false);
+        for (u32 frame = 0; frame < 100; ++frame) {
+            end_frame();
+        }
+        CHECK(Access::CachedDescriptors(cache) == count);
+        CHECK(std::ranges::all_of(views, [&](const ImageViewInOut& view) {
+            return cache.TryGetImageView(view.id) != nullptr;
+        }));
+    }
+    end_frame();
+    CHECK(Access::CachedDescriptors(cache) < count);
+}
+
 TEST_CASE("A texture memo doesn't take a new texture buffer view for the one it kept",
           "[video_core][texture_cache][buffer_views][texture_memo]") {
     using VideoCommon::ImageViewInOut;
