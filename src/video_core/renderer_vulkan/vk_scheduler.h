@@ -302,6 +302,12 @@ public:
         return buffer_copy.get();
     }
 
+    /// The compute copier of the buffer cache's other copies, or null. Only on MoltenVK, where a
+    /// transfer copy between dispatches costs two more encoders.
+    [[nodiscard]] const ComputeBufferCopy* CacheBufferCopy() const noexcept {
+        return cache_buffer_copy;
+    }
+
     /// Marks that the active render pass has enabled transform feedback.
     void NoteTransformFeedback() noexcept {
         render_pass_used_xfb = true;
@@ -959,6 +965,7 @@ private:
     u32 empty_waiters{};   ///< Threads waiting for work_queue.empty() (guarded by queue_mutex)
     /// Ahead of the worker thread, which ends before it goes.
     std::unique_ptr<ComputeBufferCopy> buffer_copy;
+    const ComputeBufferCopy* cache_buffer_copy; ///< buffer_copy on MoltenVK, or null
     std::jthread worker_thread;
 
     FramePacer frame_pacer;

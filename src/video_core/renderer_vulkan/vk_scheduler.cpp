@@ -139,7 +139,8 @@ Scheduler::Scheduler(const Device& device_, StateTracker& state_tracker_)
       master_semaphore{std::make_unique<MasterSemaphore>(device)},
       command_pool{std::make_unique<CommandPool>(*master_semaphore, device)},
       upload_batch{std::make_unique<UploadBatch>()},
-      buffer_copy{ComputeBufferCopy::Create(device_)} {
+      buffer_copy{ComputeBufferCopy::Create(device_)},
+      cache_buffer_copy{device_.IsMoltenVK() ? buffer_copy.get() : nullptr} {
 
     // The submission timestamps also feed the performance overlay's GPU %, so they exist
     // without EDEN_DKB_FRAME_TRACE; nothing is written to them until a sample is asked for.
