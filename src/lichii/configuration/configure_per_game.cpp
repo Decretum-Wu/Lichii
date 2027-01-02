@@ -1703,6 +1703,12 @@ void ConfigurePerGame::BuildAddons(int category) {
         return rows;
     };
     own_rows = add_rows(QStringLiteral("addon_own"), tr("Your own files"));
+    if (built) {
+        settings_page->AddAdvancedNote(
+            category, QStringLiteral("addon_own"),
+            tr("This game is built for this PC. Mods and cheats work as before. If one changes the "
+               "game’s code, only that part is built again."));
+    }
     store_rows = add_rows(QStringLiteral("addon_store"), tr("From the Mod Store"));
     content_rows = add_rows(QStringLiteral("addon_content"), tr("Updates and DLC"));
     UpdateSpotlightIdentity();

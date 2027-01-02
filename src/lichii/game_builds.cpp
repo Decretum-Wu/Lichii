@@ -4,11 +4,13 @@
 #include "lichii/game_builds.h"
 
 #include <algorithm>
+#include <chrono>
 #include <utility>
 
 #include <QCoreApplication>
 #include <QPointer>
 #include <QThreadPool>
+#include <QTimer>
 
 #include "lichii/spotlight/build_parts.h"
 
@@ -74,6 +76,9 @@ GameBuilds::~GameBuilds() {
 }
 
 GameBuilds::Problem GameBuilds::ProblemOf(u64 id, const State& state) const {
+    if (declined.contains(id)) {
+        return Problem::Declined;
+    }
     if (dismissed.contains(id)) {
         return Problem::None;
     }
@@ -84,7 +89,11 @@ GameBuilds::Problem GameBuilds::ProblemOf(u64 id, const State& state) const {
         return Problem::Failed;
     }
     const LastRun run = manager->GetLastRun(id);
-    return run.used_build && run.ended_badly ? Problem::EndedBadly : Problem::None;
+    if (run.used_build && run.ended_badly) {
+        return Problem::EndedBadly;
+    }
+    return slow.contains(id) && state.phase == Phase::Idle && !state.build.exists ? Problem::Slow
+                                                                                  : Problem::None;
 }
 
 GameBuilds::Page GameBuilds::PageOf(const Game& game) const {
@@ -236,6 +245,30 @@ GameBuilds::Page GameBuilds::PageOf(const Game& game) const {
                        "case you want to try it again."),
             .action = tr("Play with emulation"),
             .dismiss = tr("Close"),
+        };
+        break;
+    case Problem::Slow: {
+        const auto& session = slow.at(game.id);
+        page.message = BuildMessage{
+            .tone = BuildMessage::Tone::Warning,
+            .icon = QStringLiteral("clock"),
+            .title = tr("%1 ran slowly for %2 of the last %3 minutes")
+                         .arg(game.title)
+                         .arg(session.slow_minutes)
+                         .arg(session.played_minutes),
+            .text = tr("The processor couldn’t keep up. Building the game for this PC can help "
+                       "with that. Emulation stays."),
+            .action = tr("See what it takes"),
+            .dismiss = tr("Not for this game"),
+        };
+        break;
+    }
+    case Problem::Declined:
+        page.message = BuildMessage{
+            .tone = BuildMessage::Tone::Success,
+            .icon = QStringLiteral("check-circle"),
+            .title = tr("Okay, Lichii won’t suggest it for this game again"),
+            .text = tr("It stays under the arrow in the Play button."),
         };
         break;
     }
@@ -486,13 +519,59 @@ void GameBuilds::AcceptMessage(const Game& game) {
         ChooseOnce(game, PlayWay::Emulation);
         emit PlayRequested();
         break;
+    case Problem::Slow:
+        slow.erase(game.id);
+        emit Changed(game.id);
+        Ask(game);
+        break;
     case Problem::None:
     case Problem::Space:
+    case Problem::Declined:
         break;
     }
 }
 
+bool GameBuilds::Suggest(const Game& game, SlowSession::Result session) {
+    const auto check = checks.find(game.id);
+    const State state = manager->GetState(game.id);
+    if (!supported || check == checks.end() ||
+        check->second.availability != Availability::Available || state.phase != Phase::Idle ||
+        state.build.exists) {
+        return false;
+    }
+    dismissed.erase(game.id);
+    slow.insert_or_assign(game.id, session);
+    emit Changed(game.id);
+    return true;
+}
+
+void GameBuilds::Recheck(const Game& game) {
+    if (!supported || game.id == 0) {
+        return;
+    }
+    checks.erase(game.id);
+    if (!manager->GetState(game.id).build.exists) {
+        Look(game);
+        return;
+    }
+    std::erase_if(to_check, [&](const Game& other) { return other.id == game.id; });
+    to_check.insert(to_check.begin(), game);
+    if (!checking) {
+        CatchUpNext();
+    }
+}
+
 void GameBuilds::DismissMessage(const Game& game) {
+    if (ProblemOf(game.id, manager->GetState(game.id)) == Problem::Slow) {
+        slow.erase(game.id);
+        declined.insert(game.id);
+        QTimer::singleShot(std::chrono::seconds{8}, this, [this, id = game.id] {
+            declined.erase(id);
+            emit Changed(id);
+        });
+        emit Changed(game.id);
+        return;
+    }
     dismissed.insert(game.id);
     emit Changed(game.id);
 }

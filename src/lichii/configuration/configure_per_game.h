@@ -89,6 +89,10 @@ public:
     }
 
     void LoadFromFile(FileSys::VirtualFile file_);
+    /// The game is built for this PC, which its mods and cheats page then mentions.
+    void SetBuilt(bool on) {
+        built = on;
+    }
     void ReloadAddonsAfterModStore(const QSet<QString>& store_toggled);
 
     /// The name the library should show when the user renamed the game in this dialog: the custom
@@ -219,6 +223,7 @@ private:
     QPixmap shown_icon;
 
     std::unique_ptr<QtConfig> game_config;
+    bool built = false;
     bool auto_preset = false;
     bool applying_preset = false;
 

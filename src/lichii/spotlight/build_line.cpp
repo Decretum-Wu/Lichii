@@ -10,6 +10,7 @@
 #include <QVBoxLayout>
 
 #include "lichii/spotlight/big_picture.h"
+#include "lichii/spotlight/build_mark.h"
 #include "lichii/spotlight/build_parts.h"
 #include "lichii/spotlight/theme.h"
 #include "lichii/spotlight/widgets.h"

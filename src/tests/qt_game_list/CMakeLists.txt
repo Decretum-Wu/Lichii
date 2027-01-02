@@ -13,6 +13,8 @@ add_executable(qt_game_list_tests
     ../../lichii/game/game_tree.cpp
     ../../lichii/game/search_field.cpp
     ../../lichii/spotlight/big_picture.cpp
+    ../../lichii/spotlight/build_mark.cpp
+    ../../lichii/spotlight/build_mark.h
     ../../lichii/spotlight/dialog.cpp
     ../../lichii/spotlight/file_picker.cpp
     ../../lichii/spotlight/ingame_bar.cpp

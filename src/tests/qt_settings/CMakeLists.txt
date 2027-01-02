@@ -26,6 +26,12 @@ add_executable(qt_settings_tests
     ../../lichii/multiplayer/host_room.cpp
     ../../lichii/multiplayer/message.cpp
     ../../lichii/sent_reports.cpp
+    ../../lichii/spotlight/build_background.cpp
+    ../../lichii/spotlight/build_background.h
+    ../../lichii/spotlight/build_mark.cpp
+    ../../lichii/spotlight/build_mark.h
+    ../../lichii/spotlight/build_parts.cpp
+    ../../lichii/spotlight/build_parts.h
     ../../lichii/spotlight/confirm.cpp
     ../../lichii/spotlight/dialog.cpp
     ../../lichii/spotlight/dither.cpp

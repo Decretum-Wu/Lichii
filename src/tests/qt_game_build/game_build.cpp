@@ -8,8 +8,10 @@
 #include <QtTest/QtTest>
 
 #include "lichii/game_builds.h"
+#include "lichii/spotlight/build_background.h"
 #include "lichii/spotlight/build_choice.h"
 #include "lichii/spotlight/build_line.h"
+#include "lichii/spotlight/build_ready.h"
 #include "lichii/spotlight/build_storage.h"
 #include "lichii/spotlight/build_strip.h"
 #include "lichii/spotlight/hero.h"
@@ -83,6 +85,13 @@ private:
             }
         }
         return text.join(QLatin1Char('\n'));
+    }
+
+    static GameBuilds::OpenFile OpenAnything() {
+        // The stand-in never reads the file, so any pointer that isn't null will do.
+        return [file = std::shared_ptr<FileSys::VfsFile>(
+                    std::make_shared<int>(), reinterpret_cast<FileSys::VfsFile*>(1))](
+                   const QString&) { return file; };
     }
 
 private slots:
@@ -227,10 +236,7 @@ private slots:
     }
 
     void BuildsFromStartToFinish() {
-        // The stand-in never reads the file, so any pointer that isn't null will do.
-        const auto file = std::shared_ptr<FileSys::VfsFile>(std::make_shared<int>(),
-                                                            reinterpret_cast<FileSys::VfsFile*>(1));
-        GameBuilds builds(Core::GameBuild::MakeStandIn(1.0), [file](const QString&) { return file; });
+        GameBuilds builds(Core::GameBuild::MakeStandIn(1.0), OpenAnything());
         const GameBuilds::Game game{1, QStringLiteral("Test game"), QStringLiteral("game.nsp")};
         QCOMPARE(builds.PageOf(game).view.state, State::NotBuilt);
 
@@ -272,15 +278,207 @@ private slots:
     }
 
     void CancelLeavesNothing() {
-        const auto file = std::shared_ptr<FileSys::VfsFile>(std::make_shared<int>(),
-                                                            reinterpret_cast<FileSys::VfsFile*>(1));
-        GameBuilds builds(Core::GameBuild::MakeStandIn(5.0), [file](const QString&) { return file; });
+        GameBuilds builds(Core::GameBuild::MakeStandIn(5.0), OpenAnything());
         const GameBuilds::Game game{1, QStringLiteral("Test game"), QStringLiteral("game.nsp")};
         builds.Start(game);
         QTRY_VERIFY(builds.PageOf(game).progress.has_value());
         builds.Cancel(game);
         QCOMPARE(builds.PageOf(game).view.state, State::NotBuilt);
         QVERIFY(!builds.PageOf(game).progress);
+    }
+
+    void ReturnConfirmsTheChoice() {
+        Spotlight::BuildChoiceDialog dialog({.game = QStringLiteral("Test game")}, {}, &hero);
+        QSignalSpy finished(&dialog, &QDialog::finished);
+        dialog.open();
+        QVERIFY(QTest::qWaitForWindowActive(&dialog));
+        QTest::keyClick(&dialog, Qt::Key_Return);
+        QCOMPARE(finished.count(), 1);
+        QCOMPARE(finished[0][0].toInt(), int(QDialog::Accepted));
+    }
+
+    void ListsWhatIsBuiltInTheBackground() {
+        using Kind = Spotlight::BuildMark::Kind;
+        using Stage = Spotlight::BuildWork::Stage;
+        GameBuilds builds(Core::GameBuild::MakeStandIn(1.5), OpenAnything());
+        const GameBuilds::Game first{1, QStringLiteral("First"), QStringLiteral("1.nsp")};
+        const GameBuilds::Game second{2, QStringLiteral("Second"), QStringLiteral("2.nsp")};
+        QVERIFY(builds.Work(0).games.empty());
+
+        builds.Start(first);
+        QTRY_COMPARE(builds.MarkOf(1).kind, Kind::Working);
+        // The open game's own page shows it already.
+        QVERIFY(builds.Work(1).games.empty());
+        QCOMPARE(builds.Work(2).games.size(), 1U);
+
+        builds.Start(second);
+        auto work = builds.Work(1);
+        QCOMPARE(work.games.size(), 2U);
+        QCOMPARE(work.games[1].stage, Stage::Waiting);
+
+        builds.PauseAll();
+        work = builds.Work(1);
+        QCOMPARE(work.games[0].stage, Stage::Paused);
+        QCOMPARE(work.games[1].stage, Stage::Paused);
+        builds.ContinueAll();
+        QTRY_COMPARE(builds.Work(0).games[0].stage, Stage::Ready);
+        QCOMPARE(builds.MarkOf(1).kind, Kind::Built);
+        QTRY_VERIFY(builds.Work(0).games.empty());
+        QCOMPARE(builds.MarkOf(2).kind, Kind::Built);
+
+        builds.Choose(second, PlayWay::Emulation);
+        QCOMPARE(builds.MarkOf(2).kind, Kind::None);
+    }
+
+    void CatchesUpInTheOrderGiven() {
+        GameBuilds builds(Core::GameBuild::MakeStandIn(0.3), OpenAnything());
+        const GameBuilds::Game first{1, QStringLiteral("First"), QStringLiteral("1.nsp")};
+        const GameBuilds::Game paused{2, QStringLiteral("Paused"), QStringLiteral("2.nsp")};
+        builds.Start(first);
+        QTRY_COMPARE(builds.PageOf(first).view.state, State::Ready);
+        builds.Start(paused);
+        QTRY_VERIFY(builds.PageOf(paused).progress &&
+                    builds.PageOf(paused).progress->code.made > 0);
+        builds.Pause(paused);
+        QTest::qWait(300);
+        QSignalSpy changed(&builds, &GameBuilds::Changed);
+        builds.CatchUp({paused, first});
+        QTRY_COMPARE(changed.count(), 2);
+        QCOMPARE(changed[0][0].toULongLong(), 2ULL);
+        QCOMPARE(changed[1][0].toULongLong(), 1ULL);
+        // The player paused it, and the other one still fits.
+        QCOMPARE(builds.PageOf(paused).progress->stage, Spotlight::BuildProgress::Stage::Paused);
+        QVERIFY(!builds.PageOf(first).view.update);
+    }
+
+    void ButtonInTheTopBarShowsAndPauses() {
+        using Stage = Spotlight::BuildWork::Stage;
+        Spotlight::BuildBackground button;
+        button.SetWork({});
+        QVERIFY(button.isHidden());
+
+        Spotlight::BuildWorkList work;
+        work.games.push_back({.id = 1,
+                              .game = QStringLiteral("First"),
+                              .stage = Stage::Working,
+                              .fraction = 0.429});
+        button.SetWork(work);
+        QVERIFY(!button.isHidden());
+        QCOMPARE(button.text(), QStringLiteral("Building · 42%"));
+
+        work.games[0].update = true;
+        work.games[0].code = Spotlight::BuildPart{.kept = 1, .made = 0, .left = 0};
+        work.games[0].shaders = Spotlight::BuildPart{.kept = 0, .made = 0.64, .left = 0.36};
+        work.games.push_back({.id = 2, .game = QStringLiteral("Second"), .update = true});
+        button.SetWork(work);
+        QCOMPARE(button.text(), QStringLiteral("Updating 2 games"));
+
+        QVERIFY(QTest::qWaitForWindowExposed(&button));
+        QTest::mouseClick(&button, Qt::LeftButton);
+        auto* list = QApplication::activePopupWidget();
+        QVERIFY(list);
+        QVERIFY(Says(list, QStringLiteral("Code kept · shaders 64%")));
+        QVERIFY(Says(list, QStringLiteral("Waiting")));
+        QSignalSpy pause(&button, &Spotlight::BuildBackground::PauseRequested);
+        QSignalSpy resume(&button, &Spotlight::BuildBackground::ContinueRequested);
+        Button(list, QStringLiteral("Pause"))->click();
+        QCOMPARE(pause.count(), 1);
+        for (auto& game : work.games) {
+            game.stage = Stage::Paused;
+        }
+        button.SetWork(work);
+        Button(list, QStringLiteral("Continue"))->click();
+        QCOMPARE(resume.count(), 1);
+        button.SetWork({});
+        QVERIFY(button.isHidden());
+        QVERIFY(!QApplication::activePopupWidget());
+    }
+
+    void SaysWhenAGameIsReady() {
+        QWidget window;
+        window.resize(900, 600);
+        window.show();
+        Spotlight::BuildReady ready(&window);
+        ready.Show(QStringLiteral("Test game"), 1.0);
+        QVERIFY(ready.isVisible());
+        QVERIFY(Says(&ready, QStringLiteral("Test game is built for this PC")));
+        QVERIFY(window.rect().contains(ready.geometry()));
+        QVERIFY(!VisibleText(&ready).contains(QLatin1Char('%')));
+        ready.Show(QStringLiteral("Test game"), 0.981);
+        QVERIFY(VisibleText(&ready).contains(QStringLiteral("98% is built")));
+        QTest::mouseClick(&ready, Qt::LeftButton);
+        QVERIFY(ready.isHidden());
+    }
+
+    void SuggestsOnlyWhenTheGamesCodeIsTheLimit_data() {
+        QTest::addColumn<double>("fps");
+        QTest::addColumn<double>("code");
+        QTest::addColumn<double>("drawing");
+        QTest::addColumn<double>("graphics");
+        QTest::addColumn<bool>("suggests");
+        QTest::newRow("the game's code") << 22.0 << 0.97 << 0.5 << 0.4 << true;
+        QTest::newRow("the graphics card") << 22.0 << 0.97 << 0.5 << 0.99 << false;
+        QTest::newRow("the drawing thread") << 22.0 << 0.9 << 0.99 << 0.4 << false;
+        QTest::newRow("waits for something else") << 22.0 << 0.4 << 0.3 << 0.4 << false;
+        QTest::newRow("holds 30") << 29.9 << 0.97 << 0.5 << 0.4 << false;
+        QTest::newRow("holds 60") << 59.8 << 0.97 << 0.5 << 0.4 << false;
+    }
+
+    void SuggestsOnlyWhenTheGamesCodeIsTheLimit() {
+        QFETCH(double, fps);
+        QFETCH(double, code);
+        QFETCH(double, drawing);
+        QFETCH(double, graphics);
+        QFETCH(bool, suggests);
+        SlowSession session;
+        const SlowSession::Sample sample{.length = std::chrono::seconds{1},
+                                         .fps = fps,
+                                         .game_code = code,
+                                         .drawing = drawing,
+                                         .graphics = graphics};
+        for (int i = 0; i < 30 * 60; ++i) {
+            session.Add(sample);
+        }
+        const auto result = session.Finish();
+        QCOMPARE(result.has_value(), suggests);
+        if (result) {
+            QCOMPARE(result->played_minutes, 30);
+            QCOMPARE(result->slow_minutes, 25);
+        }
+    }
+
+    void StaysQuietAfterAShortDip() {
+        SlowSession session;
+        SlowSession::Sample sample{.length = std::chrono::seconds{1},
+                                   .fps = 60,
+                                   .game_code = 0.97,
+                                   .drawing = 0.3,
+                                   .graphics = 0.4};
+        for (int i = 0; i < 40 * 60; ++i) {
+            // A game that held 60 and falls to 30 for four minutes.
+            sample.fps = i > 20 * 60 && i < 24 * 60 ? 29.0 : 60.0;
+            session.Add(sample);
+        }
+        QVERIFY(!session.Finish());
+    }
+
+    void SuggestsOnceAndTakesNoForAnAnswer() {
+        GameBuilds builds(Core::GameBuild::MakeStandIn(5.0), OpenAnything());
+        const GameBuilds::Game game{1, QStringLiteral("Test game"), QStringLiteral("game.nsp")};
+        QVERIFY(!builds.Suggest(game, {18, 42}));
+        QSignalSpy changed(&builds, &GameBuilds::Changed);
+        builds.Look(game);
+        QTRY_COMPARE(changed.count(), 1);
+
+        QVERIFY(builds.Suggest(game, {18, 42}));
+        QCOMPARE(builds.PageOf(game).message->title,
+                 QStringLiteral("Test game ran slowly for 18 of the last 42 minutes"));
+        builds.DismissMessage(game);
+        const auto answer = builds.PageOf(game).message;
+        QVERIFY(answer && answer->action.isEmpty() && answer->dismiss.isEmpty());
+
+        builds.Start(game);
+        QVERIFY(!builds.Suggest(game, {18, 42}));
     }
 
     void StorageRemovesOnlyAfterAsking() {

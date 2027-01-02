@@ -5,6 +5,12 @@ add_executable(qt_window_frame_tests
     window_frame.cpp
     ../../lichii/game/search_field.cpp
     ../../lichii/game/search_field.h
+    ../../lichii/spotlight/build_background.cpp
+    ../../lichii/spotlight/build_background.h
+    ../../lichii/spotlight/build_mark.cpp
+    ../../lichii/spotlight/build_mark.h
+    ../../lichii/spotlight/build_parts.cpp
+    ../../lichii/spotlight/build_parts.h
     ../../lichii/spotlight/dialog.cpp
     ../../lichii/spotlight/dialog.h
     ../../lichii/spotlight/menu.cpp

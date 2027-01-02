@@ -131,8 +131,12 @@ add_executable(qt_big_picture_nav_tests
     ../../lichii/spotlight/big_picture_boot.h
     ../../lichii/spotlight/big_picture_nav.cpp
     ../../lichii/spotlight/big_picture_nav.h
+    ../../lichii/spotlight/build_background.cpp
+    ../../lichii/spotlight/build_background.h
     ../../lichii/spotlight/build_line.cpp
     ../../lichii/spotlight/build_line.h
+    ../../lichii/spotlight/build_mark.cpp
+    ../../lichii/spotlight/build_mark.h
     ../../lichii/spotlight/build_parts.cpp
     ../../lichii/spotlight/build_parts.h
     ../../lichii/spotlight/controller_keyboard.cpp

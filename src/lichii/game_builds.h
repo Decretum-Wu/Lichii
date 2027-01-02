@@ -14,6 +14,7 @@
 #include <QString>
 
 #include "core/game_build/game_build.h"
+#include "lichii/slow_session.h"
 #include "lichii/spotlight/game_build_view.h"
 
 /// Turns the engine's builds into what the launcher shows, and the player's choices into work.
@@ -66,6 +67,10 @@ public:
     void Choose(const Game& game, Spotlight::PlayWay way);
     /// The next start uses `way`, without changing the player's choice.
     void ChooseOnce(const Game& game, Spotlight::PlayWay way);
+    /// Suggests a build on the game's page after a slow session. False when it isn't for this game.
+    bool Suggest(const Game& game, SlowSession::Result session);
+    /// Looks again at a game whose mods, cheats or version may have changed.
+    void Recheck(const Game& game);
     void AcceptMessage(const Game& game);
     void DismissMessage(const Game& game);
 
@@ -78,7 +83,7 @@ signals:
     void PlayRequested();
 
 private:
-    enum class Problem { None, Space, Failed, EndedBadly };
+    enum class Problem { None, Space, Failed, EndedBadly, Slow, Declined };
 
     void Check(const Game& game, std::function<void(const Core::GameBuild::Check&)> then);
     void CatchUpNext();
@@ -96,4 +101,6 @@ private:
     std::set<u64> first_builds;
     std::set<u64> no_space;
     std::set<u64> dismissed;
+    std::map<u64, SlowSession::Result> slow;
+    std::set<u64> declined;
 };

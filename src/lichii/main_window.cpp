@@ -4050,6 +4050,9 @@ void MainWindow::BootGame(const QString& filename, Service::AM::FrontendAppletPa
         launcher->SetInlineEmulation(true);
     }
     status_bar_update_timer.start(500);
+    if (game_builds->Supported()) {
+        slow_session.emplace();
+    }
     renderer_status_action->setDisabled(true);
     frame_gen_status_action->setDisabled(true);
     frame_gen_state = VideoCore::FrameGenState::Pending;
@@ -4350,6 +4353,7 @@ void MainWindow::OnEmulationStopped() {
     }
     bug_reporter->ClearGame();
     current_game_version.clear();
+    SuggestBuild(booted_program_id);
     booted_program_id = 0;
     update_input_timer.setInterval(idle_input_update_timeout);
     nextendo_version_check.reset();
@@ -5256,15 +5260,8 @@ void MainWindow::ConnectGameBuilds() {
         });
         game_builds->CatchUp(library);
     });
-    const auto find = [this](u64 id) {
-        const auto* const model = game_list->GetModel();
-        const auto found =
-            model->match(model->index(0, 0), GameListItemPath::ProgramIdRole,
-                         QVariant::fromValue(qulonglong{id}), 1, Qt::MatchExactly | Qt::MatchRecursive);
-        return found.isEmpty() ? QModelIndex{} : found.first();
-    };
-    const auto icon_of = [find](u64 id) {
-        const auto index = find(id);
+    const auto icon_of = [this](u64 id) {
+        const auto index = FindGame(id);
         return index.data(GameListItemPath::HasIconRole).toBool()
                    ? index.data(Qt::DecorationRole).value<QPixmap>()
                    : QPixmap{};
@@ -5331,15 +5328,15 @@ void MainWindow::ConnectGameBuilds() {
             game_builds->Cancel(game);
         }
     });
-    connect(launcher, &Launcher::BuildStorageRequested, this, [this, find, icon_of] {
-        game_builds->List([this, find, icon_of](const std::vector<Core::GameBuild::Stored>& stored) {
+    connect(launcher, &Launcher::BuildStorageRequested, this, [this, icon_of] {
+        game_builds->List([this, icon_of](const std::vector<Core::GameBuild::Stored>& stored) {
             if (emulation_running) {
                 return;
             }
             std::vector<Spotlight::StoredBuild> builds;
             for (const auto& build : stored) {
                 const QString title =
-                    find(build.title_id).data(GameListItemPath::TitleRole).toString();
+                    FindGame(build.title_id).data(GameListItemPath::TitleRole).toString();
                 builds.push_back(
                     {.id = build.title_id,
                      .game = title.isEmpty() ? tr("A game that isn’t in the library") : title,
@@ -5356,6 +5353,53 @@ void MainWindow::ConnectGameBuilds() {
             [this, selected] { game_builds->AcceptMessage(selected()); });
     connect(launcher, &Launcher::BuildMessageDismissed, this,
             [this, selected] { game_builds->DismissMessage(selected()); });
+}
+
+QModelIndex MainWindow::FindGame(u64 program_id) const {
+    const auto* const model = game_list->GetModel();
+    const auto found = model->match(model->index(0, 0), GameListItemPath::ProgramIdRole,
+                                    QVariant::fromValue(qulonglong{program_id}), 1,
+                                    Qt::MatchExactly | Qt::MatchRecursive);
+    return found.isEmpty() ? QModelIndex{} : found.first();
+}
+
+void MainWindow::SampleSession(const Core::PerfStatsResults& results, bool preparing_shaders) {
+    using Common::DkbCpuTrace::Role;
+    auto& renderer = QtCommon::system->GPU().Renderer();
+    renderer.RequestGpuBusySample();
+    const auto before = std::exchange(session_cpu, Common::DkbCpuTrace::ReadSnapshot());
+    if (!before || QtCommon::system->IsPaused()) {
+        return;
+    }
+    const SlowSession::Seconds length = session_cpu->wall_time - before->wall_time;
+    const auto busy = [&](Role role) -> std::optional<double> {
+        const auto index = static_cast<std::size_t>(role);
+        const auto ns = Common::DkbCpuTrace::CpuTimeDelta(before->threads[index],
+                                                          session_cpu->threads[index]);
+        return ns ? std::optional{static_cast<double>(*ns) / 1e9 / length.count()} : std::nullopt;
+    };
+    SlowSession::Sample sample{.length = length,
+                               .fps = results.average_game_fps,
+                               .drawing = busy(Role::GpuCommand),
+                               .preparing_shaders = preparing_shaders};
+    for (std::size_t core = 0; core <= Common::DkbCpuTrace::GuestCoreCount; ++core) {
+        sample.game_code = std::max(sample.game_code, busy(static_cast<Role>(core)));
+    }
+    if (const auto ms = renderer.GetGpuBusyMs()) {
+        sample.graphics = *ms * results.average_game_fps / 1000.0;
+    }
+    slow_session->Add(sample);
+}
+
+void MainWindow::SuggestBuild(u64 program_id) {
+    const auto session = slow_session ? slow_session->Finish() : std::nullopt;
+    slow_session.reset();
+    session_cpu.reset();
+    auto& suggested = UISettings::values.build_suggested_ids;
+    if (session && !suggested.contains(program_id) &&
+        game_builds->Suggest({.id = program_id}, *session)) {
+        suggested.append(program_id);
+    }
 }
 
 void MainWindow::UpdateGameBuild() {
@@ -7274,6 +7318,7 @@ void MainWindow::OpenPerGameConfiguration(u64 title_id, const std::string& file_
             return;
         }
     }
+    dialog.SetBuilt(game_builds->MarkOf(title_id).kind == Spotlight::BuildMark::Kind::Built);
     connect(&dialog, &ConfigurePerGame::GlobalSettingsRequested, this, [this](bool profiles) {
         QTimer::singleShot(0, this, [this, profiles] { OpenGlobalConfiguration(profiles); });
     });
@@ -7333,6 +7378,12 @@ void MainWindow::OpenPerGameConfiguration(u64 title_id, const std::string& file_
     speed_limit_before_hotkeys.reset();
     if (result == QDialog::Accepted) {
         dialog.ApplyConfiguration();
+        if (!emulation_running) {
+            game_builds->Recheck(
+                {.id = title_id,
+                 .title = FindGame(title_id).data(GameListItemPath::TitleRole).toString(),
+                 .path = QString::fromStdString(file_name)});
+        }
         if (emulation_running && title_id == QtCommon::system->GetApplicationProcessProgramID()) {
             per_game_auto_preset = dialog.IsAutoGraphicsPreset();
         }
@@ -9190,6 +9241,9 @@ void MainWindow::UpdateStatusBar() {
     // The performance overlay reads both status strings from this sample.
     UpdateFrameGenButton();
     emit statsUpdated(results, shader_notify);
+    if (slow_session) {
+        SampleSession(results, left > 0 || shaders_building > 0);
+    }
 
     QString fpsText = tr("Game: %1 FPS").arg(std::round(results.average_game_fps), 0, 'f', 0);
     QString fpsSuffix = m_fpsSuffix;

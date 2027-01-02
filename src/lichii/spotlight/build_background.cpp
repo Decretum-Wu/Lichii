@@ -12,6 +12,7 @@
 #include <QVBoxLayout>
 
 #include "lichii/spotlight/big_picture.h"
+#include "lichii/spotlight/build_mark.h"
 #include "lichii/spotlight/build_parts.h"
 #include "lichii/spotlight/theme.h"
 #include "lichii/spotlight/widgets.h"
@@ -29,6 +30,9 @@ QString Kept(const BuildPart& part, const QString& kept, const QString& progress
 }
 
 QString About(const BuildWork& work) {
+    if (work.stage == Stage::Ready) {
+        return BuildBackground::tr("Built for this PC");
+    }
     if (!work.update && !work.code) {
         return BuildBackground::tr("Building for this PC");
     }

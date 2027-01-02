@@ -422,6 +422,14 @@ void QtConfig::ReadUIGamelistValues() {
     }
     EndArray();
 
+    const int suggested_size = BeginArray("build_suggested");
+    for (int i = 0; i < suggested_size; i++) {
+        SetArrayIndex(i);
+        UISettings::values.build_suggested_ids.append(
+            ReadUnsignedIntegerSetting(std::string("program_id")));
+    }
+    EndArray();
+
     const int linked_size = BeginArray("ryujinx_linked");
     for (int i = 0; i < linked_size; ++i) {
         SetArrayIndex(i);
@@ -651,6 +659,16 @@ void QtConfig::SaveUIGamelistValues() {
         WriteIntegerSetting(std::string("program_id"), UISettings::values.favorited_ids[i]);
     }
     EndArray(); // favorites
+
+    if (!UISettings::values.build_suggested_ids.isEmpty()) {
+        BeginArray(std::string("build_suggested"));
+        for (int i = 0; i < UISettings::values.build_suggested_ids.size(); i++) {
+            SetArrayIndex(i);
+            WriteIntegerSetting(std::string("program_id"),
+                                UISettings::values.build_suggested_ids[i]);
+        }
+        EndArray();
+    }
 
     BeginArray(std::string("ryujinx_linked"));
     int i = 0;

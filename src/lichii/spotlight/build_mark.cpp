@@ -3,11 +3,11 @@
 
 #include "lichii/spotlight/build_mark.h"
 
+#include <algorithm>
 #include <cmath>
 
 #include <QPainter>
 
-#include "lichii/spotlight/build_parts.h"
 #include "lichii/spotlight/theme.h"
 
 namespace Spotlight {
@@ -36,6 +36,16 @@ BuildMark BuildMarks::Of(u64 program_id) const {
     return it == marks.end() ? BuildMark{} : it->second;
 }
 
+void PaintSmallRing(QPainter& painter, const QRectF& rect, double fraction) {
+    const qreal stroke = rect.width() * 0.16;
+    const QRectF circle = rect.adjusted(stroke / 2, stroke / 2, -stroke / 2, -stroke / 2);
+    painter.setBrush(Qt::NoBrush);
+    painter.setPen(QPen(Color::Ink(0x38, 0x33), stroke));
+    painter.drawEllipse(circle);
+    painter.setPen(QPen(Color::Accent(), stroke, Qt::SolidLine, Qt::RoundCap));
+    painter.drawArc(circle, 90 * 16, -qRound(std::clamp(fraction, 0.0, 1.0) * 360 * 16));
+}
+
 void PaintBuildMark(QPainter& painter, const QRect& rect, const BuildMark& mark) {
     if (rect.isEmpty() || mark.kind == BuildMark::Kind::None) {
         return;
@@ -52,7 +62,7 @@ void PaintBuildMark(QPainter& painter, const QRect& rect, const BuildMark& mark)
         painter.drawPixmap(inner, IconPixmap(u"desktop", side, Color::Success(),
                                              painter.device()->devicePixelRatioF()));
     } else {
-        BuildParts::PaintSmallRing(painter, inner, mark.fraction);
+        PaintSmallRing(painter, inner, mark.fraction);
     }
     painter.restore();
 }

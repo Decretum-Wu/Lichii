@@ -11,6 +11,7 @@
 
 class QPainter;
 class QRect;
+class QRectF;
 
 namespace Spotlight {
 
@@ -32,6 +33,8 @@ private:
 
 inline constexpr int BuildMarkSize = 24;
 
+/// How far a build is, as a ring to go beside text or on a tile.
+void PaintSmallRing(QPainter& painter, const QRectF& rect, double fraction);
 void PaintBuildMark(QPainter& painter, const QRect& rect, const BuildMark& mark);
 /// What the mark means, for the tile's tooltip.
 QString BuildMarkToolTip(const BuildMark& mark);

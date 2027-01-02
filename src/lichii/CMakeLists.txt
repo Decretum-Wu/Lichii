@@ -303,6 +303,7 @@ add_executable(lichii
     shader_warm_dialog.h shader_warm_dialog.cpp
     recommended_settings_dialog.h recommended_settings_dialog.cpp
     game_builds.h game_builds.cpp
+    slow_session.h slow_session.cpp
     save_manager.h save_manager.cpp
     save_sync_manager.h save_sync_manager.cpp
     save_sync_page.h save_sync_page.cpp

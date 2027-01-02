@@ -37,6 +37,8 @@ add_executable(qt_game_build_tests
     ../../core/game_build/stand_in.cpp
     ../../lichii/game_builds.cpp
     ../../lichii/game_builds.h
+    ../../lichii/slow_session.cpp
+    ../../lichii/slow_session.h
     ../../lichii/spotlight/big_picture.cpp
     ../../lichii/spotlight/big_picture.h
     ../../lichii/spotlight/build_background.cpp

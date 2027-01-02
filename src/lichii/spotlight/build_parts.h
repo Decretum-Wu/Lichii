@@ -50,9 +50,6 @@ private:
     double fraction = 0;
 };
 
-/// The same without the number, to go beside text.
-void PaintSmallRing(QPainter& painter, const QRectF& rect, double fraction);
-
 /// A game's own icon, or a picture of a screen for a game without one.
 class GameIcon final : public QWidget {
 public:

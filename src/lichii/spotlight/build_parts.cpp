@@ -74,6 +74,7 @@ protected:
 } // namespace
 
 QWidget* OpenBelow(QWidget* content, QWidget* anchor, int gap, std::function<void()> closed) {
+    content->setStyleSheet(QStringLiteral("background: transparent;"));
     if (IsBigPictureActive()) {
         auto* dialog = new Dialog(anchor->window(), Dialog::Chrome::Content);
         dialog->setAttribute(Qt::WA_DeleteOnClose);
@@ -125,16 +126,6 @@ void ClickOnReturn(QDialog* dialog) {
             }
         });
     }
-}
-
-void PaintSmallRing(QPainter& painter, const QRectF& rect, double fraction) {
-    const qreal stroke = rect.width() * 0.16;
-    const QRectF circle = rect.adjusted(stroke / 2, stroke / 2, -stroke / 2, -stroke / 2);
-    painter.setBrush(Qt::NoBrush);
-    painter.setPen(QPen(Color::Ink(0x38, 0x33), stroke));
-    painter.drawEllipse(circle);
-    painter.setPen(QPen(Color::Accent(), stroke, Qt::SolidLine, Qt::RoundCap));
-    painter.drawArc(circle, 90 * 16, -qRound(std::clamp(fraction, 0.0, 1.0) * 360 * 16));
 }
 
 GameIcon::GameIcon(const QPixmap& icon_, int side, qreal radius_, QWidget* parent)
