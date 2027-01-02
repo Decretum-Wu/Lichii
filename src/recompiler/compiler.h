@@ -1,0 +1,26 @@
+// SPDX-FileCopyrightText: Copyright 2027 Lichii Emulator Project
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+#pragma once
+
+#include <map>
+#include <span>
+#include <string>
+#include <vector>
+
+#include "common/common_types.h"
+#include "recompiler/program.h"
+
+namespace Recompiler {
+
+struct CompileResult {
+    std::vector<u8> object; ///< Functions are named f_<offset in hex>; `guest_base` is the module's base
+    std::string error;
+    std::map<std::string, u32> emulated; ///< Instructions left to emulation, by what they need
+};
+
+/// Builds functions of a program for this PC as one unit.
+CompileResult Compile(const Module& module, const Program& program,
+                      std::span<const Function* const> functions, bool print = false);
+
+} // namespace Recompiler
