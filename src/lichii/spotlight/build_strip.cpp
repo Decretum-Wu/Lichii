@@ -134,6 +134,10 @@ void BuildStrip::SetProgress(const BuildProgress& next) {
     ring->SetFraction(next.fraction);
     ring->setAccessibleName(Percent(next.fraction));
     switch (stage) {
+    case Waiting:
+        title->setText(tr("Waiting to be built"));
+        text->setText(tr("Another game comes first. Play uses emulation until it’s done."));
+        break;
     case Building:
         title->setText(tr("Building for this PC"));
         text->setText(

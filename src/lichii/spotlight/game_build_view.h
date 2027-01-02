@@ -37,6 +37,7 @@ struct GameBuildView {
         Hidden,      ///< This Lichii doesn't build games, so nothing about it shows.
         Unavailable, ///< This game can't be built. why_not says it in a sentence.
         NotBuilt,
+        Building,    ///< The first build runs or is paused.
         Ready,
     };
     State state = State::Hidden;
@@ -66,6 +67,7 @@ struct BuildMessage {
 
 struct BuildProgress {
     enum class Stage {
+        Waiting, ///< Another game comes first.
         Building,
         Resumed, ///< Lichii was closed in between. stopped_at says how far it was.
         Paused,

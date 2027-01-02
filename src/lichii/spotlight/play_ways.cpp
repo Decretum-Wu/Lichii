@@ -210,7 +210,12 @@ QWidget* PlayWays::MakeMenu() {
     why->setSpacing(14);
     why->addWidget(Picture(u"info", 20, Color::TextSecondary()), 0,
                    Qt::AlignTop);
-    why->addWidget(Text(view.why_not, Font(14, 400), Color::TextSoft(), true), 1);
+    why->addWidget(Text(view.state == GameBuildView::State::Building
+                            ? tr("Lichii is building this game for your PC. Play starts it that "
+                                 "way when it’s done.")
+                            : view.why_not,
+                        Font(14, 400), Color::TextSoft(), true),
+                   1);
     column->addLayout(why);
     return menu;
 }
