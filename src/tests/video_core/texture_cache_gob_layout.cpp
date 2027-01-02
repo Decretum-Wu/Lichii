@@ -4008,14 +4008,16 @@ TEST_CASE("The first texture header gives an unlisted Switch 2 game's GOB order"
     f.runtime.immediate_downloads = true;
     f.runtime.separate_downloads = true;
     f.runtime.allow_finish = true;
-    Tegra::Control::ChannelState channel{1};
+    // On the heap: three channels don't fit on the 1 MiB stack a Windows thread gets.
+    std::deque<Tegra::Control::ChannelState> channels;
+    auto& channel = channels.emplace_back(1);
     channel.memory_manager = f.memory.get();
     channel.Init(f.system, program_id);
     CHECK(f.memory->UsesNativeGobOrder());
     // A second address space of the game, from before the order is known.
     const auto second = std::make_shared<Tegra::MemoryManager>(f.system, f.device, 32, 1ULL << 31,
                                                                16);
-    Tegra::Control::ChannelState second_channel{3};
+    auto& second_channel = channels.emplace_back(3);
     second_channel.memory_manager = second.get();
     second_channel.Init(f.system, program_id);
     f.cache->CreateChannel(second_channel);
@@ -4110,7 +4112,7 @@ TEST_CASE("The first texture header gives an unlisted Switch 2 game's GOB order"
     CHECK(Access::ImageForView(*f.cache, header(target_addr, !maxwell)));
     CHECK(f.memory->UsesNativeGobOrder() == !maxwell);
     Tegra::MemoryManager other{f.system, f.device, 32, 1ULL << 31, 16};
-    Tegra::Control::ChannelState later{2};
+    auto& later = channels.emplace_back(2);
     later.memory_manager = &other;
     later.Init(f.system, program_id);
     CHECK(other.UsesNativeGobOrder() == !maxwell);
