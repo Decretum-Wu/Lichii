@@ -1704,6 +1704,7 @@ size_t GpuSplit::Execute(const u64* entry, size_t words) {
                 maxwell3d->CallMethod(*system, method, argument, true);
             } else if (!maxwell3d->execution_mask[method]) {
                 maxwell3d->method_sink.emplace_back(method, argument);
+                maxwell3d->LimitSink(*system);
             } else {
                 maxwell3d->ConsumeSink(*system);
                 if ((head & HasSegment) != 0) {
@@ -1722,6 +1723,7 @@ size_t GpuSplit::Execute(const u64* entry, size_t words) {
             engine->CallMethod(*system, method, argument, true);
         } else if (!engine->execution_mask[method]) {
             engine->method_sink.emplace_back(method, argument);
+            engine->LimitSink(*system);
         } else {
             Nx2Profile::Scope method_scope{Nx2Profile::Zone::Method};
             engine->ConsumeSink(*system);

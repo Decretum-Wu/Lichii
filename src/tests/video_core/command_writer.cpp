@@ -454,3 +454,53 @@ TEST_CASE("Fermi2D dispatch drops methods outside the register range",
     REQUIRE(engine.method_sink == std::vector<std::pair<u32, u32>>{
                                       {limit - 2, 1}, {limit - 1, 2}, {limit - 1, 7}});
 }
+
+TEST_CASE("An engine that only gets state writes does not keep them all",
+          "[video_core][command_writer]") {
+    // The writes wait for an executing method. Without one they stayed for as long as the game ran:
+    // Smash Ultimate players ran out of memory growing a sink.
+    using Engine = Tegra::Engines::EngineInterface;
+    using Tegra::Engines::EngineTypes;
+    REQUIRE_FALSE(VideoCommon::GpuSplit::Get().Active());
+    ScopedSystemTestContext context;
+    Core::System system;
+    Core::DeviceMemory physical;
+    Tegra::MaxwellDeviceMemoryManager device_memory{physical};
+    Tegra::MemoryManager memory{system, device_memory, 32, 1ULL << 31};
+    Tegra::Control::ChannelState channel{0};
+    Tegra::DmaPusher pusher{system, memory, channel};
+    const auto compute = std::make_unique<Tegra::Engines::KeplerCompute>(memory);
+    const auto dma = std::make_unique<Tegra::Engines::MaxwellDMA>(memory);
+    Tegra::Engines::Nv01Timer timer{memory};
+    // Three state registers in a row of each engine.
+    constexpr u32 compute_state = KEPLER_COMPUTE_REG_INDEX(tsc);
+    constexpr u32 dma_state = 0x100; // offset_in
+    constexpr u32 timer_state = 0x40;
+    const auto header = [](u32 method, u32 count, Tegra::SubmissionMode mode) {
+        return Tegra::BuildCommandHeader(static_cast<Tegra::BufferMethods>(method), count, mode);
+    };
+    const auto run = [&](Engine& engine, EngineTypes type, u32 method) {
+        pusher.BindSubchannel(&engine, 0, type);
+        size_t longest = 0;
+        for (u32 i = 1; i <= Engine::MaxSunkMethods; ++i) {
+            // Batched by the increasing parser, and one through CallMethod.
+            const std::array words{header(method, 3, Tegra::SubmissionMode::Increasing),
+                                   Tegra::CommandHeader{.argument = i},
+                                   Tegra::CommandHeader{.argument = i + 1},
+                                   Tegra::CommandHeader{.argument = i + 2},
+                                   header(method, i & 0xFFF, Tegra::SubmissionMode::Inline)};
+            REQUIRE(Tegra::DmaPusherTestAccess::Process(pusher, words) == words.size());
+            longest = std::max(longest, engine.method_sink.size());
+        }
+        CHECK(longest <= Engine::MaxSunkMethods);
+        engine.ConsumeSink(system);
+        CHECK(engine.method_sink.empty());
+    };
+    constexpr u32 last = static_cast<u32>(Engine::MaxSunkMethods);
+    run(*compute, EngineTypes::KeplerCompute, compute_state);
+    CHECK(compute->regs.reg_array[compute_state] == (last & 0xFFF));
+    CHECK(compute->regs.reg_array[compute_state + 1] == last + 1);
+    CHECK(compute->regs.reg_array[compute_state + 2] == last + 2);
+    run(*dma, EngineTypes::MaxwellDMA, dma_state);
+    run(timer, EngineTypes::Nv01Timer, timer_state);
+}
