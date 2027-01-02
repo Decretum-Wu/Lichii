@@ -147,6 +147,7 @@ Users report game bugs with Lichii logs (`eden_log.txt`, `eden_log.txt.old`). Ea
 | 01000F1021FB0000 | Dragon Quest Monsters: The Withered World (Switch 1) |
 | 01005640080B0000 | Crimsonland (Switch 1) |
 | 010008900705C000 | Dragon Quest Builders (Switch 1) |
+| 0400304025212000 | WWE 2K26 |
 
 Add ids here when a report identifies a new game.
 
