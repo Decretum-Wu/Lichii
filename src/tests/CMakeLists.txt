@@ -77,6 +77,7 @@ add_executable(tests
     core/nx2_decoder_image_pool.cpp
     core/nx2_hdr_notifications.cpp
     core/nx2_video_ready.cpp
+    core/game_build.cpp
     core/general_channel.cpp
     core/hle_reply_address.cpp
     core/home_menu.cpp
