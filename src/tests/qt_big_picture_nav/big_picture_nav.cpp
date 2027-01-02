@@ -1990,6 +1990,21 @@ private slots:
         QCOMPARE(triggered.count(), 0);
     }
 
+    void upReachesWhatThePageAsks() {
+        Home home({1280, 800}, GameGrid::Mode::Carousel);
+        PillButton pause(u"Pause"_s, {}, PillButton::Kind::Control, 40, &home);
+        pause.setProperty("controllerAboveLibrary", true);
+        pause.move(1100, 200);
+        pause.show();
+        home.grid.setCurrentIndex(home.model.index(2, 0));
+        QVERIFY(home.nav.HandleAction(NavAction::Up));
+        QCOMPARE(QApplication::focusWidget(), &pause);
+        QVERIFY(home.nav.HandleAction(NavAction::Back));
+        pause.hide();
+        QVERIFY(home.nav.HandleAction(NavAction::Up));
+        QVERIFY(QApplication::focusWidget() != &pause);
+    }
+
     void homeShortcuts() {
         Home home({1920, 1080}, GameGrid::Mode::Carousel);
         auto& nav = home.nav;

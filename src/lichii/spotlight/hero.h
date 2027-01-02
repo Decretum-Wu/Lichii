@@ -35,6 +35,10 @@ public:
     void SetEmpty(bool has_library, bool filtered);
     /// The line next to Play about the save's last backup. An empty text hides it.
     void SetSave(const QString& text, const QString& icon, const QColor& tint);
+    /// Opens the ways to play the game. Hidden while there is only one.
+    QAction* PlayWaysAction() const {
+        return ways_action;
+    }
     /// The ways to play the game, under the arrow in the Play button.
     void SetBuild(const GameBuildView& view);
     void SetFormFactor(BigPictureFormFactor factor, qreal tv_scale = 1.0);
@@ -75,6 +79,7 @@ private:
     QLabel* title;
     PillButton* play;
     PlayWays* ways;
+    QAction* ways_action;
     CircleButton* menu;
     PillButton* add;
     BuildLine* built;

@@ -3,6 +3,7 @@
 
 #include <algorithm>
 
+#include <QAction>
 #include <QApplication>
 #include <QHBoxLayout>
 #include <QLabel>
@@ -143,7 +144,7 @@ Hero::Hero(QWidget* parent)
       title(new QLabel(this)),
       play(new PillButton(tr("Play"), QStringLiteral("play-fill"), PillButton::Kind::Accent, 44,
                           this)),
-      ways(new PlayWays(this)),
+      ways(new PlayWays(this)), ways_action(new QAction(tr("How to play"), this)),
       menu(new CircleButton(QStringLiteral("dots-three"), 44, this)),
       add(new PillButton(tr("Add game folder"), QStringLiteral("folder-open"),
                          PillButton::Kind::Accent, 44, this)),
@@ -189,7 +190,7 @@ Hero::Hero(QWidget* parent)
     play_row->addWidget(ways);
     buttons_row->addLayout(play_row);
     connect(qApp, &QApplication::focusChanged, this, [this](QWidget* from, QWidget* to) {
-        if (from == play || to == play) {
+        if (from == play || to == play || from == ways || to == ways) {
             update();
         }
     });
@@ -216,6 +217,9 @@ Hero::Hero(QWidget* parent)
     connect(ways, &PlayWays::WayChosen, this, &Hero::PlayWayChosen);
     connect(ways, &PlayWays::BuildRequested, this, &Hero::BuildRequested);
     connect(ways, &PlayWays::StorageRequested, this, &Hero::BuildStorageRequested);
+    // The menu this action sits in has to close first.
+    connect(ways_action, &QAction::triggered, this, [this] { ways->Open(play); },
+            Qt::QueuedConnection);
     connect(menu, &QAbstractButton::clicked, this,
             [this] { emit MenuRequested(menu->mapToGlobal(QPoint(0, menu->height() + 5))); });
     connect(add, &QAbstractButton::clicked, this, &Hero::AddDirectoryRequested);
@@ -409,14 +413,19 @@ void Hero::UpdateDetails() {
     built->setVisible(choose && build.state == GameBuildView::State::Ready &&
                       !built->text().isEmpty() && width() >= 620);
     ways->setVisible(choose);
+    ways_action->setVisible(choose);
     play->SetJoined(choose);
 }
 
 void Hero::paintEvent(QPaintEvent*) {
-    if (form_factor == BigPictureFormFactor::Desktop || !HasKeyboardFocus(play)) {
+    if (form_factor == BigPictureFormFactor::Desktop ||
+        !(HasKeyboardFocus(play) || HasKeyboardFocus(ways))) {
         return;
     }
     QPainter painter(this);
+    if (HasKeyboardFocus(ways)) {
+        painter.setClipRect(QRect(QPoint(ways->x(), 0), rect().bottomRight()));
+    }
     painter.setRenderHint(QPainter::Antialiasing);
     painter.setPen(Qt::NoPen);
     const QRectF pill =

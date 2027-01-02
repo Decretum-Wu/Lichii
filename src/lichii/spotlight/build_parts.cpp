@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <cmath>
 
+#include <QCursor>
 #include <QAbstractButton>
 #include <QCoreApplication>
 #include <QHBoxLayout>
@@ -97,7 +98,9 @@ QWidget* OpenBelow(QWidget* content, QWidget* anchor, int gap, std::function<voi
     column->addWidget(content);
     popup->setFixedWidth(content->width());
     popup->resize(popup->width(), column->totalHeightForWidth(popup->width()));
-    const QPoint below = anchor->mapToGlobal(QPoint{0, anchor->height() + gap});
+    const QPoint below = anchor->isVisible()
+                             ? anchor->mapToGlobal(QPoint{0, anchor->height() + gap})
+                             : QCursor::pos();
     const QRect area = anchor->screen()->availableGeometry();
     popup->move(std::clamp(below.x(), area.left(),
                            std::max(area.left(), area.right() - popup->width() + 1)),

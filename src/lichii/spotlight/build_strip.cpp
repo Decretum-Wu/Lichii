@@ -21,7 +21,7 @@ void PaintPanel(QWidget* widget) {
     QPainter painter(widget);
     painter.setRenderHint(QPainter::Antialiasing);
     painter.setPen(Color::StrokeSubtle());
-    painter.setBrush(Color::Dialog());
+    painter.setBrush(Color::WithAlpha(Color::Dialog(), 255));
     painter.drawRoundedRect(QRectF(widget->rect()).adjusted(0.5, 0.5, -0.5, -0.5), Radius::Card,
                             Radius::Card);
 }
@@ -79,6 +79,8 @@ void BuildNotice::SetMessage(const BuildMessage& next) {
     dismiss->setVisible(!next.dismiss.isEmpty());
     action->setText(next.action);
     action->setVisible(!next.action.isEmpty());
+    action->setProperty("controllerAboveLibrary", !next.action.isEmpty());
+    dismiss->setProperty("controllerAboveLibrary", next.action.isEmpty());
 }
 
 void BuildNotice::SetHandheld(bool on, qreal next_scale) {
@@ -132,6 +134,7 @@ BuildStrip::BuildStrip(QWidget* parent)
     parts->addWidget(shaders, 1);
     column->addLayout(parts);
 
+    pause->setProperty("controllerAboveLibrary", true);
     connect(cancel, &QAbstractButton::clicked, this, &BuildStrip::CancelRequested);
     connect(pause, &QAbstractButton::clicked, this, [this] {
         if (progress.stage == BuildProgress::Stage::Paused) {

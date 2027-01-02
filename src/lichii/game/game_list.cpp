@@ -1239,6 +1239,10 @@ void GameList::AddGamePopup(Spotlight::Menu& context_menu, u64 program_id, const
         return parent.addAction(Spotlight::Icon(icon, Spotlight::Color::MenuInk(), 16), label);
     };
     QAction* start_game = add(context_menu, tr("Play\tEnter"), u"play-fill");
+    if (play_ways_action != nullptr) {
+        play_ways_action->setIcon(Spotlight::Icon(u"desktop", Spotlight::Color::MenuInk(), 16));
+        context_menu.addAction(play_ways_action);
+    }
     QMenu* custom_setup =
         group(context_menu, tr("Play with a custom setup"), u"sliders-horizontal");
     QAction* start_game_global = custom_setup->addAction(tr("Play with global settings"));

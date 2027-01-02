@@ -724,6 +724,7 @@ Launcher::Launcher(QMainWindow* window, GameList* games_, GameListPlaceholder* p
     connect(top->Builds(), &BuildBackground::ContinueRequested, this,
             &Launcher::BuildWorkContinueRequested);
     connect(hero, &Hero::MenuRequested, games, &GameList::ShowSelectedGameMenu);
+    games->SetPlayWaysAction(hero->PlayWaysAction());
     connect(hero, &Hero::AddDirectoryRequested, games, &GameList::AddDirectory);
     connect(hero, &Hero::HeightDragged, this, &Launcher::SetBannerHeight);
     connect(hero, &Hero::HeightReset, this, [this] { SetBannerHeight(0); });

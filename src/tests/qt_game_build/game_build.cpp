@@ -125,6 +125,17 @@ private slots:
         QVERIFY(Arrow()->isVisible());
     }
 
+    void TheGameMenuOffersTheWaysToPlay() {
+        auto* action = hero.PlayWaysAction();
+        hero.SetBuild({});
+        QVERIFY(!action->isVisible());
+        hero.SetBuild({.state = State::NotBuilt});
+        QVERIFY(action->isVisible());
+        action->trigger();
+        QTRY_VERIFY(QApplication::activePopupWidget() != nullptr);
+        QVERIFY(Button(QApplication::activePopupWidget(), QStringLiteral("Build for this PC")));
+    }
+
     void PlayStaysTheMainButton() {
         hero.SetBuild({.state = State::NotBuilt});
         QSignalSpy play(&hero, &Spotlight::Hero::PlayRequested);

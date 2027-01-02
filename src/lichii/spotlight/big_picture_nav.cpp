@@ -1109,6 +1109,16 @@ bool BigPictureNav::HandleFocusedWidgetAction(QWidget* root, QWidget* focused,
             // The ends of the shelf hold: Up reaches the buttons above it.
             return true;
         }
+        if (root == main_window && action == ControllerNavAction::Up) {
+            // What the selected game's page asks comes before what happens to lie above the game.
+            for (auto* button : root->findChildren<QAbstractButton*>()) {
+                if (button->property("controllerAboveLibrary").toBool() &&
+                    IsFocusableControl(button)) {
+                    FocusWidget(button);
+                    return true;
+                }
+            }
+        }
     }
     if (IsDirectional(action)) {
         if (action == ControllerNavAction::Up || action == ControllerNavAction::Down) {

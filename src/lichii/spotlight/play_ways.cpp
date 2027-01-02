@@ -204,7 +204,9 @@ void PlayWays::paintEvent(QPaintEvent*) {
         painter.setBrush(Color::WithAlpha(Color::OnAccent(), IsLight() ? 0x2e : 0x26));
         painter.drawRoundedRect(shape, radius, radius);
     }
-    if (HasKeyboardFocus(this)) {
+    if (HasKeyboardFocus(this) && IsBigPictureActive()) {
+        painter.fillRect(QRectF(0, 0, std::max(2.0, height / 22.0), height), Qt::white);
+    } else if (HasKeyboardFocus(this)) {
         painter.setPen(Color::Text());
         painter.setBrush(Qt::NoBrush);
         painter.drawRoundedRect(shape.adjusted(0.5, 0.5, -0.5, -0.5), radius, radius);

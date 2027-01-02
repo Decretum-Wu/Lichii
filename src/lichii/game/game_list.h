@@ -98,6 +98,10 @@ public:
     void SelectProgram(u64 program_id);
     void PlaySingleResult();
     void ShowSelectedGameMenu(const QPoint& global_position);
+    /// Sits under Play in the selected game's menu while it is visible.
+    void SetPlayWaysAction(QAction* action) {
+        play_ways_action = action;
+    }
     bool IsPopulating() const;
     bool IsVerifyingVisibleRows() const;
 
@@ -277,6 +281,7 @@ private:
     bool nx_tool_running{};
     u64 reportable_program_id{};
     QAction* install_action{};
+    QAction* play_ways_action{};
     QAbstractItemView* m_currentView = nullptr;
     QPersistentModelIndex first_result;
     int result_count = 0;
