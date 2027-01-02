@@ -335,7 +335,8 @@ void BufferCacheRuntime::WaitSubmittedTick(u64 tick, u64) {
         return;
     }
     if (auto& split = VideoCommon::GpuSplit::Get();
-        split.Active() && !VideoCommon::GpuSplit::OnBackThread()) {
+        split.Active() && VideoCommon::GpuSplit::OnGpuThread()) {
+        // Only the front may publish its ring; guest threads and the fencing thread wait here too.
         split.Publish();
     }
     if (scheduler.IsSubmitted(tick)) {
