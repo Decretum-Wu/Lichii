@@ -498,7 +498,7 @@ private:
                             std::span<const TextureHandle> texel_buffer_views,
                             std::span<const VideoCommon::ImageViewInOut> views,
                             std::span<const VideoCommon::SamplerId> samplers, u32 render_width,
-                            u32 render_height);
+                            u32 render_height, bool mesh_kernel = false);
 
     struct DescriptorPageCache {
         struct Page {
@@ -1257,7 +1257,6 @@ private:
     bool gpu_indirect_enabled{};
     bool gpu_condition_enabled{};
     bool tess_base_vertex_enabled{};
-    bool mesh_first_enabled{};
     bool native_reduction_enabled{};
     bool reduction_variants_enabled{};
     bool viewport_swizzle_enabled{};

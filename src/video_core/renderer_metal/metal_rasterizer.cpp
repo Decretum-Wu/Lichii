@@ -425,7 +425,6 @@ RasterizerMetal::RasterizerMetal(Tegra::GPU& gpu_,
       gpu_indirect_enabled{EnvironmentOn("EDEN_NX2_METAL_GPU_INDIRECT")},
       gpu_condition_enabled{EnvironmentOn("EDEN_NX2_METAL_GPU_CONDITION")},
       tess_base_vertex_enabled{EnvironmentOn("EDEN_NX2_METAL_TESS_BASE_VERTEX")},
-      mesh_first_enabled{false},
       native_reduction_enabled{[&device_] {
           const char* const native_env = std::getenv("EDEN_NX2_METAL_NATIVE_REDUCTION");
           if (native_env == nullptr || native_env[0] != '1') {
@@ -2893,7 +2892,7 @@ void RasterizerMetal::BindStageResources(StageProgram& program, const StageProgr
                                          std::span<const TextureHandle> texel_buffer_views,
                                          std::span<const VideoCommon::ImageViewInOut> views,
                                          std::span<const VideoCommon::SamplerId> samplers,
-                                         u32 render_width, u32 render_height) {
+                                         u32 render_width, u32 render_height, bool mesh_kernel) {
     const Shader::Info& info = program.info;
     /// Marks a sampler_slots entry as an entry of the spilled samplers' table.
     constexpr u32 SpilledSamplerFlag = 0x8000'0000U;
@@ -3026,28 +3025,38 @@ void RasterizerMetal::BindStageResources(StageProgram& program, const StageProgr
         }
     };
     const auto bind_push_constants = [&](u32 slot_index) {
-        u32 push_bytes = 8U * sizeof(u32);
+        namespace SPIRV = Shader::Backend::SPIRV;
+        // The layouts of EmitContext: a mesh emulation kernel has the render area and its first
+        // workgroup after the rescaling words, other stages the render area in their place.
+        constexpr size_t MeshAreaWord = SPIRV::MESH_EMULATION_RENDER_AREA_OFFSET / sizeof(u32);
+        constexpr size_t MeshBaseWord = SPIRV::MESH_EMULATION_BASE_OFFSET / sizeof(u32);
+        constexpr size_t AreaWord = SPIRV::RENDERAREA_LAYOUT_OFFSET / sizeof(u32);
+        std::array<u32, 16> words = rescaling_words;
+        static_assert(MeshBaseWord < std::tuple_size_v<decltype(words)>);
         if (info.uses_render_area) {
-            rescaling_words[12] = std::bit_cast<u32>(static_cast<f32>(render_width));
-            rescaling_words[13] = std::bit_cast<u32>(static_cast<f32>(render_height));
-            push_bytes = 16U * sizeof(u32);
-        } else if (mesh_first_enabled) {
-            push_bytes = 12U * sizeof(u32);
+            const size_t area = mesh_kernel ? MeshAreaWord : AreaWord;
+            words[area] = std::bit_cast<u32>(static_cast<f32>(render_width));
+            words[area + 1] = std::bit_cast<u32>(static_cast<f32>(render_height));
+            words[area + 2] = 0;
+            words[area + 3] = 0;
         }
+        if (mesh_kernel) {
+            words[MeshBaseWord] = 0;
+        }
+        const u32 push_bytes = (mesh_kernel ? 16U : 8U) * sizeof(u32);
         if (stage_push_memo != nullptr) {
             if (stage_push_memo->pass_serial == cur_pass_serial &&
                 stage_push_memo->slot == slot_index && stage_push_memo->byte_size == push_bytes &&
-                std::memcmp(stage_push_memo->words.data(), rescaling_words.data(), push_bytes) ==
-                    0) {
+                std::memcmp(stage_push_memo->words.data(), words.data(), push_bytes) == 0) {
                 return;
             }
             stage_push_memo->pass_serial = cur_pass_serial;
             stage_push_memo->slot = slot_index;
             stage_push_memo->byte_size = push_bytes;
-            std::memcpy(stage_push_memo->words.data(), rescaling_words.data(), push_bytes);
+            std::memcpy(stage_push_memo->words.data(), words.data(), push_bytes);
             cached_push_slot = slot_index;
         }
-        scheduler.BindBytes(metal_stage, slot_index, rescaling_words.data(), push_bytes);
+        scheduler.BindBytes(metal_stage, slot_index, words.data(), push_bytes);
     };
     size_t next_buffer = 0;
     if (program.max_buffer_spill == 0 && texel_buffers == 0 && !force_ssbo_write) {
@@ -4264,8 +4273,11 @@ bool RasterizerMetal::PrepareDraw(GraphicsPipeline& pipeline, bool is_indexed, u
         prepare_refusal = "no framebuffer";
         return false;
     }
-    const u32 render_area_width = framebuffer->Width();
-    const u32 render_area_height = framebuffer->Height();
+    // As Vulkan: the surface clip, or colour target 0 for titles that never program it.
+    const bool clip_set = regs.surface_clip.width != 0 && regs.surface_clip.height != 0;
+    const u32 render_area_width = clip_set ? u32{regs.surface_clip.width} : u32{regs.rt[0].width};
+    const u32 render_area_height =
+        clip_set ? u32{regs.surface_clip.height} : u32{regs.rt[0].height};
     const bool fast_fitted_hit =
         !rt_reupdated && same_open_pass_fb && framebuffer == pre_fb &&
         scheduler.IsRendering() &&
@@ -5378,7 +5390,7 @@ bool RasterizerMetal::PrepareDraw(GraphicsPipeline& pipeline, bool is_indexed, u
                                stage_bindings[index], texel_views[index],
                                std::span(views).subspan(first_view[index]),
                                std::span(samplers).subspan(first_sampler[index]),
-                               render_area_width, render_area_height);
+                               render_area_width, render_area_height, true);
             BindMeshBuffers(kernel.program, ShaderStage::Compute, *mesh, has_task && index == 0);
         };
         scheduler.BeginCompute(first, mesh_ahead, mesh_ahead && has_task);
