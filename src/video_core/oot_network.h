@@ -82,8 +82,9 @@ struct BypassState {
     /// resolution, and only the output pass tells it.
     std::array<RenderTargetConfig, 8> recent_draws{};
     size_t num_draws{};
-    /// The latest one's address, 0 after an output pass.
+    /// The latest one's address and size, 0 after an output pass.
     std::atomic<u64> latest_address{};
+    std::atomic<u64> latest_size{};
     /// The output's address at the latest output pass, 0 until one is seen.
     std::atomic<u64> output_address{};
     std::atomic<bool> output_replaced{}; ///< the latest output pass was replaced
@@ -132,6 +133,23 @@ constexpr bool IsTonemapCandidate(u64 address, u32 width, u32 height, u32 input_
 /// This program feeds only the bypassed network. Do not skip it outside its prepass window.
 inline bool ShouldSkipUnusedDispatch(u64 native_key, bool output_replaced, bool output_pending) {
     return native_key == UnusedDispatchProgramKey && output_replaced && output_pending;
+}
+
+/// Keeps a B10G11R11 target that is drawn to. The scene draws repeat one target; only a change of
+/// target takes the lock. The game also draws smaller images to the same memory.
+inline void TrackDraw(BypassState& state, const BypassState::RenderTargetConfig& target) {
+    constexpr auto relaxed = std::memory_order_relaxed;
+    const u64 address = target.Address();
+    const u64 size = u64{target.width} << 32 | target.height;
+    if (address == 0 || address == state.output_address.load(relaxed) ||
+        (address == state.latest_address.load(relaxed) &&
+         size == state.latest_size.load(relaxed))) {
+        return;
+    }
+    std::scoped_lock lock{state.mutex};
+    state.recent_draws[state.num_draws++ % state.recent_draws.size()] = target;
+    state.latest_address.store(address, relaxed);
+    state.latest_size.store(size, relaxed);
 }
 
 /// Takes the tonemapped image among the recent draws and clears them.

@@ -2898,18 +2898,10 @@ VideoCommon::OotNetwork::BypassState* RasterizerVulkan::OotNetworkBypass() {
 
 void RasterizerVulkan::TrackOotTonemappedImage() {
     const auto& target = maxwell3d->regs.rt[0];
-    auto& bypass = oot_network_bypass;
-    constexpr auto relaxed = std::memory_order_relaxed;
-    // The scene draws repeat one target; only a change of target takes the lock.
-    if (target.format != Tegra::RenderTargetFormat::B10G11R11_FLOAT ||
-        target.tile_mode.is_pitch_linear || target.Address() == 0 ||
-        bypass.latest_address.load(relaxed) == target.Address() ||
-        bypass.output_address.load(relaxed) == target.Address()) {
-        return;
+    if (target.format == Tegra::RenderTargetFormat::B10G11R11_FLOAT &&
+        !target.tile_mode.is_pitch_linear) {
+        VideoCommon::OotNetwork::TrackDraw(oot_network_bypass, target);
     }
-    std::scoped_lock lock{bypass.mutex};
-    bypass.recent_draws[bypass.num_draws++ % bypass.recent_draws.size()] = target;
-    bypass.latest_address.store(target.Address(), relaxed);
 }
 
 void RasterizerVulkan::TraceDrawFailure(std::string_view reason) {

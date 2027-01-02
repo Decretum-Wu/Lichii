@@ -87,8 +87,7 @@ TEST_CASE("The tonemapped image is found at the size the scene has this frame",
         target.address_low = static_cast<u32>(address);
         target.width = width;
         target.height = height;
-        state.recent_draws[state.num_draws++ % state.recent_draws.size()] = target;
-        state.latest_address = address;
+        TrackDraw(state, target);
     };
     draw(0x1000, 1920, 1080);
     draw(0x2000, 960, 540);
@@ -114,6 +113,14 @@ TEST_CASE("The tonemapped image is found at the size the scene has this frame",
     CHECK(TakeTonemappedImage(state, 1138, 640, output).Address() == 0x7000);
     draw(0x7000, 1152, 640);
     CHECK(TakeTonemappedImage(state, 1130, 640, output).Address() == 0);
+
+    // The tonemap draws to memory that just held a smaller image.
+    draw(0x8000, 1920, 1080);
+    draw(0x9000, 960, 540);
+    draw(0x9000, 1920, 1080);
+    draw(0x9000, 1920, 1080);
+    CHECK(state.num_draws == 3);
+    CHECK(TakeTonemappedImage(state, 1920, 1080, output).Address() == 0x9000);
 }
 
 TEST_CASE("Every output program of both versions is replaced, and no other network pass",
