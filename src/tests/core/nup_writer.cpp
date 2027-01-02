@@ -544,6 +544,39 @@ TEST_CASE("An upgrade pack without files is listed from every loose and NUP form
     }
 }
 
+TEST_CASE("An empty copy of an add-on does not hide the one with files",
+          "[nup][nup-content][nup-upgrade]") {
+    TempDir tmp;
+    const auto root = tmp.path / "dump";
+    Put(root / "base/exefs/main", "main");
+    Put(root / "base/exefs/main.npdm", EditionNpdm(TitleId, true));
+    Put(root / "base/romfs/base.bin", "base");
+    fs::create_directories(root / "dlc/0100ABCD00011384/0/romfs");
+    Put(root / "dlc/0100ABCD00011384/1/romfs/pack.bin", "pack");
+    fs::create_directories(root / "dlc/0100ABCD00011384/2/romfs");
+
+    const auto check = [](const FileSys::ManualContentProvider& provider) {
+        const auto nca = provider.GetEntry(0x0100ABCD00011384ULL, FileSys::ContentRecordType::Data);
+        REQUIRE(nca != nullptr);
+        const auto romfs = FileSys::ExtractRomFS(nca->GetRomFS());
+        REQUIRE(romfs != nullptr);
+        CHECK(Read(romfs->GetFile("pack.bin")) == "pack");
+    };
+    FileSys::RealVfsFilesystem vfs;
+    const Loader::AppLoader_DeconstructedRomDirectory loose{
+        vfs.OpenFile((root / "base/exefs/main").string(), FileSys::OpenMode::Read)};
+    FileSys::ManualContentProvider loose_provider;
+    loose.RegisterContent(loose_provider);
+    check(loose_provider);
+
+    const auto archive = tmp.path / "game.nup";
+    REQUIRE(FileSys::Nup::PackDump(root, archive) == FileSys::Nup::PackResult::Success);
+    FileSys::ManualContentProvider nup_provider;
+    REQUIRE(nup_provider.AddEntriesFromContainer(
+        vfs.OpenFile(archive.string(), FileSys::OpenMode::Read), true, TitleId));
+    check(nup_provider);
+}
+
 TEST_CASE("A NUP add-on package without any folder is still listed",
           "[nup][nup-content][nup-upgrade]") {
     constexpr u64 ProgramId = TitleId;

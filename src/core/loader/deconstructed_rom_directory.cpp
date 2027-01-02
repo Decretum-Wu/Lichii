@@ -788,15 +788,23 @@ void AppLoader_DeconstructedRomDirectory::RegisterContent(
             !FileSys::IsAddOnOf(add_on_id, metadata.GetTitleID())) {
             continue;
         }
-        // The packer stores the copies in this order, and the first of a NUP's equals is used.
+        // As a NUP packed from this dump: the first copy with files, else an empty one.
         auto copies = title->GetSubdirectories();
         std::ranges::sort(copies, {}, [](const auto& copy) { return copy->GetName(); });
+        FileSys::VirtualDir add_on_romfs;
         for (const auto& copy : copies) {
-            if (const auto add_on_romfs = FindLooseRomFSDirectory(copy)) {
-                provider.AddLooseAddOn(add_on_id, add_on_romfs);
-                LOG_INFO(Loader, "Loose add-on {:016X} registered", add_on_id);
+            const auto romfs_dir = FindLooseRomFSDirectory(copy);
+            if (romfs_dir == nullptr) {
+                continue;
+            }
+            add_on_romfs = romfs_dir;
+            if (!romfs_dir->GetFiles().empty() || !romfs_dir->GetSubdirectories().empty()) {
                 break;
             }
+        }
+        if (add_on_romfs != nullptr) {
+            provider.AddLooseAddOn(add_on_id, add_on_romfs);
+            LOG_INFO(Loader, "Loose add-on {:016X} registered", add_on_id);
         }
     }
 }

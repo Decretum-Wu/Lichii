@@ -679,14 +679,24 @@ public:
                 if (!ParseTitleId(title_name) || !title.is_directory(ec)) {
                     continue;
                 }
+                std::optional<std::pair<std::string, fs::path>> empty_copy;
+                bool has_files = false;
                 for (const auto& content : fs::directory_iterator(title.path(), ec)) {
-                    // An add-on can hold no files: owning it is then all it is for.
-                    if (content.is_directory(ec) &&
-                        (HasContent(content.path()) ||
-                         !FindDirectory(content.path(), "romfs").empty())) {
-                        addons.emplace_back(title_name + "/" + ToUtf8(content.path().filename()),
-                                            content.path());
+                    if (!content.is_directory(ec)) {
+                        continue;
                     }
+                    std::pair copy{title_name + "/" + ToUtf8(content.path().filename()),
+                                   content.path()};
+                    if (HasContent(content.path())) {
+                        has_files = true;
+                        addons.push_back(std::move(copy));
+                    } else if (!FindDirectory(content.path(), "romfs").empty()) {
+                        empty_copy = std::move(copy);
+                    }
+                }
+                // An add-on can hold no files: owning it is then all it is for.
+                if (!has_files && empty_copy) {
+                    addons.push_back(std::move(*empty_copy));
                 }
             }
             std::ranges::sort(addons);
