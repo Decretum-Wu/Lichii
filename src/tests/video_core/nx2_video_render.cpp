@@ -241,3 +241,30 @@ TEST_CASE("NX2 full-range NV12 preserves same-size chroma and converts resized f
         }
     }
 }
+
+TEST_CASE("NX2 video shows the GPU decoder's NV12 in the CPU decoder's colours",
+          "[video_core][nx2_video_render]") {
+    Nx2VideoDecoder decoder{"video/vp9"};
+    REQUIRE(decoder.IsOpen());
+    for (const auto [width, height] : std::array{std::array{128U, 48U}, std::array{75U, 33U}}) {
+        const auto nv12 = Picture(width, height, AV_PIX_FMT_NV12);
+        const auto planar = Picture(width, height, AV_PIX_FMT_YUV420P);
+        for (const auto format : {Nx2PictureFormat::Rgba8, Nx2PictureFormat::Bgra8}) {
+            for (const u32 divisor : {1U, 2U}) {
+                const u32 out_width = width / divisor;
+                const u32 out_height = height / divisor;
+                constexpr u32 pitch = 1024;
+                std::vector<u8> actual(pitch * out_height);
+                std::vector<u8> expected(pitch * out_height);
+                decoder.Render(nv12, format, out_width, out_height, pitch, 0, actual);
+                decoder.Render(planar, format, out_width, out_height, pitch, 0, expected);
+                u32 wrong_rows = 0;
+                for (u32 y = 0; y < out_height; ++y) {
+                    const auto row = expected.begin() + y * pitch;
+                    wrong_rows += !std::equal(row, row + out_width * 4, actual.begin() + y * pitch);
+                }
+                CHECK(wrong_rows == 0);
+            }
+        }
+    }
+}

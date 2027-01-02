@@ -429,6 +429,7 @@ add_executable(tests
     video_core/due_composites.cpp
     video_core/nx2_video_av1.cpp
     video_core/nx2_video_render.cpp
+    video_core/nx2_video_start.cpp
     video_core/ampere_matrix.cpp
     video_core/spirv_software_matrix.cpp
     video_core/spirv_program_name.cpp

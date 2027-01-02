@@ -64,6 +64,8 @@ or log a two-second timeout when the GPU needs more guest work.
 Unset it or set it to `0` for the normal path.
 
 Repeat with the emulator's video-decoder setting on CPU and then GPU.
+With GPU, each video starts on the CPU and the log line `decodes on the GPU ... from pts N us on`
+marks where the GPU decoder took over. Without that line the whole video was decoded on the CPU.
 Keep the logs separate. AV1 requires an FFmpeg build with an AV1 decoder;
 the existing MSVC/Linux AV1 package selection does not establish MinGW support.
 

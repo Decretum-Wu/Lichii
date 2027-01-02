@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include <functional>
 #include <memory>
 #include <span>
 #include <string>
@@ -12,6 +13,8 @@
 #include "common/common_types.h"
 
 namespace FFmpeg {
+class Decoder;
+class DecoderContext;
 class Frame;
 }
 
@@ -37,14 +40,24 @@ bool IsH264Stream(std::span<const u8> data);
 
 /// The decoder behind the Switch 2 video decoder service (nn::codec::video): FFmpeg decodes the
 /// elementary stream the game demuxed, in software or on the host GPU (NVDEC emulation setting).
-/// Used from one thread at a time.
+/// A GPU decoder can take 200 ms to open, and a player drops pictures that come that late: Pikmin 4
+/// never showed its title movie (#4478). So each video starts on the CPU, and the GPU decoder takes
+/// over between two packets once it has caught up. Used from one thread at a time.
 class Nx2VideoDecoder {
 public:
+    /// Opens the host GPU's decoder for a codec; null when there is none. Runs on another thread.
+    using OpenGpuDecoder =
+        std::function<std::unique_ptr<FFmpeg::DecoderContext>(const FFmpeg::Decoder&)>;
+
     /// mime: the codec name nn::codec sends with Configure ("video/vp9", "video/vp8", ...).
     explicit Nx2VideoDecoder(std::string_view mime);
+    Nx2VideoDecoder(std::string_view mime, OpenGpuDecoder open_gpu);
     ~Nx2VideoDecoder();
 
     bool IsOpen() const;
+
+    /// Whether the GPU decoder has taken over.
+    bool UsesGpu() const;
 
     const std::string& Name() const;
 

@@ -358,6 +358,13 @@ std::shared_ptr<Frame> DecoderContext::ReceiveFrame() {
             LOG_ERROR(HW_GPU, "av_hwframe_transfer_data error: {}", AVError(ret));
             return {};
         }
+        // The copy carries only pixels: keep the picture's time and colours.
+        const AVFrame* const source = intermediate_frame->GetFrame();
+        AVFrame* const copy = m_final_frame->GetFrame();
+        copy->pts = source->pts;
+        copy->best_effort_timestamp = source->best_effort_timestamp;
+        copy->color_range = source->color_range;
+        copy->colorspace = source->colorspace;
     } else {
         m_final_frame = std::move(intermediate_frame);
     }
