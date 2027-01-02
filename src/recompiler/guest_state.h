@@ -11,7 +11,7 @@
 namespace Recompiler {
 
 struct GuestState;
-using Code = void (*)(GuestState*);
+using Code = __attribute__((sysv_abi)) void (*)(GuestState*);
 
 /// What built code and the host share. A built function takes the registers from here and leaves them
 /// here; `pc` says where the guest goes on when it returns.

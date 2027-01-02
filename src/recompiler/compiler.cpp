@@ -85,6 +85,10 @@ public:
         function = Declare(source.entry);
         own = usage.functions.at(source.entry);
         function->setLinkage(llvm::Function::ExternalLinkage);
+        // A page trap in the code is answered by a call from that place, so nothing lies below the
+        // stack pointer, and no loop becomes a call of the C library.
+        function->addFnAttr(llvm::Attribute::NoRedZone);
+        function->addFnAttr("no-builtins");
         entry = llvm::BasicBlock::Create(context, "entry", function);
         state = function->getArg(0);
         blocks.clear();
