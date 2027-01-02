@@ -15,6 +15,73 @@ namespace Spotlight {
 
 using namespace BuildParts;
 
+namespace {
+
+void PaintPanel(QWidget* widget) {
+    QPainter painter(widget);
+    painter.setRenderHint(QPainter::Antialiasing);
+    painter.setPen(Color::StrokeSubtle());
+    painter.setBrush(Color::Dialog());
+    painter.drawRoundedRect(QRectF(widget->rect()).adjusted(0.5, 0.5, -0.5, -0.5), Radius::Card,
+                            Radius::Card);
+}
+
+QColor ToneColor(BuildMessage::Tone tone) {
+    switch (tone) {
+    case BuildMessage::Tone::Success:
+        return Color::Success();
+    case BuildMessage::Tone::Warning:
+        return Color::Warning();
+    case BuildMessage::Tone::Info:
+        break;
+    }
+    return Color::Info();
+}
+
+} // namespace
+
+BuildNotice::BuildNotice(QWidget* parent)
+    : QWidget(parent), icon(new QLabel), title(Text({}, Font(16, 600), Color::Text(), true)),
+      text(Text({}, Font(14, 400), Color::TextSoft(), true)),
+      dismiss(new PillButton({}, {}, PillButton::Kind::Control, 40)),
+      action(new PillButton({}, {}, PillButton::Kind::Light, 40)) {
+    auto* row = new QHBoxLayout(this);
+    row->setContentsMargins(20, 20, 20, 20);
+    row->setSpacing(10);
+    icon->setFixedSize(44, 44);
+    icon->setAlignment(Qt::AlignCenter);
+    row->addWidget(icon);
+    row->addSpacing(6);
+    auto* words = new QVBoxLayout;
+    words->setSpacing(3);
+    words->addWidget(title);
+    words->addWidget(text);
+    row->addLayout(words, 1);
+    row->addSpacing(6);
+    row->addWidget(dismiss);
+    row->addWidget(action);
+    connect(dismiss, &QAbstractButton::clicked, this, &BuildNotice::Dismissed);
+    connect(action, &QAbstractButton::clicked, this, &BuildNotice::ActionRequested);
+}
+
+void BuildNotice::SetMessage(const BuildMessage& next) {
+    icon->setPixmap(IconPixmap(next.icon, 21, ToneColor(next.tone), devicePixelRatioF()));
+    icon->setStyleSheet(QStringLiteral("background: %1; border-radius: %2px;")
+                            .arg(CssColor(Color::Fill()))
+                            .arg(Radius::Row));
+    title->setText(next.title);
+    text->setText(next.text);
+    text->setVisible(!next.text.isEmpty());
+    dismiss->setText(next.dismiss);
+    dismiss->setVisible(!next.dismiss.isEmpty());
+    action->setText(next.action);
+    action->setVisible(!next.action.isEmpty());
+}
+
+void BuildNotice::paintEvent(QPaintEvent*) {
+    PaintPanel(this);
+}
+
 BuildStrip::BuildStrip(QWidget* parent)
     : QWidget(parent), ring(new Ring(52)), title(Text({}, Font(16, 600), Color::Text(), true)),
       text(Text({}, Font(14, 400), Color::TextSoft(), true)),
@@ -96,12 +163,7 @@ void BuildStrip::SetProgress(const BuildProgress& next) {
 }
 
 void BuildStrip::paintEvent(QPaintEvent*) {
-    QPainter painter(this);
-    painter.setRenderHint(QPainter::Antialiasing);
-    painter.setPen(Color::StrokeSubtle());
-    painter.setBrush(Color::Dialog());
-    painter.drawRoundedRect(QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5), Radius::Card,
-                            Radius::Card);
+    PaintPanel(this);
 }
 
 } // namespace Spotlight

@@ -18,6 +18,29 @@ class PartLine;
 class Ring;
 } // namespace BuildParts
 
+/// A message about a build on the game's page.
+class BuildNotice final : public QWidget {
+    Q_OBJECT
+
+public:
+    explicit BuildNotice(QWidget* parent = nullptr);
+    void SetMessage(const BuildMessage& next);
+
+signals:
+    void ActionRequested();
+    void Dismissed();
+
+protected:
+    void paintEvent(QPaintEvent*) override;
+
+private:
+    QLabel* icon;
+    QLabel* title;
+    QLabel* text;
+    PillButton* dismiss;
+    PillButton* action;
+};
+
 /// The panel on a game's page while Lichii builds it: how far it is, and Pause and Cancel.
 class BuildStrip final : public QWidget {
     Q_OBJECT

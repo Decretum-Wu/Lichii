@@ -7,6 +7,7 @@
 #include <QPainter>
 #include <QVBoxLayout>
 
+#include "lichii/spotlight/big_picture.h"
 #include "lichii/spotlight/build_parts.h"
 #include "lichii/spotlight/theme.h"
 #include "lichii/spotlight/widgets.h"
@@ -129,7 +130,10 @@ BuildChoiceDialog::BuildChoiceDialog(const BuildPlan& plan, const QPixmap& icon,
     }
     column->invalidate();
     column->activate();
-    resize(width(), heightForWidth(width()));
+    // The card's frame would otherwise grow it to the size hint of wrapped labels, which is taller.
+    if (!IsBigPictureActive()) {
+        setFixedHeight(heightForWidth(width()));
+    }
 }
 
 } // namespace Spotlight

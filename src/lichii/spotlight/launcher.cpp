@@ -35,6 +35,7 @@
 #include "lichii/game/search_field.h"
 #include "lichii/spotlight/dither.h"
 #include "lichii/spotlight/game_overlay_scale.h"
+#include "lichii/spotlight/build_strip.h"
 #include "lichii/spotlight/hero.h"
 #include "lichii/spotlight/hero_art.h"
 #include "lichii/spotlight/launcher.h"
@@ -600,6 +601,17 @@ Launcher::Launcher(QMainWindow* window, GameList* games_, GameListPlaceholder* p
     root_column->addWidget(top);
     root_column->addWidget(hero, 1);
     root_column->addStretch(0);
+    build_area = new QWidget(this);
+    build_area->setStyleSheet(QStringLiteral("background: transparent;"));
+    auto* build_column = new QVBoxLayout(build_area);
+    build_column->setContentsMargins(40, 0, 40, 12);
+    build_strip = new BuildStrip;
+    build_notice = new BuildNotice;
+    build_column->addWidget(build_strip);
+    build_column->addWidget(build_notice);
+    build_area->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
+    build_area->hide();
+    root_column->addWidget(build_area);
     library_container = new QWidget(this);
     library_container->setStyleSheet(QStringLiteral("background: transparent;"));
     library_stack->addWidget(placeholder);
@@ -692,6 +704,15 @@ Launcher::Launcher(QMainWindow* window, GameList* games_, GameListPlaceholder* p
     connect(top, &TopBar::PlatformChanged, games, &GameList::SetPlatform);
     connect(hero, &Hero::PlayRequested, games, &GameList::PlaySelected);
     connect(hero, &Hero::SavesRequested, this, &Launcher::SavesRequested);
+    connect(hero, &Hero::PlayOnceRequested, this, &Launcher::PlayOnceRequested);
+    connect(hero, &Hero::PlayWayChosen, this, &Launcher::PlayWayChosen);
+    connect(hero, &Hero::BuildRequested, this, &Launcher::BuildRequested);
+    connect(hero, &Hero::BuildStorageRequested, this, &Launcher::BuildStorageRequested);
+    connect(build_strip, &BuildStrip::PauseRequested, this, &Launcher::BuildPauseRequested);
+    connect(build_strip, &BuildStrip::ContinueRequested, this, &Launcher::BuildContinueRequested);
+    connect(build_strip, &BuildStrip::CancelRequested, this, &Launcher::BuildCancelRequested);
+    connect(build_notice, &BuildNotice::ActionRequested, this, &Launcher::BuildMessageAccepted);
+    connect(build_notice, &BuildNotice::Dismissed, this, &Launcher::BuildMessageDismissed);
     connect(hero, &Hero::MenuRequested, games, &GameList::ShowSelectedGameMenu);
     connect(hero, &Hero::AddDirectoryRequested, games, &GameList::AddDirectory);
     connect(hero, &Hero::HeightDragged, this, &Launcher::SetBannerHeight);
@@ -949,6 +970,7 @@ void Launcher::UpdateFormFactor() {
         }
     }
     LayoutHero();
+    UpdateBuild();
     LayoutBigPictureOverlays();
     if (changed) {
         emit FormFactorChanged(next_factor);
@@ -1220,11 +1242,32 @@ void Launcher::SetSaveLine(const QString& text, const QString& icon, const QColo
     hero->SetSave(text, icon, color);
 }
 
+void Launcher::SetBuild(const GameBuildView& view, const std::optional<BuildProgress>& progress,
+                        const std::optional<BuildMessage>& message) {
+    hero->SetBuild(view);
+    build_working = progress.has_value();
+    build_message = message.has_value();
+    if (progress) {
+        build_strip->SetProgress(*progress);
+    }
+    if (message) {
+        build_notice->SetMessage(*message);
+    }
+    UpdateBuild();
+}
+
+void Launcher::UpdateBuild() {
+    build_strip->setVisible(build_working);
+    build_notice->setVisible(build_message && !build_working);
+    build_area->setVisible((build_working || build_message) && showing_game && !big_picture);
+}
+
 void Launcher::UpdateSelection(const QModelIndex& game, int count) {
     if (!game.isValid() && showing_game && games->IsPopulating()) {
         return;
     }
     showing_game = game.isValid();
+    UpdateBuild();
     library_count = count;
     library->SetCount(count);
     UpdateNoGames();

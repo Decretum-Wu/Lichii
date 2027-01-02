@@ -42,6 +42,17 @@ struct BuildPart {
     double left = 1;
 };
 
+/// One sentence about a build on the game's page, with the one thing that helps.
+struct BuildMessage {
+    enum class Tone { Info, Success, Warning };
+    Tone tone = Tone::Info;
+    QString icon{};
+    QString title{};
+    QString text{};
+    QString action{};  ///< Empty for no button.
+    QString dismiss{}; ///< Empty when it goes away by itself.
+};
+
 struct BuildProgress {
     enum class Stage {
         Building,

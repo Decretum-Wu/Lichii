@@ -223,6 +223,29 @@ private slots:
         QVERIFY(VisibleText(&strip).contains(QStringLiteral("94% kept · 6% redone")));
     }
 
+    void MessageShowsOnlyTheButtonsItHas() {
+        Spotlight::BuildNotice notice;
+        QSignalSpy action(&notice, &Spotlight::BuildNotice::ActionRequested);
+        QSignalSpy dismissed(&notice, &Spotlight::BuildNotice::Dismissed);
+        notice.SetMessage({.icon = QStringLiteral("hard-drives"),
+                           .title = QStringLiteral("The disk is full"),
+                           .action = QStringLiteral("Free up space")});
+        notice.show();
+        QVERIFY(Button(&notice, QStringLiteral("Free up space"))->isVisible());
+        int buttons = 0;
+        for (const auto* button : notice.findChildren<QAbstractButton*>()) {
+            buttons += button->isVisible();
+        }
+        QCOMPARE(buttons, 1);
+        Button(&notice, QStringLiteral("Free up space"))->click();
+        QCOMPARE(action.count(), 1);
+        notice.SetMessage({.title = QStringLiteral("It stopped"),
+                           .dismiss = QStringLiteral("Close")});
+        QVERIFY(!VisibleText(&notice).contains(QStringLiteral("disk")));
+        Button(&notice, QStringLiteral("Close"))->click();
+        QCOMPARE(dismissed.count(), 1);
+    }
+
     void PanelPausesAndGoesOn() {
         Spotlight::BuildStrip strip;
         QSignalSpy pause(&strip, &Spotlight::BuildStrip::PauseRequested);
