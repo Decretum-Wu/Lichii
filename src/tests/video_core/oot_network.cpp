@@ -77,6 +77,70 @@ TEST_CASE("The tonemap candidate is a draw of the output pass's input size, not 
     STATIC_REQUIRE_FALSE(IsTonemapCandidate(0, 1920, 1080, 1920, 1080, output));
 }
 
+TEST_CASE("The tonemapped image is found at the size the scene has this frame",
+          "[video_core][oot_network]") {
+    constexpr u64 output = 0x814b4ff000ULL;
+    BypassState state;
+    const auto draw = [&state](u64 address, u32 width, u32 height) {
+        BypassState::RenderTargetConfig target{};
+        target.address_high = static_cast<u32>(address >> 32);
+        target.address_low = static_cast<u32>(address);
+        target.width = width;
+        target.height = height;
+        TrackDraw(state, target);
+    };
+    draw(0x1000, 1920, 1080);
+    draw(0x2000, 960, 540);
+    draw(0x3000, 1920, 1080);
+    draw(0x4000, 480, 270);
+    CHECK(TakeTonemappedImage(state, 1920, 1080, output).Address() == 0x3000);
+    CHECK(state.latest_address == 0);
+    // Taken: the next output pass has to see its own frame's draws.
+    CHECK(TakeTonemappedImage(state, 1920, 1080, output).Address() == 0);
+
+    // The next frame's scene is smaller, and more targets follow than the ring holds.
+    for (u64 i = 1; i <= 20; ++i) {
+        draw(i << 16, 64, 64);
+    }
+    draw(0x5000, 1280, 720);
+    draw(output, 1280, 720);
+    CHECK(TakeTonemappedImage(state, 1280, 720, output).Address() == 0x5000);
+    draw(0x6000, 1280, 720);
+    CHECK(TakeTonemappedImage(state, 1920, 1080, output).Address() == 0);
+
+    // A target's width is rounded up to 16 pixels.
+    draw(0x7000, 1152, 640);
+    CHECK(TakeTonemappedImage(state, 1138, 640, output).Address() == 0x7000);
+    draw(0x7000, 1152, 640);
+    CHECK(TakeTonemappedImage(state, 1130, 640, output).Address() == 0);
+
+    // The tonemap draws to memory that just held a smaller image.
+    draw(0x8000, 1920, 1080);
+    draw(0x9000, 960, 540);
+    draw(0x9000, 1920, 1080);
+    draw(0x9000, 1920, 1080);
+    CHECK(state.num_draws == 3);
+    CHECK(TakeTonemappedImage(state, 1920, 1080, output).Address() == 0x9000);
+}
+
+TEST_CASE("Every output program of both versions is replaced, and no other network pass",
+          "[video_core][oot_network]") {
+    STATIC_REQUIRE(IsOutputProgram(OutputProgramKey));
+    STATIC_REQUIRE(IsOutputProgram(0x6f9367bd41dc0b58ULL)); // 1080p to 1440p
+    STATIC_REQUIRE(IsOutputProgram(0xe4cda162ff6009e2ULL)); // other scales
+    STATIC_REQUIRE(IsOutputProgram(0xd8efd9f0c95abd80ULL));
+    STATIC_REQUIRE(IsOutputProgram(0x6093c9143ba0904dULL));
+    for (const auto& output : BaseOutputPrograms) {
+        CHECK(IsOutputProgram(output.key));
+        CHECK(IsBaseOutputProgram(output.key));
+    }
+    STATIC_REQUIRE_FALSE(IsBaseOutputProgram(OutputProgramKey));
+    STATIC_REQUIRE_FALSE(IsOutputProgram(PrepassProgramKey));
+    STATIC_REQUIRE_FALSE(IsOutputProgram(UnusedDispatchProgramKey));
+    STATIC_REQUIRE_FALSE(IsOutputProgram(NetworkProgramKey));
+    STATIC_REQUIRE_FALSE(IsOutputProgram(0));
+}
+
 TEST_CASE("Ocarina of Time network bypass follows the setting and the game",
           "[video_core][oot_network]") {
     auto& setting = Settings::values.oot_anti_aliasing;

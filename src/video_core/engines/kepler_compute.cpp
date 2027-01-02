@@ -1559,9 +1559,7 @@ bool KeplerCompute::BypassOotNetwork(u64 program_id, u64 native_key) {
         bypass->after_network.store(0, std::memory_order_relaxed);
         return bypass->output_replaced.load(std::memory_order_relaxed);
     }
-    const bool base_output = std::ranges::find(BaseOutputPrograms, native_key,
-                                              &BaseOutputProgram::key) != BaseOutputPrograms.end();
-    if (native_key != OutputProgramKey && !base_output) {
+    if (!IsOutputProgram(native_key)) {
         u64 none = 0;
         bypass->after_network.compare_exchange_strong(none, native_key, std::memory_order_relaxed);
         return false;
@@ -1576,32 +1574,24 @@ bool KeplerCompute::BypassOotNetwork(u64 program_id, u64 native_key) {
         return image && image->Address() != 0 && image->IsBlockLinear() && image->Width() != 0 &&
                image->Height() != 0;
     };
-    Maxwell3D::Regs::RenderTargetConfig tonemapped{};
-    {
-        std::scoped_lock lock{bypass->mutex};
-        if (bypass->latest_address.exchange(0, std::memory_order_relaxed) != 0) {
-            tonemapped = bypass->latest_draw;
-        }
-    }
     const Texture::TextureFormat input_format =
         input ? input->format.Value() : Texture::TextureFormat{};
     const bool images_valid = valid(input) && valid(output) &&
                               (input_format == Texture::TextureFormat::B10G11R11 ||
                                input_format == Texture::TextureFormat::E5B9G9R9) &&
                               output->format == Texture::TextureFormat::B10G11R11;
-    // Draws are matched against the previous output pass's images, so the first one only learns
-    // them.
-    const bool learned = bypass->input_width.load(std::memory_order_relaxed) != 0;
+    const auto tonemapped =
+        images_valid ? TakeTonemappedImage(*bypass, input->Width(), input->Height(),
+                                           output->Address())
+                     : Maxwell3D::Regs::RenderTargetConfig{};
     if (images_valid) {
-        bypass->input_width.store(input->Width(), std::memory_order_relaxed);
-        bypass->input_height.store(input->Height(), std::memory_order_relaxed);
         bypass->output_address.store(output->Address(), std::memory_order_relaxed);
     }
     if (!images_valid || tonemapped.Address() == 0 || tonemapped.Address() == output->Address() ||
-        tonemapped.width > output->Width() || tonemapped.height > output->Height()) {
+        input->Width() > output->Width() || input->Height() > output->Height()) {
         bypass->output_replaced.store(false, std::memory_order_relaxed);
         static bool warned = false;
-        if ((learned || !images_valid) && !std::exchange(warned, true)) {
+        if (!std::exchange(warned, true)) {
             const auto size = [](const std::optional<Texture::TICEntry>& image) {
                 return image ? fmt::format("{}x{} format {:#x}", image->Width(), image->Height(),
                                            static_cast<u32>(image->format.Value()))
@@ -1636,10 +1626,11 @@ bool KeplerCompute::BypassOotNetwork(u64 program_id, u64 native_key) {
     source.addr_lower = tonemapped.address_low;
     const s32 width = static_cast<s32>(output->Width());
     const s32 height = static_cast<s32>(output->Height());
-    const bool scaled = source.width != destination.width || source.height != destination.height;
+    const bool scaled = input->Width() != destination.width || source.height != destination.height;
     const Fermi2D::Config config{
         .operation = Fermi2D::Operation::SrcCopy,
-        .filter = (base_output || scaled) ? Fermi2D::Filter::Bilinear : Fermi2D::Filter::Point,
+        .filter = (IsBaseOutputProgram(native_key) || scaled) ? Fermi2D::Filter::Bilinear
+                                                              : Fermi2D::Filter::Point,
         .must_accelerate = true,
         .dst_x0 = 0,
         .dst_y0 = 0,
@@ -1647,7 +1638,7 @@ bool KeplerCompute::BypassOotNetwork(u64 program_id, u64 native_key) {
         .dst_y1 = height,
         .src_x0 = 0,
         .src_y0 = 0,
-        .src_x1 = static_cast<s32>(source.width),
+        .src_x1 = static_cast<s32>(input->Width()),
         .src_y1 = static_cast<s32>(source.height),
     };
     const bool copied = rasterizer->AccelerateSurfaceCopy(source, destination, config);
