@@ -1252,6 +1252,10 @@ private:
     /// Whether a write-back still waiting writes to [cpu_addr, cpu_addr + size): its GPU data
     /// is not in guest memory yet.
     [[nodiscard]] bool WritebackPendingOver(DAddr cpu_addr, u64 size) const;
+    /// The write-back won't land. Its pages' count and read traps go now: the pages can lose their
+    /// device address before the GPU is done with the copy. A count taken off then is lost, and
+    /// traps still noted there would keep the next image's from being set.
+    void CancelOverlapDownload(AsyncOverlapDownload& download);
     void CancelAsyncOverlapDownloads(DAddr cpu_addr, u64 size);
     /// The guest wrote [cpu_addr, cpu_addr + size): waiting write-backs keep those bytes (they
     /// are newer) and still land the rest; one written all over is cancelled.

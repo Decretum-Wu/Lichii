@@ -80,6 +80,7 @@ add_executable(tests
     core/general_channel.cpp
     core/hle_reply_address.cpp
     core/home_menu.cpp
+    core/vsync_manager.cpp
     core/window_system.cpp
     core/applet_system_data.cpp
     core/applet_window_replies.cpp
@@ -133,9 +134,11 @@ add_executable(tests
     audio_core/nx2_input_service.cpp
     audio_core/audio_in.cpp
     audio_core/mix_buffer_index.cpp
+    audio_core/mix_buffer_bounds.cpp
     audio_core/suspended_renderer.cpp
     audio_core/sysmix_sink.cpp
     audio_core/renderer_stalled_stream.cpp
+    audio_core/performance_history.cpp
     audio_core/sysmix_test_context.h
     video_core/ampere_starfox_test10.cpp
     video_core/ampere_yoshi_title.cpp
@@ -148,9 +151,11 @@ add_executable(tests
     video_core/join_whole_copy.cpp
     video_core/padded_square.cpp
     audio_core/command_generator_bounds.cpp
+    audio_core/effect_counts.cpp
     audio_core/batch_decoder.cpp
     audio_core/memory_pool_contains.cpp
     audio_core/adpcm_decode.cpp
+    audio_core/renderer_open.cpp
     audio_core/renderer_revision.cpp
     audio_core/edge_matrix.cpp
     audio_core/mix_update_bounds.cpp
@@ -344,6 +349,7 @@ add_executable(tests
     hid_core/emulated_controller_devices.cpp
     hid_core/gesture_sampling.cpp
     hid_core/emulated_controller_overlay.cpp
+    hid_core/lent_memory.cpp
     hid_core/joycon2_pair.cpp
     hid_core/joycon2_single.cpp
     hid_core/jcms.cpp
@@ -352,6 +358,7 @@ add_executable(tests
     hid_core/npad_system_ext_style.cpp
     hid_core/second_button_binding.cpp
     hid_core/sensor_info.cpp
+    hid_core/seven_six_axis.cpp
     hid_core/joycon2link_reconnect_replay.cpp
     common/flat_allocator.cpp
     common/paged_scalar.cpp
@@ -415,6 +422,7 @@ add_executable(tests
     video_core/native_qmd.cpp
     video_core/fast_draw.cpp
     video_core/inline_upload_state.cpp
+    video_core/gpu_channel_list.cpp
     video_core/gpu_command_safety.cpp
     video_core/syncpoint_actions.cpp
     video_core/syncpoint_invalid_ids.cpp
@@ -475,6 +483,7 @@ add_executable(tests
     common/range_map.cpp
     common/ring_buffer.cpp
     common/scratch_buffer.cpp
+    common/signal_stack.cpp
     common/slot_vector.cpp
     common/sparse_large_vector.cpp
     common/unique_function.cpp

@@ -169,6 +169,9 @@ struct TestRuntime {
         uploaded.push_back(image.gpu_addr);
     }
     void InsertUploadMemoryBarrier() {}
+    bool CanAccelerateImageUploadLayers(const TestImage&) const {
+        return true;
+    }
     // UploadLayers uploads only with this (the CompactLayers path).
     void AccelerateImageUploadLayers(TestImage&, const TestAsyncBuffer&,
                                      std::span<const VideoCommon::SwizzleParameters>,
@@ -1069,6 +1072,10 @@ struct RemapRasterizer final : NullRasterizer {
     }
     void UnmapMemory(DAddr addr, u64 size) override {
         cache.UnmapMemory(gpu, addr, size);
+    }
+    void InvalidateRegion(DAddr addr, u64 size, VideoCommon::CacheType) override {
+        std::scoped_lock lock{cache.mutex};
+        cache.WriteMemory(addr, size);
     }
     Cache& cache;
     Tegra::GPU& gpu;
@@ -3057,6 +3064,108 @@ TEST_CASE("Without memory for staging, an overlapped image goes without its writ
         CHECK(Access::WaitingWritebacks(cache) == 0);
         CHECK(Access::ImagesIn(cache, 0x10000, GuestSize) == 2);
     }
+}
+
+// The game frees a texture's memory while its write-back waits for the GPU. The device address goes
+// to other memory next, whose pages have to trap the CPU's writes as any watched page does.
+TEST_CASE("A write-back cancelled by an unmap leaves no count on its device pages",
+          "[video_core][texture_cache][collector_writeback]") {
+    const u64 program_id = Settings::GetCurrentProgramID();
+    const bool ampere = Tegra::g_nx2_ampere.load();
+    SCOPE_EXIT {
+        Settings::SetCurrentProgramID(program_id);
+        Tegra::g_nx2_ampere = ampere;
+    };
+    Settings::SetCurrentProgramID(VideoCommon::WritebackSwitches::KirbyForgottenLandNs2eProgramId);
+    Tegra::g_nx2_ampere = true;
+    Fixture f;
+    auto& cache = *f.cache;
+    f.runtime.allow_finish = true;
+    f.runtime.separate_downloads = true;
+    RemapRasterizer rasterizer{cache, f.gpu};
+    f.memory->BindRasterizer(&rasterizer);
+    f.device.BindInterface(&rasterizer);
+    SCOPE_EXIT {
+        if (f.memory) {
+            f.memory->BindRasterizer(&f.rasterizer);
+        }
+        f.device.BindInterface(&f.rasterizer);
+    };
+    constexpr GPUVAddr gpu_addr = 0x100000;
+    constexpr DAddr device_addr = 0x10000;
+    constexpr VAddr first_memory = 0x10000;
+    constexpr VAddr second_memory = 0x30000;
+    constexpr size_t map_size = 0x10000;
+    constexpr size_t guest_size = 0x4000;
+    const auto cached = [&](VAddr address) {
+        return f.process->GetPageTable().GetImpl().entries[address >> 12].Type() ==
+               Common::PageType::RasterizerCachedMemory;
+    };
+    const auto land = [&] {
+        f.runtime.completed_tick = f.runtime.current_tick;
+        Access::PollWritebacks(cache);
+        REQUIRE(Access::WaitingWritebacks(cache) == 0);
+    };
+
+    const auto id = Access::Insert(cache, MakeInfo(), gpu_addr, device_addr);
+    Access::WriteGpu(cache, id,
+                     std::vector<u8>(Access::Image(cache, id).unswizzled_size_bytes, 0xA1));
+    Access::Image(cache, id).flags |= VideoCommon::ImageFlagBits::BadOverlap;
+    Access::CollectOutOfMemory(cache);
+    REQUIRE(Access::WaitingWritebacks(cache) == 1);
+    REQUIRE(cached(first_memory));
+    REQUIRE_FALSE(Access::WouldArm(cache, device_addr));
+
+    const bool lands_before_reuse = GENERATE(true, false);
+    CAPTURE(lands_before_reuse);
+    bool reuse = true;
+    SECTION("Unmapped from the GPU, then from the device") {
+        f.memory->Unmap(gpu_addr, map_size);
+        f.device.Unmap(device_addr, map_size);
+    }
+    SECTION("Only the texture cache hears of the unmap") {
+        cache.UnmapMemory(f.gpu, device_addr, map_size);
+        f.device.Unmap(device_addr, map_size);
+    }
+    SECTION("Unmapped from the device while the GPU still maps it") {
+        f.device.Unmap(device_addr, map_size);
+    }
+    SECTION("Unmapped from the GPU alone") {
+        f.memory->Unmap(gpu_addr, map_size);
+        CHECK_FALSE(cached(first_memory));
+        reuse = false;
+    }
+    SECTION("Written over whole by the CPU") {
+        cache.WriteMemory(device_addr, guest_size);
+        CHECK_FALSE(cached(first_memory));
+        reuse = false;
+    }
+    SECTION("Its address space is gone when it lands") {
+        f.memory.reset();
+        land();
+        CHECK_FALSE(cached(first_memory));
+        reuse = false;
+    }
+    CHECK(Access::WouldArm(cache, device_addr));
+
+    if (lands_before_reuse) {
+        land();
+    }
+    const VAddr memory = reuse ? second_memory : first_memory;
+    if (reuse) {
+        f.device.Map(device_addr, second_memory, map_size, f.asid);
+    }
+    REQUIRE_FALSE(cached(memory));
+    f.device.UpdatePagesCachedCount(device_addr, guest_size, 1);
+    CHECK(cached(memory));
+    CHECK(cached(memory + guest_size - 1));
+    if (!lands_before_reuse) {
+        land();
+        CHECK(cached(memory));
+    }
+    f.device.UpdatePagesCachedCount(device_addr, guest_size, -1);
+    CHECK_FALSE(cached(memory));
+    CHECK(f.runtime.reserved_downloads == 0);
 }
 
 TEST_CASE("Without memory for a download's helper, the collector keeps what it can't write back",

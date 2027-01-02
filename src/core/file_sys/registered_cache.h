@@ -195,10 +195,6 @@ public:
     InstallResult InstallEntry(const NCA& nca, TitleType type, bool overwrite_if_exists = false,
                                const VfsCopyFunction& copy = &VfsRawCopy);
 
-    InstallResult InstallEntry(const NCA& nca, const CNMTHeader& base_header,
-                               const ContentRecord& base_record, bool overwrite_if_exists = false,
-                               const VfsCopyFunction& copy = &VfsRawCopy);
-
     // Removes an existing entry based on title id
     bool RemoveExistingEntry(u64 title_id) const;
     bool Delete(const NcaID& id) const;
@@ -221,6 +217,9 @@ private:
     InstallResult RawInstallNCA(const NCA& nca, const VfsCopyFunction& copy,
                                 bool overwrite_if_exists, std::optional<NcaID> override_id = {});
     bool RawInstallMeta(const CNMT& cnmt);
+    // Records a patch for another program of a multiprogram application, once it is installed.
+    bool RawInstallSubPatchMeta(u64 title_id, const CNMTHeader& base_header,
+                                const ContentRecord& base_record);
     bool CollectMetaContentIds(u64 title_id, const NcaID& id, std::vector<NcaID>& out) const;
 
     VirtualDir dir;
