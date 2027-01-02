@@ -736,6 +736,7 @@ RasterizerVulkan::RasterizerVulkan(Core::Frontend::EmuWindow& emu_window_, Tegra
         set_regs(MAXWELL3D_REG_INDEX(alpha_test_func), 1);
         set_regs(MAXWELL3D_REG_INDEX(alpha_test_ref), 1);
         set_regs(MAXWELL3D_REG_INDEX(mandated_early_z), 1);
+        set_regs(MAXWELL3D_REG_INDEX(post_z_pixel_imask), 1);
         set_regs(MAXWELL3D_REG_INDEX(zeta_enable), 1);
         set_regs(MAXWELL3D_REG_INDEX(zeta.format), 1);
         set_regs(MAXWELL3D_REG_INDEX(window_origin), 1);
@@ -4004,10 +4005,9 @@ void RasterizerVulkan::PlayUnlentDispatch(UnlentDispatch& dispatch) {
         texture_cache.ForgetBufferContents(device_addr, size);
     }
     auto& slots = buffer_cache_runtime.Nx2Slots();
-    if (dispatch.list_slot && !slots.Held(*dispatch.list_slot)) {
-        split.NoteUnlentSlotUnheld();
-        return;
-    }
+    // The list slot may have no hold left: the back drops them as it runs, ahead of this packet
+    // (Nx2NoteInlineQmdGrid). Its words are still the dispatch's, as the next snapshot into it is
+    // played after this.
     texture_cache_runtime.EndDepthFeedback();
     ComputePipeline* const pipeline = dispatch.pipeline;
     const bool direct = !dispatch.indirect && !dispatch.list_slot;

@@ -15,6 +15,7 @@
 #include <thread>
 #include <vector>
 
+#include <catch2/catch_template_test_macros.hpp>
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/generators/catch_generators.hpp>
 
@@ -36,9 +37,11 @@
 #include "core/file_sys/fssystem/fssystem_compressed_storage.h"
 #include "core/file_sys/fssystem/fssystem_compression_configuration.h"
 #include "core/file_sys/fssystem/fssystem_crypto_configuration.h"
+#include "core/file_sys/fssystem/fssystem_indirect_storage.h"
 #include "core/file_sys/fssystem/fssystem_integrity_verification_storage.h"
 #include "core/file_sys/fssystem/fssystem_nca_file_system_driver.h"
 #include "core/file_sys/fssystem/fssystem_nca_header.h"
+#include "core/file_sys/fssystem/fssystem_sparse_storage.h"
 #include "core/file_sys/fssystem/fssystem_switch_storage.h"
 #include "core/file_sys/vfs/vfs_concat.h"
 #include "core/file_sys/vfs/vfs_offset.h"
@@ -720,6 +723,70 @@ TEST_CASE("IStorage reads a large AES-CTR-EX storage as one read did", "[core][f
     CheckServiceRead(fixture, base, 0, 0x300123, 0x100);
     CheckServiceRead(fixture, base, 0x100000, 0x300000, 0x100, false);
     CheckServiceRead(fixture, base, 0, 0x400000, 0x100, false);
+}
+
+namespace {
+
+// [0, 0x200000) from the base, [0x200000, 0x210000) from the patch data, then the base again.
+template <typename T>
+std::shared_ptr<T> MakePatchedStorage(VirtualFile base, VirtualFile patch, s64 end) {
+    const std::array<std::array<s64, 3>, 3> layout{{
+        {0, 0, 0},
+        {0x200000, 0, 1},
+        {0x210000, 0x210000, 0},
+    }};
+    std::vector<u8> nodes(IndirectStorage::NodeSize);
+    PutBytes(nodes, 0, BucketTree::NodeHeader{0, 1, end});
+    PutBytes(nodes, sizeof(BucketTree::NodeHeader), s64{0});
+    std::vector<u8> entries(IndirectStorage::NodeSize);
+    PutBytes(entries, 0, BucketTree::NodeHeader{0, static_cast<s32>(layout.size()), end});
+    for (size_t i = 0; i < layout.size(); ++i) {
+        IndirectStorage::Entry entry{};
+        entry.SetVirtualOffset(layout[i][0]);
+        entry.SetPhysicalOffset(layout[i][1]);
+        entry.storage_index = static_cast<s32>(layout[i][2]);
+        PutBytes(entries, sizeof(BucketTree::NodeHeader) + i * sizeof(entry), entry);
+    }
+    auto storage = std::make_shared<T>();
+    REQUIRE(storage->Initialize(MakeBytesFile(nodes), MakeBytesFile(entries),
+                                static_cast<s32>(layout.size())) == ResultSuccess);
+    storage->SetStorage(0, std::move(base));
+    storage->SetStorage(1, std::move(patch));
+    return storage;
+}
+
+} // Anonymous namespace
+
+TEMPLATE_TEST_CASE("IStorage reads a patched storage in one read", "[core][fs][ipc]",
+                   IndirectStorage, SparseStorage) {
+    StorageFixture fixture;
+    constexpr s64 End = 0x300000;
+    const size_t base_size = GENERATE(size_t{End}, size_t{0x280000}, size_t{0});
+    const size_t patch_size = GENERATE(size_t{0x10000}, size_t{0x8000});
+    CAPTURE(base_size, patch_size);
+    const auto storage = MakePatchedStorage<TestType>(MakeBytesFile(Pattern(base_size, 3)),
+                                                      MakeBytesFile(Pattern(patch_size, 9)), End);
+    REQUIRE(storage->GetSize() == End);
+    for (const auto& [offset, length] : std::array<std::pair<s64, s64>, 5>{{
+             {0, End},
+             {3, End - 3},
+             {0x1F0001, 0x30000},
+             {0x100000, End},
+             {End + 1, 0x200000},
+         }}) {
+        CheckServiceRead(fixture, storage, offset, length, 0x100, false, false);
+        const auto plan = storage->DescribeReadPastEnd(static_cast<size_t>(offset),
+                                                       static_cast<size_t>(length));
+        CHECK_FALSE(plan.chunkable);
+        if (offset + length > End) {
+            std::vector<u8> buffer(static_cast<size_t>(length), 0xA5);
+            CHECK(plan.action == VfsFile::ReadPastEnd::Action::NoWrite);
+            CHECK(plan.count == storage->Read(buffer.data(), buffer.size(),
+                                              static_cast<size_t>(offset)));
+            CHECK(std::all_of(buffer.begin(), buffer.end(),
+                              [](u8 value) { return value == 0xA5; }));
+        }
+    }
 }
 
 TEST_CASE("IStorage chunking benchmark", "[.bench]") {

@@ -48,9 +48,17 @@ struct Delta;
 
 namespace Vulkan {
 
+inline u32 SampleShadingPercent(const Shader::Info& fragment, u32 requested) {
+    return fragment.uses_sample_mask ? 0U : requested;
+}
+
 struct GraphicsPipelineCacheKey {
     std::array<u64, 6> unique_hashes;
     FixedPipelineState state;
+
+    void SetPostDepthCoverage(bool reads_mask, u32 post_z_pixel_imask) {
+        state.post_depth_coverage.Assign(reads_mask ? post_z_pixel_imask & 1U : 0U);
+    }
 
     size_t Hash() const noexcept;
 
@@ -450,6 +458,16 @@ public:
         depth_feedback = feedback;
     }
 
+    /// Whether the SPIR-V of every stage was kept after the build: compressing it can fail.
+    [[nodiscard]] bool KeptEveryStage() const noexcept {
+        for (size_t stage = 0; stage < NUM_STAGES; ++stage) {
+            if (stages_present[stage] && kept_spirv[stage].empty()) {
+                return false;
+            }
+        }
+        return true;
+    }
+
     /// Moves out the SPIR-V kept after the build, with the stage infos: for a built pipeline being
     /// evicted
     [[nodiscard]] KeptGraphicsStages TakeKeptStages();
@@ -634,6 +652,9 @@ private:
     void RecordBinding(const PreparedBinding& binding, const DescriptorUpdateEntry* descriptor_data);
 
     void MakePipeline(VkRenderPass render_pass, Common::ThreadWorker* fragment_workers);
+
+    /// Frees what a failed build had made. Only at the end of the build, before it counts as built.
+    void ReleaseFailedBuild() noexcept;
 
     void Validate();
 

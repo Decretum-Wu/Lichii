@@ -20,7 +20,12 @@ IStorage::ReadPastEnd SparseStorage::DescribeReadPastEnd(size_t offset, size_t l
         }
         return {};
     }
-    return IndirectStorage::DescribeReadPastEnd(offset, length);
+    ReadPastEnd plan = IndirectStorage::DescribeReadPastEnd(offset, length);
+    if (plan.action == ReadPastEnd::Action::NoWrite) {
+        // Read counts a refused range in full here.
+        plan.count = length;
+    }
+    return plan;
 }
 
 size_t SparseStorage::Read(u8* buffer, size_t size, size_t offset) const {
