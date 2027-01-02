@@ -44,7 +44,6 @@
 #include "video_core/renderer_metal/metal_coverage.h"
 #include "video_core/renderer_metal/metal_device.h"
 #include "video_core/renderer_metal/metal_formats.h"
-#include "video_core/renderer_metal/metal_frame_gen.h"
 #include "video_core/renderer_metal/metal_post_process.h"
 #include "video_core/renderer_metal/metal_present.h"
 #include "video_core/renderer_metal/metal_rasterizer.h"
@@ -375,27 +374,6 @@ std::string DescribeFrames(void* const* frames, int count) {
     return text;
 }
 
-/// What the process printed last, on one line (iOS: the end of console.txt; nothing where the
-/// console isn't captured). Metal names the descriptor or call it rejects there, then aborts.
-std::string ConsoleTail() {
-    static constexpr size_t MaxBytes = 2048;
-    std::string text = Common::ConsoleCaptureTail(2 * MaxBytes);
-    if (const size_t assertion = text.rfind("failed assertion"); assertion != std::string::npos) {
-        // From the assertion's own line on, without the log lines before it.
-        const size_t line = text.rfind('\n', assertion);
-        text.erase(0, line != std::string::npos ? line + 1 : 0);
-        text.resize((std::min)(text.size(), MaxBytes));
-    } else if (text.size() > MaxBytes) {
-        text.erase(0, text.size() - MaxBytes);
-    }
-    for (char& character : text) {
-        if (static_cast<unsigned char>(character) < 0x20 || character == 0x7f) {
-            character = ' ';
-        }
-    }
-    return text.empty() ? "nothing captured" : text;
-}
-
 struct sigaction previous_abort {};
 NSUncaughtExceptionHandler* previous_exception_handler = nullptr;
 
@@ -407,9 +385,8 @@ void OnAbort(int, siginfo_t*, void*) {
         void* frames[32];
         const int count = backtrace(frames, 32);
         LOG_CRITICAL(Render_Metal,
-                     "Process aborted (SIGABRT) on thread \"{}\"; frames: {}; the end of "
-                     "console.txt, where Metal prints its reason first: {}",
-                     thread_name, DescribeFrames(frames, count), ConsoleTail());
+                     "Process aborted (SIGABRT) on thread \"{}\"; frames: {}",
+                     thread_name, DescribeFrames(frames, count));
     }
     // The abort goes on as it would have without this handler.
     sigaction(SIGABRT, &previous_abort, nullptr);
@@ -428,9 +405,9 @@ void OnUncaughtException(NSException* exception) {
     const char* const name = exception.name.UTF8String;
     const char* const reason = exception.reason.UTF8String;
     LOG_CRITICAL(Render_Metal,
-                 "Uncaught Objective-C exception {}: {}; frames: {}; the end of console.txt: {}",
+                 "Uncaught Objective-C exception {}: {}; frames: {}",
                  name != nullptr ? name : "?", reason != nullptr ? reason : "no reason",
-                 DescribeFrames(frames, count), ConsoleTail());
+                 DescribeFrames(frames, count));
     if (previous_exception_handler != nullptr) {
         previous_exception_handler(exception);
     }
@@ -486,26 +463,6 @@ struct RendererMetal::Impl {
                     u32 target_format, const Layout::FramebufferLayout& layout,
                     bool apply_filters);
 
-#ifdef HAS_LSFG
-    /// Frame generation (FSR 3 or MetalFX): the layers drawn into a texture of our own, the
-    /// generated frames and then the real one blitted to drawables, each held for its share of
-    /// the real frame interval (Vulkan's Composite and present thread). Whether a real frame was
-    /// drawn.
-    bool CompositeGenerated(std::span<const Tegra::FramebufferConfig> framebuffers,
-                            id<CAMetalDrawable> drawable,
-                            const Layout::FramebufferLayout& layout);
-
-    /// `texture` into `drawable` and presented on its own command buffer, after the previous
-    /// drawable has been shown `hold_seconds`.
-    void PresentTexture(TextureHandle texture, id<CAMetalDrawable> drawable,
-                        const Layout::FramebufferLayout& layout, f64 hold_seconds, bool guest);
-
-    FrameGen frame_gen{device, scheduler};
-    Object compose;
-    std::array<u32, 2> compose_size{};
-    bool refresh_published{};
-    u64 generated_since_report{};
-#endif
 
     /// Vulkan's RenderAppletCaptureLayer: the LastFrame layer stack drawn into the capture texture
     /// (1280x720 RGBA8) each frame, for GetAppletCaptureBuffer.
@@ -783,21 +740,9 @@ bool RendererMetal::Impl::DrawLayers(std::span<const Tegra::FramebufferConfig> f
         }
         const s32 src_width = std::abs(src_rect[2] - src_rect[0]);
         const s32 src_height = std::abs(src_rect[3] - src_rect[1]);
-        const char* const probed_upscaler =
-            VideoCore::Probe::scene_upscaler.load(std::memory_order_relaxed);
-        const bool has_scene_temporal =
-            probed_upscaler != nullptr &&
-            (std::string_view{probed_upscaler}.starts_with("Metal") ||
-             std::string_view{probed_upscaler}.starts_with("FSR") ||
-             std::string_view{probed_upscaler} == "DLSS");
-        const bool auto_spatial =
-            filter == Settings::ScalingFilter::ScaleForce &&
-            Settings::values.upscaler.GetValue() == Settings::Upscaler::MetalFx &&
-            !has_scene_temporal && src_width > 0 && src_height > 0 &&
-            screen_width > src_width && screen_height > src_height;
         bool spatial_upscaled = false;
         if (!drawn && apply_filters && !already_upscaled && !is_applet &&
-            (filter == Settings::ScalingFilter::MetalFxSpatial || auto_spatial)) {
+            filter == Settings::ScalingFilter::MetalFxSpatial) {
             const u32 out_width = screen.right - screen.left;
             const u32 out_height = screen.bottom - screen.top;
             const bool full_target = target.texture != nullptr && target.level == 0 &&
@@ -848,120 +793,6 @@ bool RendererMetal::Impl::DrawLayers(std::span<const Tegra::FramebufferConfig> f
     return drawn;
 }
 
-#ifdef HAS_LSFG
-void RendererMetal::Impl::PresentTexture(TextureHandle texture, id<CAMetalDrawable> drawable,
-                                         const Layout::FramebufferLayout& layout,
-                                         f64 hold_seconds, bool guest) {
-    const id<MTLTexture> dst_tex = drawable.texture;
-    const u32 dst_w = dst_tex != nil ? static_cast<u32>(dst_tex.width) : layout.width;
-    const u32 dst_h = dst_tex != nil ? static_cast<u32>(dst_tex.height) : layout.height;
-    scheduler.Blit(BlitPass{
-        .src = texture,
-        .src_rect = {0, 0, static_cast<s32>(layout.width), static_cast<s32>(layout.height)},
-        .dst = {.texture = (__bridge void*)dst_tex},
-        .dst_format = DrawableFormat(),
-        .dst_rect = {0, 0, static_cast<s32>(dst_w), static_cast<s32>(dst_h)},
-        .dst_width = dst_w,
-        .dst_height = dst_h,
-        .linear = dst_w != layout.width || dst_h != layout.height,
-        .keep_dst = false,
-    });
-    const id<MTLCommandBuffer> command_buffer =
-        (__bridge id<MTLCommandBuffer>)scheduler.CommandBuffer(true);
-    {
-        std::scoped_lock lock{swapchain_pacing_mutex};
-        swapchain.PresentHeld(command_buffer, drawable, hold_seconds);
-    }
-    scheduler.NotePresent(guest);
-    // Each present on a command buffer of its own: the hold counts from the one before.
-    scheduler.Flush(CommitReason::Present);
-    presented.fetch_add(1, std::memory_order_relaxed);
-}
-
-bool RendererMetal::Impl::CompositeGenerated(std::span<const Tegra::FramebufferConfig> framebuffers,
-                                             id<CAMetalDrawable> drawable,
-                                             const Layout::FramebufferLayout& layout) {
-    const std::array<u32, 2> size{layout.width, layout.height};
-    if (!compose || compose_size != size) {
-        scheduler.Finish();
-        compose = CreateTexture(device, {.kind = TextureKind::e2D,
-                                         .format = DrawableFormat(),
-                                         .width = size[0],
-                                         .height = size[1],
-                                         .render_target = true,
-                                         .pixel_format_view = false});
-        compose_size = size;
-    }
-    if (!compose) {
-        return false;
-    }
-    const Attachment target{.texture = compose.Get()};
-    const bool drawn = DrawLayers(framebuffers, target, DrawableFormat(), layout, true);
-    if (!drawn) {
-        ClearAttachment(target, layout.width, layout.height, {0.06, 0.09, 0.22, 1.0});
-    }
-    if (!refresh_published) {
-        refresh_published = true;
-        f64 refresh_ns = 0.0;
-        {
-            std::scoped_lock lock{swapchain_pacing_mutex};
-            refresh_ns = swapchain.DisplayRefreshNs();
-        }
-        if (refresh_ns > 0.0) {
-            // The pacer follows the display: no more frames than it shows.
-            VideoCommon::Nx2Perf::g_display_refresh_ns.store(static_cast<long long>(refresh_ns),
-                                                            std::memory_order_relaxed);
-        }
-    }
-    std::array<u32, 2> guest_size{};
-    if (!framebuffers.empty()) {
-        const auto& guest = framebuffers.front();
-        const bool cropped = !guest.crop_rect.IsEmpty();
-        guest_size = {cropped ? static_cast<u32>(guest.crop_rect.GetWidth()) : guest.width,
-                      cropped ? static_cast<u32>(guest.crop_rect.GetHeight()) : guest.height};
-    }
-    const size_t count =
-        frame_gen.Process(compose.Get(), size, DrawableFormat(), guest_size);
-    // Each generated frame gets an equal share of the real frame interval before the next
-    // present (zortos293/Lichii#783).
-    const f64 spacing = static_cast<f64>((std::min)(frame_gen.FrameInterval(), 0.1f)) /
-                        static_cast<f64>(count + 1);
-    id<CAMetalDrawable> next = drawable;
-    f64 hold = 0.0;
-    for (size_t generation = 0; generation < count; ++generation) {
-        bool presented_gen = false;
-        @autoreleasepool {
-            const TextureHandle generated = frame_gen.Generate(generation);
-            if (generated != nullptr) {
-                if (next == nil) {
-                    next = swapchain.NextDrawable(layout.width, layout.height);
-                }
-                if (next != nil) {
-                    PresentTexture(generated, next, layout, hold, false);
-                    next = nil;
-                    ++generated_since_report;
-                    hold = spacing;
-                    presented_gen = true;
-                }
-            }
-        }
-        if (!presented_gen) {
-            break;
-        }
-    }
-    @autoreleasepool {
-        if (next == nil) {
-            next = swapchain.NextDrawable(layout.width, layout.height);
-        }
-        if (next != nil) {
-            PresentTexture(compose.Get(), next, layout, hold, drawn);
-        } else {
-            skipped.fetch_add(1, std::memory_order_relaxed);
-        }
-    }
-    return drawn;
-}
-#endif
 
 void RendererMetal::Impl::NoteDrawableWait(u64 waited_ns) noexcept {
     drawable_wait_ns.fetch_add(waited_ns, std::memory_order_relaxed);
@@ -1076,7 +907,7 @@ void RendererMetal::Impl::RunAsyncPresentWorker() {
                     pass_color0.texture = dst_tex;
                     reusable_pass.renderTargetWidth = dst_w;
                     reusable_pass.renderTargetHeight = dst_h;
-                    const id<MTLRenderCommandEncoder> __unsafe_unretained enc =
+                    const id<MTLRenderCommandEncoder> enc =
                         [cb renderCommandEncoderWithDescriptor:reusable_pass];
                     pass_color0.texture = nil;
                     if (enc != nil) {
@@ -1256,13 +1087,7 @@ void RendererMetal::Composite(std::span<const Tegra::FramebufferConfig> framebuf
             const u32 game_height =
                 cropped ? static_cast<u32>(guest.crop_rect.GetHeight()) : guest.height;
         }
-        const bool want_frame_gen =
-#ifdef HAS_LSFG
-            FrameGen::Wanted();
-#else
-            false;
-#endif
-        if (!want_frame_gen && AsyncPresentEnabled() &&
+        if (AsyncPresentEnabled() &&
             impl->SubmitAsyncPresent(framebuffers, layout)) {
             // Composite rendered into the handoff ring; MetalPresent handles nextDrawable/present.
         } else {
@@ -1282,11 +1107,6 @@ void RendererMetal::Composite(std::span<const Tegra::FramebufferConfig> framebuf
                 impl->NoteDrawableWait(waited);
             }
             if (drawable != nil) {
-#ifdef HAS_LSFG
-                if (want_frame_gen) {
-                    impl->CompositeGenerated(framebuffers, drawable, layout);
-                } else
-#endif
                 {
                     const id<MTLTexture> dst_tex = drawable.texture;
                     const u32 dst_w =
@@ -1384,23 +1204,12 @@ void RendererMetal::Composite(std::span<const Tegra::FramebufferConfig> framebuf
         if (const std::string coverage = Coverage::TakeLine(); !coverage.empty()) {
             LOG_INFO(Render_Metal, "Perf Metal coverage: {}", coverage);
         }
-#ifdef HAS_LSFG
-        if (const u64 generated = std::exchange(impl->generated_since_report, u64{0});
-            generated != 0) {
-            LOG_INFO(Render_Metal, "Perf Metal frame generation: {} generated frames in {} s ({})",
-                     generated, 10, impl->frame_gen.LastMaker());
-        }
-#endif
         if (const auto mesh = impl->rasterizer.TakeMeshCounts();
             mesh.native_draws + mesh.emulated_draws != 0) {
             LOG_INFO(Render_Metal,
                      "Perf Metal mesh: {} draws with mesh functions ({} with a task count the GPU "
                      "wrote, {} from indirect records), {} through the compute emulation",
                      mesh.native_draws, mesh.from_gpu, mesh.indirect, mesh.emulated_draws);
-        }
-        if (const std::string deadlines = Common::FrameDeadline::TakeStatusText();
-            !deadlines.empty()) {
-            LOG_INFO(Render_Metal, "Perf Metal threads{}", deadlines);
         }
         if (const std::string builds = impl->rasterizer.Pipelines().TakeBuildLine();
             !builds.empty()) {

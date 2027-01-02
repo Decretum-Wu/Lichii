@@ -30,6 +30,7 @@
 #include "video_core/gpu_wait_site.h"
 #include "video_core/nx2_debug_control.h"
 #include "video_core/nx2_perf.h"
+#include "video_core/renderer_metal/metal_host_shims.h"
 #include "video_core/renderer_metal/metal_bridge.h"
 #include "video_core/renderer_metal/metal_coverage.h"
 #include "video_core/renderer_metal/metal_device.h"
@@ -2666,10 +2667,11 @@ struct Scheduler::Impl {
     }
 
     id<MTLCommandBuffer> NewCommandBuffer(NSString* label) {
-        // EDEN_NX2_METAL_ENCODER_STATUS=0: no per-encoder status in command buffer errors.
+        // EDEN_NX2_METAL_ENCODER_STATUS=1: per-encoder status in command buffer errors. Off by
+        // default: in a macOS virtual machine it adds a blit pass for every encoder.
         static const bool encoder_status = [] {
             const char* const value = std::getenv("EDEN_NX2_METAL_ENCODER_STATUS");
-            return value == nullptr || value[0] != '0';
+            return value != nullptr && value[0] == '1';
         }();
         id<MTLCommandBuffer> buffer = nil;
         if (recorder != nullptr) {

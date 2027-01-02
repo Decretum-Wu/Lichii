@@ -282,15 +282,9 @@ bool IsConverted(const Device& device, PixelFormat format) {
     if (VideoCore::Surface::IsPixelFormatBCn(format)) {
         return !device.SupportsBCTextures();
     }
-    if (VideoCommon::IsEtcFormat(format)) {
-        // Apple GPUs read ETC2 and EAC; Intel and AMD Macs don't (decoded on the CPU,
-        // VideoCommon::DecodeEtc). EDEN_NX2_METAL_ETC=cpu decodes them on any GPU.
-        const char* const value = std::getenv("EDEN_NX2_METAL_ETC");
-        return device.AppleFamily() == 0 || (value != nullptr && std::strcmp(value, "cpu") == 0);
-    }
-    // Metal has no 96-bit and no 8-bit 4:4 format.
-    if (VideoCommon::IsExpandedFormat(format)) {
-        return FormatsExpanded();
+    if (VideoCore::Surface::IsPixelFormatETC2(format)) {
+        // Apple GPUs read ETC2 and EAC; Intel and AMD Macs don't.
+        return device.AppleFamily() == 0;
     }
     return false;
 }
@@ -306,8 +300,7 @@ FormatFallback FallbackOf(const Device& device, PixelFormat format) {
         return FormatFallback::Stand_in;
     }
     if (IsConverted(device, format)) {
-        return VideoCommon::IsExpandedFormat(format) ? FormatFallback::Expanded
-                                                     : FormatFallback::Decoded;
+        return FormatFallback::Decoded;
     }
     switch (format) {
     case PixelFormat::X8_D24_UNORM:

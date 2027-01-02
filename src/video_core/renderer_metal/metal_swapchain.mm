@@ -10,6 +10,7 @@
 #include "common/logging.h"
 #include "common/settings.h"
 #include "video_core/nx2_perf.h"
+#include "video_core/renderer_metal/metal_host_shims.h"
 #include "video_core/renderer_metal/metal_device.h"
 #include "video_core/renderer_metal/metal_swapchain.h"
 #include "video_core/renderer_metal/metal_switches.h"
