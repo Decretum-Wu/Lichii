@@ -219,11 +219,23 @@ auto StagingBufferPool::WithRegionFree(F&& f) const {
 }
 
 std::optional<StagingBufferRef> StagingBufferPool::GetStreamBuffer(size_t size) {
-    std::optional<size_t> offset = stream_ring.TryAllocateFast(size);
-    if (!offset) [[unlikely]] {
-        offset = WithRegionFree(
-            [&](const auto& is_free) { return stream_ring.Allocate(size, Now(), is_free); });
+    size_t fast_offset{};
+    u64 fast_epoch{};
+    if (stream_ring.TryAllocateFastWithEpoch(size, fast_offset, fast_epoch)) [[likely]] {
+        return StagingBufferRef{
+            .buffer = *stream_buffer,
+            .device_address = stream_buffer_address,
+            .offset = static_cast<VkDeviceSize>(fast_offset),
+            .mapped_span = stream_pointer.subspan(fast_offset, size),
+            .usage{},
+            .log2_level{},
+            .index{},
+            .stream_epoch0 = fast_epoch,
+            .stream_epoch1 = fast_epoch,
+        };
     }
+    std::optional<size_t> offset = WithRegionFree(
+        [&](const auto& is_free) { return stream_ring.Allocate(size, Now(), is_free); });
     if (!offset) {
         // Avoid waiting for the previous usages to be free
         return GetStagingBuffer(size, MemoryUsage::Upload, false);

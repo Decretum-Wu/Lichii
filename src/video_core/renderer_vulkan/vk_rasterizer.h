@@ -77,10 +77,12 @@ class StateTracker;
 void SetDrawTextureBlend(DrawTextureState& state, const Tegra::Engines::Maxwell3D::Regs& regs,
                          bool integer_target);
 
+class RasterizerVulkan;
+
 class AccelerateDMA : public Tegra::Engines::AccelerateDMAInterface {
 public:
     explicit AccelerateDMA(BufferCache& buffer_cache, TextureCache& texture_cache,
-                           Scheduler& scheduler);
+                           Scheduler& scheduler, RasterizerVulkan* rasterizer = nullptr);
 
     bool BufferCopy(GPUVAddr start_address, GPUVAddr end_address, u64 amount) override;
 
@@ -109,6 +111,7 @@ private:
     BufferCache& buffer_cache;
     TextureCache& texture_cache;
     Scheduler& scheduler;
+    RasterizerVulkan* rasterizer{};
 };
 
 class RasterizerVulkan final : public VideoCore::RasterizerInterface,
@@ -199,6 +202,8 @@ public:
     bool AccelerateSurfaceCopy(const Tegra::Engines::Fermi2D::Surface& src,
                                const Tegra::Engines::Fermi2D::Surface& dst,
                                const Tegra::Engines::Fermi2D::Config& copy_config) override;
+    /// GPUBack: executes BufferClear on the back's buffer cache and posts the render half.
+    bool PostBufferClear(GPUVAddr src_address, u64 amount, u64 byte_size, u32 value, bool fills);
     bool SupportsGameDlssNetwork() const override;
     bool UsesNvidiaDlss() const override;
     bool CanProbeGameDlssOutput() const override {
@@ -437,6 +442,8 @@ private:
                           u32 max_bindings, VertexInputState& state);
     /// Dynamic vertex input states built before, by the registers they were built from.
     VideoCommon::VertexInputCache<VertexInputState> vertex_input_cache;
+    std::shared_ptr<const VertexInputState> last_recorded_vi;
+    u64 last_recorded_vi_epoch{};
     /// The vertex stream strides the vertex input was last recorded with, and the streams its
     /// attributes read: dynamic vertex input pipelines omit binding-stride dynamic state, so
     /// vkCmdSetVertexInputEXT is always the only place the host gets the strides (UpdateVertexInput).
@@ -598,6 +605,10 @@ private:
     bool indirect_reset_enabled{true};
     bool last_repack_dynamic_input{};
     const Tegra::Engines::Maxwell3D* last_repack_engine{};
+    /// Deferred Z-pass counter reset coalesced onto the next UnlentDraw packet (flushed before
+    /// any non-draw packet, query report, channel bind, or lent call).
+    bool pending_zpass_reset{};
+    void FlushPendingZPassReset();
     bool RunDrawDebugHooks(bool is_indexed);
     VideoCommon::OotNetwork::BypassState oot_network_bypass;
     /// Mesh emulation diagnostics with a task program: one draw's distribution arguments.
@@ -726,7 +737,7 @@ private:
 
     void InvalidateCachedWrites(std::span<const std::pair<DAddr, std::size_t>> sequences,
                                 bool constant_buffer_data, bool buffer_half_only,
-                                bool skips_buffers);
+                                bool skips_buffers, bool known_not_gpu_written = false);
     /// The back (EDEN_NX2_RENDER_INVAL_E): whether it applies these writes' buffer half itself.
     /// No range is on a page a shader was registered on, nor a page holding GPU-written buffer
     /// data. A range on an image or query page lends the call, or with
@@ -739,7 +750,8 @@ private:
     bool BackTakesInvalidation(std::span<const std::pair<DAddr, Size>> ranges,
                                VideoCommon::GpuSplit::InvalSite site, VideoCommon::CacheType rest,
                                bool gpu_written = false, bool already_stamped = false,
-                               bool skips_buffers = false);
+                               bool skips_buffers = false,
+                               bool* out_may_be_gpu_written = nullptr);
     /// The back (EDEN_NX2_RENDER_GATHER_E): a gather's uploads into GPU-written buffer data.
     VideoCommon::CommandArena gather_commands;
     /// The back (EDEN_NX2_RENDER_LIST_WORDS_E): whether it records a list word snapshot or owed
@@ -837,7 +849,7 @@ private:
         DAddr page{};
         u32 epoch{};
     };
-    static constexpr size_t CleanInvalTableSize = 128;
+    static constexpr size_t CleanInvalTableSize = 512;
     std::array<CleanInvalEntry, CleanInvalTableSize> clean_inval_table{};
     u32 clean_inval_epoch{1};
     /// GPURender's currently bound channel address space (updated by posted BindChannel).
@@ -851,6 +863,32 @@ private:
     /// Clear zeroes them in guest memory and the buffers over them, the texture cache unlocked.
     std::optional<std::pair<GPUVAddr, u64>> pending_zero_clear;
     std::vector<u8> zero_clear_bytes; ///< Stays all zero: only ever resized.
+    /// GPUBack cache of render/depth targets already played and registered into
+    /// texture_cache.page_filter on GPURender, so FlushRegion does not park GPUBack while
+    /// GPURender is playing packets that only write already-tracked targets.
+    struct BackVerifiedTarget {
+        size_t as_id{~size_t{0}};
+        u64 map_serial{};
+        GPUVAddr gpu_addr{};
+        u32 width{};
+        u32 height{};
+        u32 depth{};
+        u32 format_flags{};
+        u32 tile_mode{};
+        u32 array_pitch{};
+        u32 aa_clip{};
+        u64 pkt{};
+    };
+    static constexpr size_t BackVerifiedTargetSlots = 64;
+    std::array<BackVerifiedTarget, BackVerifiedTargetSlots> back_verified_targets{};
+    u64 back_untracked_image_pkt{};
+    const Tegra::Engines::Maxwell3D* last_rt_engine{};
+    size_t last_rt_as_id{~size_t{0}};
+    u64 last_rt_map_serial{};
+    u64 last_rt_verified_pkt{};
+    std::atomic<u64> render_unlent_failed_count{0};
+    u64 seen_render_unlent_failed_count{0};
+    void NoteBackRenderTargets(u64 pkt, bool rt_dirty, bool force_untracked) noexcept;
     bool unlent_zero_warned{};        ///< PlayUnlentClear dropped a zero clear and said so.
     u64 unlend_clear_candidates{};
     u64 unlent_frame_ticks{};

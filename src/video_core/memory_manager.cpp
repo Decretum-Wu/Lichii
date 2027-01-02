@@ -526,9 +526,11 @@ T MemoryManager::Read(GPUVAddr addr) const {
         }
     }
 
-    if (auto& split = VideoCommon::GpuSplit::Get(); split.HasPendingPayload()) [[unlikely]] {
-        if (const auto address = GpuToCpuAddress(addr)) {
-            split.GuardPendingPayload(*address, sizeof(T));
+    if (!VideoCommon::GpuSplit::g_back_payload_forward_read) {
+        if (auto& split = VideoCommon::GpuSplit::Get(); split.HasPendingPayload()) [[unlikely]] {
+            if (const auto address = GpuToCpuAddress(addr)) {
+                split.GuardPendingPayload(*address, sizeof(T));
+            }
         }
     }
 
@@ -789,9 +791,11 @@ void MemoryManager::ReadBlockImpl(GPUVAddr gpu_src_addr, void* dest_buffer, std:
         return;
     }
     auto& split = VideoCommon::GpuSplit::Get();
-    if (!unsafe || split.HasPendingPayload()) {
+    if (!unsafe || (!VideoCommon::GpuSplit::g_back_payload_forward_read && split.HasPendingPayload())) {
         ForEachMappedDeviceRun(gpu_src_addr, size, [&](DAddr dev_addr, std::size_t run_len) {
-            split.GuardPendingPayload(dev_addr, run_len);
+            if (!VideoCommon::GpuSplit::g_back_payload_forward_read) {
+                split.GuardPendingPayload(dev_addr, run_len);
+            }
             if (!unsafe) {
                 rasterizer->FlushRegion(dev_addr, run_len, which);
             }
@@ -848,9 +852,11 @@ void MemoryManager::ReadBlockUnsafe(GPUVAddr gpu_src_addr, void* dest_buffer, co
     // back to ReadBlockImpl only for unmapped, sparse or non-continuous big pages.
     constexpr std::size_t SmallPage = 0x1000;
     if (size <= SmallPage && (gpu_src_addr & (SmallPage - 1)) + size <= SmallPage) [[likely]] {
-        if (auto& split = VideoCommon::GpuSplit::Get(); split.HasPendingPayload()) [[unlikely]] {
-            if (const auto device = GpuToCpuAddress(gpu_src_addr)) {
-                split.GuardPendingPayload(*device, size);
+        if (!VideoCommon::GpuSplit::g_back_payload_forward_read) {
+            if (auto& split = VideoCommon::GpuSplit::Get(); split.HasPendingPayload()) [[unlikely]] {
+                if (const auto device = GpuToCpuAddress(gpu_src_addr)) {
+                    split.GuardPendingPayload(*device, size);
+                }
             }
         }
         if (const u8* const pointer = GetPointer(gpu_src_addr)) [[likely]] {
@@ -868,7 +874,9 @@ void MemoryManager::ReadBlockUnsafe(GPUVAddr gpu_src_addr, void* dest_buffer, co
                 ReadBlockImpl(cur, dst, rem, VideoCommon::CacheType::None, true, caller);
                 return;
             }
-            VideoCommon::GpuSplit::Get().GuardPendingPayload(*device, step);
+            if (!VideoCommon::GpuSplit::g_back_payload_forward_read) {
+                VideoCommon::GpuSplit::Get().GuardPendingPayload(*device, step);
+            }
             const bool single_host_page = ((*device & (SmallPage - 1)) + step) <= SmallPage;
             if (single_host_page || IsBigPageContinuous(PageEntryIndex(cur, true))) [[likely]] {
                 if (const u8* const physical = memory.GetPointer<u8>(*device)) [[likely]] {

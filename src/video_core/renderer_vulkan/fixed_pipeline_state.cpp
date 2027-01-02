@@ -108,6 +108,13 @@ bool FixedPipelineState::Attachment0DualSourceBlend(const Maxwell& regs) noexcep
     return ComputeAttachment0DualSourceBlend(regs);
 }
 
+Maxwell::PrimitiveTopology FixedPipelineState::TopologyClassRepresentative(
+    Maxwell::PrimitiveTopology topology) noexcept {
+    const size_t idx = static_cast<size_t>(topology);
+    return idx < TOPOLOGY_CLASS_REPRESENTATIVE_LUT.size() ? TOPOLOGY_CLASS_REPRESENTATIVE_LUT[idx]
+                                                          : topology;
+}
+
 u64 FixedPipelineState::DynamicAttributeTypes(const Maxwell& regs) noexcept {
     static constexpr std::array LUT{
         0u, // Invalid

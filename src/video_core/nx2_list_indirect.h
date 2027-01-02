@@ -673,7 +673,7 @@ void ReadSlots(VideoCommon::GpuSplit& split, Rasterizer* rasterizer, std::span<c
             rasterizer->Nx2ReadListSlots(std::span<const u32>{slot_data, count},
                                          std::span<u32>{out, count * SlotWords});
         },
-        VideoCommon::DrainSite::ListWriters);
+        VideoCommon::DrainSite::ListSlotRead);
 }
 
 /// The front's holds of the back's slots: one per holder and per call that takes list words.

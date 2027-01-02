@@ -45,6 +45,19 @@ constexpr std::array BaseOutputPrograms{
     BaseOutputProgram{0x00017919, 0x6250, 0x58bdd5733e364169ULL},
 };
 
+[[nodiscard]] constexpr bool IsNetworkProgramKey(u64 native_key) noexcept {
+    if (native_key == PrepassProgramKey || native_key == UnusedDispatchProgramKey ||
+        native_key == NetworkProgramKey || native_key == OutputProgramKey) {
+        return true;
+    }
+    for (const auto& entry : BaseOutputPrograms) {
+        if (entry.key == native_key) {
+            return true;
+        }
+    }
+    return false;
+}
+
 /// Constant buffer 0 offset of the output pass's texture handle for the image it samples. On the
 /// update this is the HDR scene the tonemap pass reads, not the tonemapped image.
 constexpr u32 InputImageHandleOffset = 0xc0;
@@ -69,7 +82,7 @@ struct BypassState {
     /// The prepass was skipped and no output pass has been replaced since.
     std::atomic<bool> output_pending{};
     /// The first native program dispatched after the network, 0 until one is seen.
-    std::atomic<u64> after_network{};
+    alignas(64) std::atomic<u64> after_network{};
 };
 
 /// Whether a temporal upscale ran on this frame or the one before it, last_frame 0 meaning it never

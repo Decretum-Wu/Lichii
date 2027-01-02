@@ -143,9 +143,12 @@ public:
             const DAddr page = addr >> Core::DEVICE_PAGEBITS;
             const u32 slot = static_cast<u32>((addr & Core::DEVICE_PAGEMASK) >> 4);
             if (FastPendingPage* const fp = FindOrAddFastPendingPage(page)) [[likely]] {
-                pending_total.fetch_add(1, std::memory_order_release);
-                fp->total.fetch_add(1, std::memory_order_release);
-                fp->slot_counts[slot].fetch_add(1, std::memory_order_release);
+                pending_added.store(pending_added.load(std::memory_order_relaxed) + 1,
+                                    std::memory_order_release);
+                fp->added.store(fp->added.load(std::memory_order_relaxed) + 1,
+                                std::memory_order_release);
+                fp->slot_added[slot].store(fp->slot_added[slot].load(std::memory_order_relaxed) + 1,
+                                           std::memory_order_release);
                 return;
             }
         }
@@ -167,7 +170,8 @@ public:
                 add_slot(p1, s1);
             }
             slow_pending_total.fetch_add(1, std::memory_order_release);
-            pending_total.fetch_add(1, std::memory_order_release);
+            pending_added.store(pending_added.load(std::memory_order_relaxed) + 1,
+                                std::memory_order_release);
         }
     }
     /// False when no report was pending there (must not happen).
@@ -175,14 +179,16 @@ public:
         if ((addr & 15) == 0) [[likely]] {
             const DAddr page = addr >> Core::DEVICE_PAGEBITS;
             const u32 slot = static_cast<u32>((addr & Core::DEVICE_PAGEMASK) >> 4);
-            if (FastPendingPage* const fp = FindFastPendingPage(page)) [[likely]] {
-                const u32 prev = fp->slot_counts[slot].fetch_sub(1, std::memory_order_acq_rel);
-                if (prev == 0) [[unlikely]] {
-                    fp->slot_counts[slot].fetch_add(1, std::memory_order_relaxed);
+            if (FastPendingPage* const fp = FindFastPendingPageConsumer(page)) [[likely]] {
+                const u32 prev_landed =
+                    fp->slot_landed[slot].fetch_add(1, std::memory_order_acq_rel);
+                const u32 cur_added = fp->slot_added[slot].load(std::memory_order_acquire);
+                if (static_cast<s32>(cur_added - prev_landed) <= 0) [[unlikely]] {
+                    fp->slot_landed[slot].fetch_sub(1, std::memory_order_relaxed);
                     return false;
                 }
-                fp->total.fetch_sub(1, std::memory_order_release);
-                pending_total.fetch_sub(1, std::memory_order_release);
+                fp->landed.fetch_add(1, std::memory_order_release);
+                pending_landed.fetch_add(1, std::memory_order_release);
                 return true;
             }
         }
@@ -213,26 +219,26 @@ public:
                 remove_slot(p1, s1);
             }
             slow_pending_total.fetch_sub(1, std::memory_order_release);
-            pending_total.fetch_sub(1, std::memory_order_release);
+            pending_landed.fetch_add(1, std::memory_order_release);
         }
         return true;
     }
     /// Any thread: whether a report whose value (and timestamp, 16 bytes) reaches into the range
     /// is still to land.
     [[nodiscard]] bool HasPendingReports(DAddr addr, u64 size) {
-        if (size == 0 || pending_total.load(std::memory_order_acquire) == 0) {
+        if (size == 0 ||
+            pending_added.load(std::memory_order_acquire) ==
+                pending_landed.load(std::memory_order_acquire)) {
             return false;
         }
         const DAddr end = addr + size;
         const DAddr first_page = addr >> Core::DEVICE_PAGEBITS;
         const DAddr last_page = (end - 1) >> Core::DEVICE_PAGEBITS;
         const u32 count = fast_pending_count.load(std::memory_order_acquire);
-        for (u32 i = 0; i < count; ++i) {
-            const FastPendingPage& fp = fast_pending_pages[i];
-            const DAddr page = fp.page.load(std::memory_order_relaxed);
-            if (page < first_page || page > last_page ||
-                fp.total.load(std::memory_order_acquire) == 0) {
-                continue;
+        const auto check_fast_page = [&](const FastPendingPage& fp, DAddr page) noexcept -> bool {
+            if (fp.added.load(std::memory_order_acquire) ==
+                fp.landed.load(std::memory_order_acquire)) [[likely]] {
+                return false;
             }
             const u32 lo = page == first_page ? static_cast<u32>(addr & Core::DEVICE_PAGEMASK) : 0U;
             const u32 hi = page == last_page
@@ -241,8 +247,42 @@ public:
             const u32 first_slot = lo >> 4;
             const u32 last_slot = hi >> 4;
             for (u32 s = first_slot; s <= last_slot; ++s) {
-                if (fp.slot_counts[s].load(std::memory_order_acquire) != 0) {
+                if (fp.slot_added[s].load(std::memory_order_acquire) !=
+                    fp.slot_landed[s].load(std::memory_order_acquire)) {
                     return true;
+                }
+            }
+            return false;
+        };
+        bool single_page_checked = false;
+        if (first_page == last_page && count != 0) [[likely]] {
+            const u16 hint_plus1 =
+                fast_page_hint[FastPageHash(first_page)].load(std::memory_order_relaxed);
+            if (hint_plus1 != 0) [[likely]] {
+                const u32 idx = static_cast<u32>(hint_plus1 - 1);
+                if (idx < count &&
+                    fast_pending_page_addrs[idx].load(std::memory_order_relaxed) == first_page)
+                    [[likely]] {
+                    if (check_fast_page(fast_pending_pages[idx], first_page)) {
+                        return true;
+                    }
+                    single_page_checked = true;
+                }
+            }
+        }
+        if (!single_page_checked) {
+            for (u32 i = 0; i < count; ++i) {
+                const DAddr page = fast_pending_page_addrs[i].load(std::memory_order_relaxed);
+                if (page < first_page || page > last_page) {
+                    continue;
+                }
+                if (check_fast_page(fast_pending_pages[i], page)) {
+                    return true;
+                }
+                if (first_page == last_page) {
+                    fast_page_hint[FastPageHash(page)].store(static_cast<u16>(i + 1),
+                                                             std::memory_order_relaxed);
+                    break;
                 }
             }
         }
@@ -462,16 +502,45 @@ protected:
     // retires the whole report, including the first eight bytes.
     void CancelPendingTimestamps(DAddr addr, u64 size, u64 field_offset = 0) {
         const auto end = addr + size;
-        if (end <= field_offset) {
+        if (end <= field_offset || pending_timestamps.empty()) {
             return;
         }
-        auto it = pending_timestamps.lower_bound(addr >= 15 ? addr - 15 : 0);
-        while (it != pending_timestamps.end() && it->first < end - field_offset) {
-            it = pending_timestamps.erase(it);
+        const DAddr lo = addr >= 15 ? addr - 15 : 0;
+        const DAddr hi = end - field_offset;
+        if (pending_timestamps.back().first < lo || pending_timestamps.front().first >= hi) {
+            return;
         }
-        if (pending_timestamps.empty()) {
-            has_pending_timestamps.store(false, std::memory_order_release);
+        auto first = std::lower_bound(
+            pending_timestamps.begin(), pending_timestamps.end(), lo,
+            [](const std::pair<DAddr, u64>& entry, DAddr key) { return entry.first < key; });
+        auto last = first;
+        while (last != pending_timestamps.end() && last->first < hi) {
+            ++last;
         }
+        if (first != last) {
+            pending_timestamps.erase(first, last);
+            if (pending_timestamps.empty()) {
+                has_pending_timestamps.store(false, std::memory_order_release);
+            }
+        }
+    }
+
+    // Caller holds cache_mutex. Keeps pending_timestamps sorted by DAddr without per-node heap
+    // allocations.
+    void AddPendingTimestamp(DAddr addr, u64 timestamp) {
+        if (pending_timestamps.empty() || pending_timestamps.back().first < addr) [[likely]] {
+            pending_timestamps.emplace_back(addr, timestamp);
+        } else {
+            auto it = std::lower_bound(
+                pending_timestamps.begin(), pending_timestamps.end(), addr,
+                [](const std::pair<DAddr, u64>& entry, DAddr key) { return entry.first < key; });
+            if (it != pending_timestamps.end() && it->first == addr) {
+                it->second = timestamp;
+            } else {
+                pending_timestamps.emplace(it, addr, timestamp);
+            }
+        }
+        has_pending_timestamps.store(true, std::memory_order_release);
     }
 
     bool IsWideQuery(QueryLocation location);
@@ -486,48 +555,79 @@ protected:
 
     ::Common::unordered_map<u64, ::Common::unordered_map<u32, QueryLocation>> cached_queries;
     std::mutex cache_mutex;
-    // Report base -> timestamp, protected by cache_mutex. Query slots can be reused
-    // before WFI, so keep values independent of streamer-local query IDs.
-    std::map<DAddr, u64> pending_timestamps;
+    // Report base -> timestamp, sorted by base, protected by cache_mutex. Query slots can be
+    // reused before WFI, so keep values independent of streamer-local query IDs.
+    std::vector<std::pair<DAddr, u64>> pending_timestamps;
     std::atomic_bool has_pending_timestamps{};
-    static constexpr u32 MaxFastPendingPages = 32;
+    static constexpr u32 MaxFastPendingPages = 256;
+    static constexpr size_t FastPageHintSlots = 1024;
+    static constexpr size_t FastPageHash(DAddr page) noexcept {
+        // `page` is already shifted by DEVICE_PAGEBITS; hash all low page bits directly.
+        return static_cast<size_t>((page * 0x9E3779B97F4A7C15ULL) >> 54);
+    }
     struct FastPendingPage {
-        std::atomic<DAddr> page{~DAddr{0}};
-        std::atomic<u32> total{0};
-        std::array<std::atomic<u32>, 256> slot_counts{};
+        alignas(128) std::atomic<u32> added{0};
+        std::array<std::atomic<u32>, 256> slot_added{};
+        alignas(128) std::atomic<u32> landed{0};
+        std::array<std::atomic<u32>, 256> slot_landed{};
     };
-    [[nodiscard]] FastPendingPage* FindFastPendingPage(DAddr page) noexcept {
+    [[nodiscard]] FastPendingPage* FindFastPendingPageConsumer(DAddr page) noexcept {
         const u32 count = fast_pending_count.load(std::memory_order_acquire);
+        const u16 hint_plus1 = fast_page_hint[FastPageHash(page)].load(std::memory_order_relaxed);
+        if (hint_plus1 != 0) [[likely]] {
+            const u32 idx = static_cast<u32>(hint_plus1 - 1);
+            if (idx < count &&
+                fast_pending_page_addrs[idx].load(std::memory_order_relaxed) == page) [[likely]] {
+                return &fast_pending_pages[idx];
+            }
+        }
         for (u32 i = 0; i < count; ++i) {
-            if (fast_pending_pages[i].page.load(std::memory_order_relaxed) == page) [[likely]] {
+            if (fast_pending_page_addrs[i].load(std::memory_order_relaxed) == page) [[likely]] {
                 return &fast_pending_pages[i];
             }
         }
         return nullptr;
     }
     [[nodiscard]] FastPendingPage* FindOrAddFastPendingPage(DAddr page) {
-        if (FastPendingPage* const fp = FindFastPendingPage(page)) [[likely]] {
-            return fp;
+        const u32 count = fast_pending_count.load(std::memory_order_acquire);
+        const size_t h = FastPageHash(page);
+        const u16 hint_plus1 = fast_page_hint[h].load(std::memory_order_relaxed);
+        if (hint_plus1 != 0) [[likely]] {
+            const u32 idx = static_cast<u32>(hint_plus1 - 1);
+            if (idx < count &&
+                fast_pending_page_addrs[idx].load(std::memory_order_relaxed) == page) [[likely]] {
+                return &fast_pending_pages[idx];
+            }
         }
-        if (fast_pending_count.load(std::memory_order_acquire) >= MaxFastPendingPages) {
-            return nullptr;
-        }
-        std::scoped_lock lock{pending_reports_mutex};
-        const u32 count = fast_pending_count.load(std::memory_order_relaxed);
         for (u32 i = 0; i < count; ++i) {
-            if (fast_pending_pages[i].page.load(std::memory_order_relaxed) == page) {
+            if (fast_pending_page_addrs[i].load(std::memory_order_relaxed) == page) [[likely]] {
+                fast_page_hint[h].store(static_cast<u16>(i + 1), std::memory_order_relaxed);
                 return &fast_pending_pages[i];
             }
         }
         if (count >= MaxFastPendingPages) {
             return nullptr;
         }
-        FastPendingPage& entry = fast_pending_pages[count];
-        entry.page.store(page, std::memory_order_relaxed);
-        fast_pending_count.store(count + 1, std::memory_order_release);
-        return &entry;
+        std::scoped_lock lock{pending_reports_mutex};
+        const u32 locked_count = fast_pending_count.load(std::memory_order_relaxed);
+        for (u32 i = 0; i < locked_count; ++i) {
+            if (fast_pending_page_addrs[i].load(std::memory_order_relaxed) == page) {
+                fast_page_hint[h].store(static_cast<u16>(i + 1), std::memory_order_relaxed);
+                return &fast_pending_pages[i];
+            }
+        }
+        if (locked_count >= MaxFastPendingPages) {
+            return nullptr;
+        }
+        fast_pending_page_addrs[locked_count].store(page, std::memory_order_relaxed);
+        fast_pending_count.store(locked_count + 1, std::memory_order_release);
+        fast_page_hint[h].store(static_cast<u16>(locked_count + 1), std::memory_order_relaxed);
+        return &fast_pending_pages[locked_count];
     }
-    std::array<FastPendingPage, MaxFastPendingPages> fast_pending_pages{};
+    alignas(128) std::array<std::atomic<DAddr>, MaxFastPendingPages> fast_pending_page_addrs{};
+    alignas(64) std::array<std::atomic<u16>, FastPageHintSlots> fast_page_hint{};
+    std::unique_ptr<FastPendingPage[]> fast_pending_pages{
+        std::make_unique<FastPendingPage[]>(MaxFastPendingPages)};
     std::atomic<u32> fast_pending_count{0};
     std::atomic<u32> slow_pending_total{0};
     struct PendingPage {
@@ -538,7 +638,12 @@ protected:
     std::mutex pending_reports_mutex;
     ::Common::unordered_map<DAddr, u32> pending_reports;
     ::Common::unordered_map<DAddr, PendingPage> pending_pages;
-    std::atomic<u32> pending_total{0};
+    alignas(128) std::atomic<u64> pending_added{0};
+    alignas(128) std::atomic<u64> pending_landed{0};
+    const Tegra::MemoryManager* last_posted_mem{};
+    u64 last_posted_map_serial{};
+    GPUVAddr last_posted_gpu_page{~GPUVAddr{0}};
+    DAddr last_posted_cpu_page{};
 
     struct QueryCacheBaseImpl;
     friend struct QueryCacheBaseImpl;

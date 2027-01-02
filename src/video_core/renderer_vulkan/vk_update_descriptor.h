@@ -160,6 +160,13 @@ public:
         return index;
     }
 
+    /// Reserves `count` contiguous slots in the captured entry array for GPURender.
+    [[nodiscard]] u16 ReserveDeferredEntries(u32 count) noexcept {
+        const u16 index = static_cast<u16>(payload_cursor - payload_start);
+        payload_cursor += count;
+        return index;
+    }
+
     /// Entries an earlier draw added (delta draws).
     void AddEntries(std::span<const DescriptorUpdateEntry> entries) {
         std::memcpy(payload_cursor, entries.data(), entries.size_bytes());

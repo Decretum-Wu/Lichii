@@ -220,19 +220,25 @@ public:
     ~DmaPusher();
 
     void Push(CommandList&& entries) {
+        dma_pushbuffer.push_back(std::move(entries));
         // Copied during a suspension, or behind one: copy again now, unless still suspended.
         const u64 now = suspensions.load(std::memory_order_acquire);
-        if (!entries.submitted_offsets.empty() && (now & 1) == 0) {
-            if (ResnapshotEnabled() && entries.snapshot_suspensions != now) {
-                RefreshSnapshot(entries, now);
-            } else if (ResnapshotEnabled() && CopiedBeforePassedGate(entries)) {
-                RefreshBehindGate(entries, now);
-            } else if (!entries.deferred_entries.empty()) {
-                // Behind a GPU map when submitted: the map has run by now (GPU::MapInOrder).
-                RefreshDeferredEntries(entries);
+        CommandList& list = dma_pushbuffer.back();
+        if (!list.submitted_offsets.empty() && (now & 1) == 0) {
+            if (ResnapshotEnabled() && list.snapshot_suspensions != now) {
+                if (dma_pushbuffer.size() <= 1 || !QueueSnapshotCopy(list, now)) {
+                    RefreshSnapshot(list, now);
+                }
+            } else if (ResnapshotEnabled() && CopiedBeforePassedGate(list)) {
+                static const bool check = std::getenv("EDEN_NX2_LIVE_READ_CHECK") != nullptr;
+                if (check || dma_pushbuffer.size() <= 1 || !QueueSnapshotCopy(list, now)) {
+                    RefreshBehindGate(list, now);
+                }
+            } else if (!list.deferred_entries.empty()) {
+                // Behind a GPU map when submitted: wait for any placed map change and copy now.
+                RefreshDeferredEntries(list);
             }
         }
-        dma_pushbuffer.push_back(std::move(entries));
     }
 
     void DispatchCalls();
@@ -328,7 +334,12 @@ public:
     void RefreshSnapshot(CommandList& list, u64 now, size_t first_entry = 0);
     /// RefreshSnapshot on the snapshot copier's thread. False when its queue is full (the caller
     /// copies).
-    bool QueueSnapshotCopy(CommandList& list, u64 now);
+    bool QueueSnapshotCopy(CommandList& list, u64 now, size_t first_entry = 0,
+                           bool sample_gates = true);
+    /// Waits for any placed GPU mapping change overlapping [address, address + size).
+    void WaitForPlacedMapChanges(GPUVAddr address, u64 size);
+    /// Waits for any placed GPU mapping change overlapping entries [first_entry..) of `list`.
+    void WaitForListPlacedMapChanges(const CommandList& list, size_t first_entry = 0);
     /// Waits until the snapshot copier copied everything queued (before work that may change the
     /// GPU's mappings, and before a channel goes away).
     static void WaitForSnapshotCopies();

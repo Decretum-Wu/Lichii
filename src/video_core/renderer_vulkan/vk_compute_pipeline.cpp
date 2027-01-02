@@ -219,8 +219,9 @@ ComputePipeline::ComputePipeline(const Device& device_, Scheduler& scheduler, vk
     : device{device_},
       pipeline_cache(pipeline_cache_), binaries{binaries_}, binary_key{binary_key_},
       guest_descriptor_queue{guest_descriptor_queue_},
-      descriptor_buffer_ring{descriptor_buffer_ring_}, info{info_},
-      uses_cooperative_matrix{info_.uses_cooperative_matrix}, shader_hash{shader_hash_},
+      descriptor_buffer_ring{descriptor_buffer_ring_}, shader_hash{shader_hash_},
+      constant_buffer_mask{info_.constant_buffer_mask}, info{info_},
+      uses_cooperative_matrix{info_.uses_cooperative_matrix},
       spv_module(std::move(spv_module_)),
       kept_spirv(std::move(kept_spirv_)) {
     if (shader_notify) {
@@ -230,6 +231,47 @@ ComputePipeline::ComputePipeline(const Device& device_, Scheduler& scheduler, vk
     std::copy_n(info.constant_buffer_used_sizes.begin(), uniform_buffer_sizes.size(),
                 uniform_buffer_sizes.begin());
     num_descriptor_entries = NumDescriptorEntries(info);
+    num_buffer_entries = static_cast<u32>(
+        std::popcount(info.constant_buffer_mask) + info.storage_buffers_descriptors.size());
+    for (const auto& desc : info.texture_descriptors) {
+        num_image_elements += desc.count;
+    }
+    for (const auto& desc : info.image_descriptors) {
+        num_image_elements += desc.count;
+    }
+    has_written_ssbos = std::ranges::any_of(info.storage_buffers_descriptors,
+                                            [](const auto& desc) { return desc.is_written; });
+    flat_ssbos.reserve(info.storage_buffers_descriptors.size());
+    for (const auto& desc : info.storage_buffers_descriptors) {
+        ASSERT(desc.count == 1);
+        u8 extent_idx = 0xFF;
+        if (desc.is_written && desc.write_extent.bounded && flat_write_extents.size() < 0xFF) {
+            extent_idx = static_cast<u8>(flat_write_extents.size());
+            flat_write_extents.push_back(desc.write_extent);
+        }
+        flat_ssbos.push_back(FlatComputeSsboDesc{
+            .cbuf_index = static_cast<u8>(desc.cbuf_index),
+            .flags = static_cast<u8>((desc.is_written ? 1u : 0u) |
+                                     (desc.is_bindless_cbuf ? 2u : 0u)),
+            .write_extent_idx = extent_idx,
+            .cbuf_offset = desc.cbuf_offset,
+            .indirect_offset = desc.indirect_offset,
+        });
+    }
+    if (!info.texture_descriptors.empty() && !info.storage_buffers_descriptors.empty()) {
+        texture_is_storage_ptr.reserve(num_image_elements);
+        for (const auto& desc : info.texture_descriptors) {
+            for (u32 index = 0; index < desc.count; ++index) {
+                const bool is_ptr = VideoCommon::HandleIsStoragePointer(info, desc, index);
+                texture_is_storage_ptr.push_back(static_cast<u8>(is_ptr));
+                any_texture_is_storage_ptr |= is_ptr;
+            }
+        }
+        if (!any_texture_is_storage_ptr) {
+            texture_is_storage_ptr.clear();
+            texture_is_storage_ptr.shrink_to_fit();
+        }
+    }
     unlend_ok =
         info.texture_buffer_descriptors.empty() && info.image_buffer_descriptors.empty() &&
         std::ranges::none_of(info.image_descriptors, &Shader::ImageDescriptor::is_byte_addressed) &&
@@ -570,6 +612,10 @@ ComputePipeline::ConfigureResult ComputePipeline::Configure(
         if (binding >= info.storage_buffers_descriptors.size()) {
             return 0;
         }
+        if (const GPUVAddr bound = buffer_cache.ComputeStorageBufferGpuAddr(binding);
+            bound != 0) [[likely]] {
+            return bound;
+        }
         const auto& desc = info.storage_buffers_descriptors[binding];
         const GPUVAddr descriptor_addr = VideoCommon::ResolveCbufWordAddress(
             cbuf_address, desc.cbuf_index, desc.cbuf_offset, sizeof(u64));
@@ -847,15 +893,17 @@ void ComputePipeline::ConfigureBack(Tegra::Engines::KeplerCompute& kepler_comput
     using VideoCommon::Nx2Profile::Zone;
     std::optional<VideoCommon::Nx2Profile::Scope> part;
     part.emplace(Zone::ComputeStorage);
-    buffer_cache.SetComputeUniformBufferState(info.constant_buffer_mask, &uniform_buffer_sizes);
+    buffer_cache.SetComputeUniformBufferState(constant_buffer_mask, &uniform_buffer_sizes);
     buffer_cache.UnbindComputeStorageBuffers();
-    size_t ssbo_index{};
-    for (const auto& desc : info.storage_buffers_descriptors) {
-        ASSERT(desc.count == 1);
+    static constexpr Shader::StorageWriteExtent EmptyWriteExtent{};
+    for (size_t ssbo_index = 0; ssbo_index < flat_ssbos.size(); ++ssbo_index) {
+        const auto& desc = flat_ssbos[ssbo_index];
+        const Shader::StorageWriteExtent& extent = desc.write_extent_idx != 0xFF
+                                                       ? flat_write_extents[desc.write_extent_idx]
+                                                       : EmptyWriteExtent;
         buffer_cache.BindComputeStorageBuffer(ssbo_index, desc.cbuf_index, desc.cbuf_offset,
-                                              desc.is_written, desc.indirect_offset,
-                                              desc.write_extent, desc.is_bindless_cbuf);
-        ++ssbo_index;
+                                              (desc.flags & 1u) != 0, desc.indirect_offset, extent,
+                                              (desc.flags & 2u) != 0);
     }
 
     part.emplace(Zone::ComputeImages);
@@ -902,6 +950,10 @@ void ComputePipeline::ConfigureBack(Tegra::Engines::KeplerCompute& kepler_comput
         if (binding >= info.storage_buffers_descriptors.size()) {
             return 0;
         }
+        if (const GPUVAddr bound = buffer_cache.ComputeStorageBufferGpuAddr(binding);
+            bound != 0) [[likely]] {
+            return bound;
+        }
         const auto& desc = info.storage_buffers_descriptors[binding];
         const GPUVAddr descriptor_addr = VideoCommon::ResolveCbufWordAddress(
             cbuf_address, desc.cbuf_index, desc.cbuf_offset, sizeof(u64));
@@ -936,31 +988,59 @@ void ComputePipeline::ConfigureBack(Tegra::Engines::KeplerCompute& kepler_comput
         }
         return read_u32(addr);
     }};
-    for (const auto& desc : info.texture_descriptors) {
-        if (desc.count > 1 && desc.handle_program != ~0U) {
-            VideoCommon::EvaluateTextureHandlesCached(
-                info, desc.handle_program, cbuf_address, read_u32, storage_base, desc.count,
-                [&](u32, u32 raw) { half.handles.push_back(raw); });
-            continue;
+    if (num_image_elements != 0) {
+        half.handles.reserve(num_image_elements);
+        size_t tex_elem_idx = 0;
+        for (const auto& desc : info.texture_descriptors) {
+            if (desc.count > 1 && desc.handle_program != ~0U) {
+                VideoCommon::EvaluateTextureHandlesCached(
+                    info, desc.handle_program, cbuf_address, read_u32, storage_base, desc.count,
+                    [&](u32, u32 raw) { half.handles.push_back(raw); });
+                tex_elem_idx += desc.count;
+                continue;
+            }
+            for (u32 index = 0; index < desc.count; ++index, ++tex_elem_idx) {
+                const bool is_ptr =
+                    any_texture_is_storage_ptr && texture_is_storage_ptr[tex_elem_idx] != 0;
+                half.handles.push_back(is_ptr ? 0 : read_raw(desc, index));
+            }
         }
-        for (u32 index = 0; index < desc.count; ++index) {
-            half.handles.push_back(
-                VideoCommon::HandleIsStoragePointer(info, desc, index) ? 0 : read_raw(desc, index));
+        for (const auto& desc : info.image_descriptors) {
+            for (u32 index = 0; index < desc.count; ++index) {
+                half.handles.push_back(read_raw(desc, index));
+            }
         }
     }
-    for (const auto& desc : info.image_descriptors) {
-        for (u32 index = 0; index < desc.count; ++index) {
-            half.handles.push_back(read_raw(desc, index));
-        }
+    if (buffer_cache.HasAnyComputeTextureBuffers()) [[unlikely]] {
+        buffer_cache.UnbindComputeTextureBuffers();
     }
-    buffer_cache.UnbindComputeTextureBuffers();
 
     part.emplace(Zone::ComputeBuffers);
     half.channel_id = buffer_cache.CurrentChannelId();
     half.stream_uniforms.clear();
     half.inline_ring_end = 0;
+    half.inline_entries_offset = 0;
+    half.inline_entries_count = 0;
     const u64 inline_ring_start = buffer_cache.runtime.InlineRingWritePos();
-    capture.BeginCapture(uses_descriptor_buffer);
+    const bool direct_entries = num_buffer_entries <= 16;
+    bool ring_entries = false;
+    static_assert(alignof(DescriptorUpdateEntry) <= 8);
+    if (direct_entries) {
+        half.entries.resize(num_buffer_entries, boost::container::default_init);
+        capture.BeginCaptureInto(half.entries.data(), uses_descriptor_buffer);
+    } else {
+        const u32 entries_bytes =
+            static_cast<u32>(num_buffer_entries * sizeof(DescriptorUpdateEntry));
+        const auto [ring_dst, ring_off] = buffer_cache.runtime.AllocRenderInline(entries_bytes);
+        if (ring_dst != nullptr) [[likely]] {
+            ring_entries = true;
+            half.inline_entries_offset = ring_off;
+            capture.BeginCaptureInto(reinterpret_cast<DescriptorUpdateEntry*>(ring_dst),
+                                     uses_descriptor_buffer);
+        } else {
+            capture.BeginCapture(uses_descriptor_buffer);
+        }
+    }
     GuestDescriptorQueue* const queue = buffer_cache.runtime.SwapDescriptorQueue(&capture);
     const bool defer_uniforms = buffer_cache.runtime.HasRenderUniformPool();
     {
@@ -979,10 +1059,12 @@ void ComputePipeline::ConfigureBack(Tegra::Engines::KeplerCompute& kepler_comput
         half.inline_ring_end = inline_ring_now;
     }
     buffer_cache.runtime.SwapDescriptorQueue(queue);
-    half.entries.assign(capture.UpdateData(), capture.UpdateData() + capture.UpdateCount());
-    if (buffer_cache.any_buffer_uploaded) {
-        buffer_cache.runtime.PostCopyBarrier();
-        buffer_cache.any_buffer_uploaded = false;
+    if (direct_entries) {
+        half.entries.resize(capture.UpdateCount());
+    } else if (ring_entries) {
+        half.inline_entries_count = static_cast<u16>(capture.UpdateCount());
+    } else {
+        half.entries.assign(capture.UpdateData(), capture.UpdateData() + capture.UpdateCount());
     }
 }
 
@@ -996,15 +1078,17 @@ bool ComputePipeline::ConfigureRender(BackHalf& half, const VideoCommon::Compute
     boost::container::small_vector<VideoCommon::ImageViewInOut, 64> views;
     boost::container::small_vector<VideoCommon::SamplerId, 64> samplers;
     const u32* handle{half.handles.data()};
+    size_t tex_elem_idx = 0;
     for (const auto& desc : info.texture_descriptors) {
         // A table's elements repeating a sampler share its lookup.
         const bool table = desc.count > 1 && desc.handle_program != ~0U;
         u32 last_sampler_index{~0U};
         VideoCommon::SamplerId sampler{};
-        for (u32 index = 0; index < desc.count; ++index, ++handle) {
-            const auto pair{!table && VideoCommon::HandleIsStoragePointer(info, desc, index)
-                                ? VideoCommon::NULL_TEXTURE_HANDLE
-                                : TexturePair(*handle, pools.linked_tsc)};
+        for (u32 index = 0; index < desc.count; ++index, ++handle, ++tex_elem_idx) {
+            const auto pair{
+                !table && any_texture_is_storage_ptr && texture_is_storage_ptr[tex_elem_idx] != 0
+                    ? VideoCommon::NULL_TEXTURE_HANDLE
+                    : TexturePair(*handle, pools.linked_tsc)};
             views.push_back({pair.first});
             if (!table || pair.second != last_sampler_index) {
                 sampler = texture_cache.GetSamplerId(pair.second, true);
@@ -1040,14 +1124,22 @@ bool ComputePipeline::ConfigureRender(BackHalf& half, const VideoCommon::Compute
         }
     }
     guest_descriptor_queue.Acquire(scheduler, num_descriptor_entries, uses_descriptor_buffer);
+    std::span<DescriptorUpdateEntry> entries_span =
+        half.inline_entries_count != 0
+            ? std::span<DescriptorUpdateEntry>{
+                  const_cast<DescriptorUpdateEntry*>(
+                      reinterpret_cast<const DescriptorUpdateEntry*>(
+                          buffer_runtime.RenderInlineBase() + half.inline_entries_offset)),
+                  half.inline_entries_count}
+            : std::span<DescriptorUpdateEntry>{half.entries.data(), half.entries.size()};
     u64 uniform_resolve_tick{};
     if (!half.stream_uniforms.empty()) {
         uniform_resolve_tick = scheduler.CurrentTick();
         buffer_runtime.ResolveDeferredUniforms(
-            half.channel_id | (size_t{1} << 62), half.stream_uniforms.Span(), half.entries,
+            half.channel_id | (size_t{1} << 62), half.stream_uniforms.Span(), entries_span,
             uses_descriptor_buffer, device_memory, buffer_runtime.RenderInlineSpan());
     }
-    guest_descriptor_queue.AddEntries({half.entries.data(), half.entries.size()});
+    guest_descriptor_queue.AddEntries(entries_span);
     buffer_runtime.Arena().PlayCollected(half.commands, half.stamp);
     if (!half.stream_uniforms.empty() && scheduler.CurrentTick() != uniform_resolve_tick)
         [[unlikely]] {

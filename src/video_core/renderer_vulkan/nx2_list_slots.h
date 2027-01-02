@@ -81,6 +81,21 @@ class Nx2ListSlots {
         return slot < SlotCount && holds[slot].load(std::memory_order_acquire) != 0;
     }
 
+    /// Any thread: takes an extra hold on an already-held slot (returns false if unheld).
+    [[nodiscard]] bool TryHold(u32 slot) {
+        if (slot >= SlotCount) {
+            return false;
+        }
+        u32 cur = holds[slot].load(std::memory_order_acquire);
+        while (cur != 0) {
+            if (holds[slot].compare_exchange_weak(cur, cur + 1, std::memory_order_acq_rel,
+                                                  std::memory_order_acquire)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     /// The back: records the copy of the `count` words at `src_offset` of `src` (the list's host
     /// buffer, the copy's use of the words marked) into `slot`.
     void Snapshot(VkBuffer src, u64 src_offset, u32 count, u32 slot);

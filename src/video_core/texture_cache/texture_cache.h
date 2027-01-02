@@ -833,6 +833,7 @@ void TextureCache<P>::RunGarbageCollector(bool out_of_memory, bool at_critical) 
                     .tick = download.tick,
                     .address_space = download.address_space,
                 });
+                async_overlap_count.fetch_add(1, std::memory_order_release);
             }
         }
         ++overlap_download_batches;
@@ -1036,6 +1037,7 @@ void TextureCache<P>::FinishAsyncOverlapDownloads(bool wait_all) {
                 ForgetReadTraps(download.cpu_addr, download.size);
             }
             async_overlap_downloads.pop_front();
+            async_overlap_count.fetch_sub(1, std::memory_order_release);
         }
     }
 }
@@ -1130,6 +1132,7 @@ bool TextureCache<P>::GobViewBytesReady(DAddr cpu_addr, size_t size, bool native
             .address_space = source.address_space,
             .gob_view = true,
         });
+        async_overlap_count.fetch_add(1, std::memory_order_release);
         NoteOverlapWriteback(source);
         ++join_writebacks;
         ++join_writeback_images;
@@ -1403,6 +1406,7 @@ void TextureCache<P>::WriteBackBadOverlaps(ImageId new_image_id) {
                         .tick = overlap.modification_tick,
                         .address_space = overlap.address_space,
                     });
+                    async_overlap_count.fetch_add(1, std::memory_order_release);
                     NoteOverlapWriteback(overlap);
                 }
                 ++join_writebacks;
@@ -3824,6 +3828,22 @@ void TextureCache<P>::NoteBufferReplaced(GPUVAddr gpu_addr, size_t size) {
 }
 
 template <class P>
+void TextureCache<P>::NoteBufferReplacedSpans(std::span<const std::pair<DAddr, size_t>> spans) {
+    for (size_t index = 0; index < spans.size();) {
+        const DAddr begin = spans[index].first;
+        DAddr end = begin + spans[index].second;
+        for (++index; index < spans.size() && spans[index].first <= end; ++index) {
+            end = (std::max)(end, spans[index].first + spans[index].second);
+        }
+        ForEachImageInRegion(begin, end - begin, [&](ImageId, Image& image) {
+            if (begin <= image.cpu_addr && image.cpu_addr_end <= end) {
+                image.buffer_tick = modification_tick;
+            }
+        });
+    }
+}
+
+template <class P>
 void TextureCache<P>::ForgetBufferContents(DAddr device_addr, size_t size) {
     ForEachImageInRegion(device_addr, size, [](ImageId, Image& image) { image.buffer_tick = 0; });
 }
@@ -4057,6 +4077,7 @@ void TextureCache<P>::DownloadMemory(DAddr cpu_addr, size_t size) {
             return;
         }
         image.flags &= ~ImageFlagBits::GpuModified;
+        InvalidateVerifiedBlitsForImage(image);
         if (False(image.flags & ImageFlagBits::Sparse)) {
             ForgetReadTraps(image.cpu_addr, image.guest_size_bytes);
         }
@@ -4368,6 +4389,7 @@ bool TextureCache<P>::TryUnmapGPUMemory(size_t as_id, GPUVAddr gpu_addr, size_t 
         const auto end = std::remove_if(downloads.begin(), downloads.end(), [&](ImageId id) {
             Image& image = slot_images[id];
             image.flags &= ~ImageFlagBits::GpuModified;
+            InvalidateVerifiedBlitsForImage(image);
             if (False(image.flags & ImageFlagBits::Sparse)) {
                 ForgetReadTraps(image.cpu_addr, image.guest_size_bytes);
             }
@@ -4380,6 +4402,7 @@ bool TextureCache<P>::TryUnmapGPUMemory(size_t as_id, GPUVAddr gpu_addr, size_t 
             DownloadImages(downloads, landed);
             for (const ImageId id : downloads) {
                 slot_images[id].flags &= ~ImageFlagBits::GpuModified;
+                InvalidateVerifiedBlitsForImage(slot_images[id]);
             }
         }
     }
@@ -4609,6 +4632,83 @@ bool TextureCache<P>::BlitImage(const Tegra::Engines::Fermi2D::Surface& dst,
         ImageView& src_view = slot_image_views[src_view_id];
         runtime.BlitImage(dst_framebuffer, dst_view, src_view, dst_region, src_region, copy.filter,
                           copy.operation);
+    }
+    if (!VideoCommon::GpuSplit::PlayingUnlent() && src.depth <= 1 && dst.depth <= 1 &&
+        False((src_image.flags | dst_image.flags) & ImageFlagBits::Sparse)) {
+        const u64 serial_after = blit_valid_serial.load(std::memory_order_relaxed);
+        const size_t as_id = channel_state->gpu_memory.GetID();
+        const GPUVAddr src_addr = src.Address();
+        const GPUVAddr dst_addr = dst.Address();
+        const u16 src_block = static_cast<u16>(
+            src.block_width.Value() | (src.block_height.Value() << 4) |
+            (src.block_depth.Value() << 8));
+        const u16 dst_block = static_cast<u16>(
+            dst.block_width.Value() | (dst.block_height.Value() << 4) |
+            (dst.block_depth.Value() << 8));
+        const VerifiedBlitEntry entry{
+            .serial = serial_after,
+            .map_serial = channel_state->gpu_memory.MapSerial(),
+            .as_id = as_id,
+            .src_addr = src_addr,
+            .dst_addr = dst_addr,
+            .src_cpu = src_image.cpu_addr,
+            .src_size = src_image.guest_size_bytes,
+            .dst_cpu = dst_image.cpu_addr,
+            .dst_size = dst_image.guest_size_bytes,
+            .src_format = static_cast<u32>(src.format),
+            .dst_format = static_cast<u32>(dst.format),
+            .src_width = src.width,
+            .src_height = src.height,
+            .src_pitch = src.pitch,
+            .src_layer = src.layer,
+            .dst_width = dst.width,
+            .dst_height = dst.height,
+            .dst_pitch = dst.pitch,
+            .dst_layer = dst.layer,
+            .src_dx = copy.src_x1 - copy.src_x0,
+            .dst_dx = copy.dst_x1 - copy.dst_x0,
+            .src_block = src_block,
+            .dst_block = dst_block,
+            .src_linear = static_cast<u8>(src.linear),
+            .dst_linear = static_cast<u8>(dst.linear),
+            .filter = static_cast<u8>(copy.filter),
+            .operation = static_cast<u8>(copy.operation),
+            .must_accelerate = static_cast<u8>(copy.must_accelerate ? 1 : 0),
+        };
+        auto& set = verified_blits[VerifiedBlitSlot(as_id, src_addr, dst_addr)];
+        if (set[0].serial == serial_after && set[0].as_id == as_id &&
+            set[0].src_addr == src_addr && set[0].dst_addr == dst_addr) {
+            set[0] = entry;
+        } else {
+            set[1] = set[0];
+            set[0] = entry;
+        }
+        const VerifiedBlitRange range{
+            .as_id = as_id,
+            .src_begin = src_image.gpu_addr,
+            .src_end = src_image.gpu_addr + src_image.guest_size_bytes,
+            .dst_begin = dst_image.gpu_addr,
+            .dst_end = dst_image.gpu_addr + dst_image.guest_size_bytes,
+        };
+        bool found_range = false;
+        for (u32 i = 0; i < verified_blit_range_count; ++i) {
+            const auto& r = verified_blit_ranges[i];
+            if (r.as_id == range.as_id && r.src_begin == range.src_begin &&
+                r.src_end == range.src_end && r.dst_begin == range.dst_begin &&
+                r.dst_end == range.dst_end) {
+                found_range = true;
+                break;
+            }
+        }
+        if (!found_range) {
+            if (verified_blit_range_count < verified_blit_ranges.size()) {
+                verified_blit_ranges[verified_blit_range_count++] = range;
+            } else {
+                // Keep range tracking sound if more than 128 distinct blits exist.
+                blit_valid_serial.fetch_add(1, std::memory_order_release);
+                verified_blit_range_count = 0;
+            }
+        }
     }
     return true;
 }
@@ -5011,6 +5111,7 @@ void TextureCache<P>::PopAsyncFlushes() {
                         image.load_tick < download_info.tick &&
                         False(image.flags & ImageFlagBits::CpuModified)) {
                         image.flags &= ~ImageFlagBits::GpuModified;
+                        InvalidateVerifiedBlitsForImage(image);
                     }
                 }
             } else {
@@ -5077,6 +5178,7 @@ void TextureCache<P>::PopAsyncFlushes() {
                 if (!download_info.retired_image &&
                     False(image.flags & ImageFlagBits::CpuModified)) {
                     image.flags &= ~ImageFlagBits::GpuModified;
+                    InvalidateVerifiedBlitsForImage(image);
                 }
             }
             download_map.offset += image.unswizzled_size_bytes;
@@ -8191,10 +8293,12 @@ void TextureCache<P>::RegisterImage(ImageId image_id) {
     image.flags |= ImageFlagBits::Registered;
     image.channel = current_channel_id;
     image.address_space = current_address_space;
+    InvalidateVerifiedBlitsForImage(image);
     total_used_memory += ImageMemoryBytes(slot_images[image_id]);
     image.lru_index = lru_cache.Insert(image_id, frame_tick);
     image.last_lru_tick = frame_tick;
 
+    gpu_page_filter.Mark(image.address_space, image.gpu_addr, image.guest_size_bytes);
     ForEachGPUPage(image.gpu_addr, image.guest_size_bytes, [this, image_id](u64 page) {
         (*channel_state->gpu_page_table)[page].push_back(image_id);
     });
@@ -8257,6 +8361,7 @@ template <class P>
 void TextureCache<P>::UnregisterImage(ImageId image_id) {
     ++image_structure_serial;
     Image& image = slot_images[image_id];
+    InvalidateVerifiedBlitsForImage(image);
     ASSERT_MSG(True(image.flags & ImageFlagBits::Registered),
                "Trying to unregister an already registered image");
     image.flags &= ~ImageFlagBits::Registered;
@@ -9229,6 +9334,10 @@ void TextureCache<P>::PrepareImage(ImageId image_id, bool is_modification, bool 
             ClearRtHistory(image_id, image);
         }
         image.flags &= ~(ImageFlagBits::CpuModified | ImageFlagBits::GpuModified);
+        if (!is_modification) {
+            // Clears with is_modification=true immediately re-set GpuModified via MarkModification.
+            InvalidateVerifiedBlitsForImage(image);
+        }
         if (False(image.flags & ImageFlagBits::Tracked)) {
             TrackImage(image, image_id);
         }

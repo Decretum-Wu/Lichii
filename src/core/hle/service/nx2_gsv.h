@@ -698,7 +698,7 @@ private:
         event->Open(kernel);
         const std::shared_ptr<Kernel::KEvent> kept{
             event, [&kernel = kernel](Kernel::KEvent* e) { e->Close(kernel); }};
-        system.GPU().RunInOrder([&kernel = kernel, kept] { kept->Signal(kernel); });
+        system.GPU().RunSignalInOrder([&kernel = kernel, kept] { kept->Signal(kernel); });
     }
 
     // Sub 102: word 2 is the memory handle 101 returned, word 3 the job slot. The game frees the
@@ -937,7 +937,7 @@ private:
                 if (!done) {
                     done = std::make_shared<std::atomic<bool>>(false);
                     Nvidia::Devices::Nx2GpuMemoryRegistry::Defer([this, done] {
-                        system.GPU().RunInOrder(
+                        system.GPU().RunSignalInOrder(
                             [done] { done->store(true, std::memory_order_release); });
                     });
                 }
@@ -1678,7 +1678,7 @@ private:
                 done = std::make_shared<std::atomic<bool>>(false);
                 // Behind the tile unmap above, held back with it (216's DeferScope).
                 Nvidia::Devices::Nx2GpuMemoryRegistry::Defer([this, done] {
-                    system.GPU().RunInOrder(
+                    system.GPU().RunSignalInOrder(
                         [done] { done->store(true, std::memory_order_release); });
                 });
             }

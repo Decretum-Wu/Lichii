@@ -233,6 +233,8 @@ struct ComputePipelineCacheEntry {
     u32 rebuilds{};
     /// Whether a dispatch looked it up yet (kept only with EDEN_NX2_STUTTER_TRACE)
     bool used{};
+    /// Whether this entry's key hash was already added to `used_compute_this_session`
+    bool session_recorded{};
     /// Last Nx2ComputeWrites generation/address published for this entry's native shader.
     u64 write_schema_generation{};
     u64 write_schema_addr{};
@@ -264,7 +266,9 @@ public:
 
     /// key_unchanged: no register the key reads changed since this cache's last lookup, which
     /// the caller made (EDEN_NX2_RENDER_UNLEND_FAST_DELTA).
-    [[nodiscard]] GraphicsPipeline* CurrentGraphicsPipeline(bool key_unchanged = false);
+    [[nodiscard]] GraphicsPipeline* CurrentGraphicsPipeline(bool key_unchanged = false,
+                                                            bool check_color_aliases = true,
+                                                            bool check_blend0 = true);
     [[nodiscard]] u64 GraphicsLookups() const noexcept {
         return graphics_lookups;
     }
@@ -327,7 +331,9 @@ private:
     void RefreshCoverage();
 
     /// CurrentGraphicsPipeline by the key alone.
-    [[nodiscard]] GraphicsPipeline* LookupGraphicsPipeline(bool key_unchanged);
+    [[nodiscard]] GraphicsPipeline* LookupGraphicsPipeline(bool key_unchanged,
+                                                           bool check_color_aliases,
+                                                           bool check_blend0);
 
     /// The translation of a SamplesRectTextures pipeline for the textures bound now, made when
     /// there is none. Null when its build is pending and the draw is skipped.
@@ -570,6 +576,29 @@ private:
     u64 translated_again{};   ///< Evicted pipelines translated again since the last eviction
 
     ::Common::unordered_map<ComputePipelineLookupKey, ComputePipelineCacheEntry> compute_cache;
+    u64 compute_cache_version{1};
+    struct UnlentComputeSlot {
+        const Tegra::MemoryManager* memory{};
+        u64 remap_serial{};
+        u64 removal_serial{};
+        u64 cache_version{};
+        u64 schema_gen{};
+        GPUVAddr code_addr{};
+        u32 shared_alloc{};
+        u32 block_dim_x{};
+        u32 block_dim_y{};
+        u32 block_dim_z{};
+        u32 local_pos_alloc{};
+        u32 local_crs_alloc{};
+        bool native_mode{};
+        bool has_trap_prefix{};
+        bool is_oot_network_pass{};
+        u64 native_key{};
+        const ShaderInfo* shader{};
+        ComputePipeline* pipeline{};
+    };
+    static constexpr size_t UnlentComputeCacheSize = 256;
+    std::array<UnlentComputeSlot, UnlentComputeCacheSize> unlent_compute_cache{};
     /// Replaced compute pipelines, destroyed once the GPU and their queued build are done with
     /// them (tick, pipeline)
     std::deque<std::pair<u64, std::unique_ptr<ComputePipeline>>> retired_compute_pipelines;

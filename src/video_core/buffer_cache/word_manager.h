@@ -209,6 +209,10 @@ struct WordManager {
         std::span<u64> cached_words = Span(Type::CachedCPU);
         bool cleared_gpu = false;
         IterateWords(dirty_addr - cpu_addr, size, [&](size_t index, u64 mask) {
+            if ((cpu_words[index] & mask) == mask && (gpu_words[index] & mask) == 0 &&
+                (cached_words[index] & mask) == 0) [[likely]] {
+                return;
+            }
             cpu_words[index] |= mask;
             if ((gpu_words[index] & mask) != 0) {
                 gpu_words[index] &= ~mask;
@@ -266,6 +270,20 @@ struct WordManager {
     template <typename Func>
     void ForEachModifiedRange(Type type, bool clear, VAddr query_cpu_range, s64 size, Func&& func,
                               CollectedRanges* batch_ranges = nullptr) {
+        if (batch_ranges != nullptr) [[likely]] {
+            ForEachModifiedRangeWithRanges(type, clear, query_cpu_range, size, func, *batch_ranges);
+            return;
+        }
+        CollectedRanges local_ranges;
+        ForEachModifiedRangeWithRanges(type, clear, query_cpu_range, size, func, local_ranges);
+        if (!local_ranges.empty()) {
+            ApplyCollectedRanges(local_ranges, 1);
+        }
+    }
+
+    template <typename Func>
+    void ForEachModifiedRangeWithRanges(Type type, bool clear, VAddr query_cpu_range, s64 size,
+                                        Func&& func, CollectedRanges& ranges) {
         //static_assert(type != Type::Untracked);
         std::span<u64> state_words = Span(type);
         std::span<u64> untracked_words = Span(Type::Untracked);
@@ -278,8 +296,6 @@ struct WordManager {
             func(cpu_addr + pending_offset * BYTES_PER_PAGE,
                  (pending_pointer - pending_offset) * BYTES_PER_PAGE);
         };
-        CollectedRanges local_ranges;
-        CollectedRanges& ranges = batch_ranges ? *batch_ranges : local_ranges;
         IterateWords(offset, size, [&](size_t index, u64 mask) {
             if (type == Type::GPU)
                 mask &= ~untracked_words[index];
@@ -318,9 +334,6 @@ struct WordManager {
         });
         if (pending) {
             release();
-        }
-        if (batch_ranges == nullptr && !local_ranges.empty()) {
-            ApplyCollectedRanges(local_ranges, 1);
         }
     }
 

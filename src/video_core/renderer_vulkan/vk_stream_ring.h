@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cstddef>
 #include <optional>
 
@@ -23,8 +24,13 @@ public:
     static constexpr size_t MaxReuseRegionLag = 4;
 
     StreamRing(size_t size_, size_t alignment_)
-        : size{size_}, region_size{size_ / NumRegions}, alignment{alignment_} {
+        : size{size_}, region_size{size_ / NumRegions},
+          region_shift{std::has_single_bit(region_size)
+                           ? static_cast<u32>(std::countr_zero(region_size))
+                           : 0u},
+          alignment{alignment_} {
         region_epochs[0] = 1;
+        RefreshFastWindow();
     }
 
     [[nodiscard]] size_t RegionSize() const noexcept {
@@ -100,18 +106,36 @@ public:
     /// separate buffer and the cursor stays where it is, so the next request asks again. Requests
     /// larger than a region always get none.
     /// Fast path when `bytes` stays inside the already-cleared current region without crossing
-    /// a region boundary (no tick/clock query needed).
+    /// a region boundary (no tick/clock query and zero divisions).
     [[nodiscard]] std::optional<size_t> TryAllocateFast(size_t bytes) noexcept {
         const size_t end = iterator + bytes;
-        if (bytes <= region_size && end < size && Region(used_iterator) == Region(iterator) &&
-            Region(end) <= Region(free_iterator)) [[likely]] {
+        if (end <= fast_limit) [[likely]] {
             const size_t offset = iterator;
-            used_iterator = iterator;
-            free_iterator = (std::max)(free_iterator, end);
+            used_iterator = offset;
+            if (end > free_iterator) {
+                free_iterator = end;
+            }
             iterator = Common::AlignUp(end, alignment);
             return offset;
         }
         return std::nullopt;
+    }
+
+    /// As TryAllocateFast, also returning the current region's epoch without recomputing Region().
+    [[nodiscard]] bool TryAllocateFastWithEpoch(size_t bytes, size_t& offset_out,
+                                                u64& epoch_out) noexcept {
+        const size_t end = iterator + bytes;
+        if (end <= fast_limit) [[likely]] {
+            offset_out = iterator;
+            epoch_out = fast_epoch;
+            used_iterator = offset_out;
+            if (end > free_iterator) {
+                free_iterator = end;
+            }
+            iterator = Common::AlignUp(end, alignment);
+            return true;
+        }
+        return false;
     }
 
     template <typename IsFree>
@@ -154,6 +178,7 @@ public:
         }
         const size_t offset = iterator;
         iterator = Common::AlignUp(iterator + bytes, alignment);
+        RefreshFastWindow();
         return offset;
     }
 
@@ -175,12 +200,27 @@ public:
             ++region_epochs[r];
         }
         iterator = Common::AlignUp(offset + bytes, alignment);
+        RefreshFastWindow();
         return offset;
     }
 
 private:
+    void RefreshFastWindow() noexcept {
+        const size_t cur_r = Region(iterator);
+        const size_t free_r = Region(free_iterator);
+        if (Region(used_iterator) == cur_r && cur_r <= free_r && iterator < size) {
+            const size_t region_end = (cur_r + 1) * region_size;
+            const size_t limit = (std::min)(region_end, size);
+            fast_limit = limit > 0 ? limit - 1 : 0;
+            fast_epoch = region_epochs[cur_r];
+        } else {
+            fast_limit = 0;
+            fast_epoch = 0;
+        }
+    }
+
     [[nodiscard]] size_t Region(size_t iter) const noexcept {
-        return iter / region_size;
+        return region_shift != 0 ? (iter >> region_shift) : (iter / region_size);
     }
 
     template <typename IsFree>
@@ -192,7 +232,10 @@ private:
 
     size_t size;
     size_t region_size;
+    u32 region_shift{};
     size_t alignment;
+    size_t fast_limit{};
+    u64 fast_epoch{};
     size_t iterator = 0;      ///< Where the next range starts
     size_t used_iterator = 0; ///< Ranges from here to the cursor are not marked yet
     size_t free_iterator = 0; ///< The regions up to the one holding this were checked in this lap

@@ -334,6 +334,7 @@ public:
         size_t channel_id{};
         /// When non-zero, enabled vertex buffer slots to rebind on a new command buffer epoch.
         u32 ensure_vertex_mask{};
+        bool ensure_index{};
         bool handles_deferred{};
         std::array<u16, NUM_STAGES> stage_entries{};
         /// Texture and image handles as read from memory, in descriptor order.
@@ -350,6 +351,8 @@ public:
         };
         std::array<InlineCbufSlice, 6> inline_cbuf_slices;
         u64 inline_ring_end{};
+        u32 root_tables_ring_offset{};
+        u16 root_tables_size{};
         u8 inline_cbuf_count{};
         /// The buffer commands, played on GPURender as the draw's stamp.
         VideoCommon::CommandArena commands;
@@ -397,22 +400,26 @@ public:
         u64 h = k.unique_hashes[1] ^ (k.unique_hashes[5] * 0x9e3779b97f4a7c15ULL);
         h ^= (k.unique_hashes[0] ^ k.unique_hashes[2] ^ k.unique_hashes[3] ^ k.unique_hashes[4]) *
              0xbf58476d1ce4e5b9ULL;
-        h ^= (s0 ^ (cf * 0x517cc1b727220a95ULL) ^ k.state.raw2) * 0x94d049bb133111ebULL;
+        h ^= (s0 ^ (cf * 0x517cc1b727220a95ULL) ^ k.state.attribute_types) *
+             0x94d049bb133111ebULL;
         return h;
     }
 
     [[nodiscard]] GraphicsPipeline* Next(const GraphicsPipelineCacheKey& current_key) noexcept {
-        if (key == current_key) {
+        const size_t n = transitions.size();
+#if defined(__GNUC__) || defined(__clang__)
+        if (n != 0) [[likely]] {
+            __builtin_prefetch(transitions[0].pipeline, 0, 1);
+        }
+#endif
+        const u64 h = QuickKeyHash(current_key);
+        if (quick_hash == h && key == current_key) {
             return this;
         }
-        const u64 h = QuickKeyHash(current_key);
-        const size_t n = transition_hashes.size();
         for (size_t i = 0; i < n; ++i) {
-            if (transition_hashes[i] == h && transition_keys[i] == current_key) {
-                GraphicsPipeline* const found = transitions[i];
+            if (transitions[i].hash == h && transitions[i].pipeline->key == current_key) {
+                GraphicsPipeline* const found = transitions[i].pipeline;
                 if (i != 0) {
-                    std::swap(transition_hashes[0], transition_hashes[i]);
-                    std::swap(transition_keys[0], transition_keys[i]);
                     std::swap(transitions[0], transitions[i]);
                 }
                 return found;
@@ -474,8 +481,6 @@ public:
 
     /// Forgets the transitions, which may point to pipelines the cache evicted.
     void ClearTransitions() noexcept {
-        transition_hashes.clear();
-        transition_keys.clear();
         transitions.clear();
     }
 
@@ -659,6 +664,7 @@ private:
     void Validate();
 
     const GraphicsPipelineCacheKey key;
+    const u64 quick_hash{QuickKeyHash(key)};
     u8 color_slots{};
     Tegra::Engines::Maxwell3D* maxwell3d;
     Tegra::MemoryManager* gpu_memory;
@@ -676,10 +682,36 @@ private:
     mutable std::atomic<bool> can_unlend_fast{false};
     bool unlend_texel_buffers{};
     bool unlend_images{};
+    bool has_any_ssbo{};
+    bool ssbo_has_indirect{};
+    bool ssbo_uses_root_tables{};
+    bool handle_uses_root_tables{};
+    bool handle_has_indirect_ssbo_ptr{};
+    bool back_has_indirect_reads{};
+    u8 stages_present_mask{};
+    u8 ssbo_stages_mask{};
+    u8 handle_cbuf_stages_mask{};
+    u8 handle_ssbo_stages_mask{};
+    u32 num_descriptor_entries{};
+    u32 num_buffer_entries{};
+    size_t num_image_elements{};
+    std::array<u32, 5> enabled_uniform_buffer_masks{};
+    VideoCommon::UniformBufferSizes uniform_buffer_sizes{};
+    struct FlatSsboDesc {
+        u8 stage{};
+        u8 ssbo_index{};
+        u8 cbuf_index{};
+        u8 flags{}; // bit 0: is_written, bit 1: is_bindless_cbuf
+        u32 cbuf_offset{};
+        u32 indirect_offset{~0U};
+    };
+    boost::container::small_vector<FlatSsboDesc, 8> flat_ssbos;
 
-    std::vector<u64> transition_hashes;
-    std::vector<GraphicsPipelineCacheKey> transition_keys;
-    std::vector<GraphicsPipeline*> transitions;
+    struct Transition {
+        u64 hash;
+        GraphicsPipeline* pipeline;
+    };
+    boost::container::small_vector<Transition, 8> transitions;
     VideoCommon::EvictedPointerSlots::Slots mapped_pointers;
     u64 last_use_frame{};
     bool used{};
@@ -704,14 +736,6 @@ private:
     std::array<std::array<std::pair<u32, u32>, Tegra::Engines::Maxwell3D::Regs::MaxConstBuffers>,
                NUM_STAGES>
         ssbo_only_cbuf_ranges{};
-    bool has_any_ssbo{};
-    bool ssbo_has_indirect{};
-    bool handle_has_indirect_ssbo_ptr{};
-    bool back_has_indirect_reads{};
-    u8 stages_present_mask{};
-    u8 ssbo_stages_mask{};
-    u8 handle_cbuf_stages_mask{};
-    u8 handle_ssbo_stages_mask{};
     /// Per-pipeline ConfigureBack cache: reuses resolved texture/image handles (and skips SSBO
     /// re-binding/updating when this pipeline ran immediately before) while all watched cbuf
     /// byte spans and dirty serials are unchanged.
@@ -765,10 +789,6 @@ private:
         bool valid{};
     };
     BackCache back_cache{};
-    std::array<u32, 5> enabled_uniform_buffer_masks{};
-    VideoCommon::UniformBufferSizes uniform_buffer_sizes{};
-    u32 num_descriptor_entries{};
-    u32 num_buffer_entries{};
     /// Set 1 (Shader::IsSeparateTextureArray): its layout and bindings, which stages keep their
     /// large texture arrays there, and the set the draw being configured binds (and the one the
     /// delta draws keep).
@@ -778,7 +798,6 @@ private:
     std::array<bool, NUM_STAGES> stage_separates{};
     std::shared_ptr<SeparateArraySet> current_separate_set;
     std::weak_ptr<SeparateArraySet> delta_separate_set;
-    size_t num_image_elements{};
     std::vector<SampledImage> sampled_images;
     u32 num_textures{};
     bool fragment_has_color0_output{};
@@ -840,10 +859,10 @@ private:
     u64 kept_scale_epoch{};
     bool kept_images_valid{};
 
-    /// 8-bucket x 2-way (16-slot) cache of resolved image/sampler descriptors for ConfigureRender.
+    /// 32-bucket x 4-way (128-slot) cross-frame cache of resolved image/sampler descriptors.
     struct RenderImageCacheEntry {
         u64 hash{};
-        boost::container::small_vector<u32, 32> handles;
+        boost::container::small_vector<u32, 8> handles;
         bool via_header_index{};
         u64 frame_tick{};
         u64 removal_serial{};
@@ -856,16 +875,16 @@ private:
         const void* gpu_memory{};
         TextureCache::ImageSnapshot image_snapshot;
         TextureCache::SamplerSnapshot sampler_snapshot;
-        boost::container::small_vector<VideoCommon::ImageViewInOut, 32> views;
-        boost::container::small_vector<DescriptorUpdateEntry, 32> entries;
+        boost::container::small_vector<VideoCommon::ImageViewInOut, 8> views;
+        boost::container::small_vector<DescriptorUpdateEntry, 8> entries;
         std::array<std::pair<u16, u16>, NUM_STAGES> stage_ranges{};
         std::array<u32, Shader::Backend::SPIRV::NUM_TEXTURE_AND_IMAGE_SCALING_WORDS> rescaling{};
         u32 use_tick{};
         bool valid{};
     };
     struct RenderImageCache {
-        static constexpr size_t Buckets = 8;
-        static constexpr size_t Ways = 2;
+        static constexpr size_t Buckets = 32;
+        static constexpr size_t Ways = 4;
         std::array<std::array<RenderImageCacheEntry, Ways>, Buckets> buckets{};
         u32 tick{};
         u16 misses{};

@@ -46,33 +46,50 @@ struct VertexInputKey {
     }
 };
 
-/// Built vertex input states by their keys, direct-mapped. A state is immutable once built and
-/// shared with the recorded commands that set it, so replacing an entry never frees a state a
+/// Built vertex input states by their keys, 2-way set-associative. A state is immutable once built
+/// and shared with the recorded commands that set it, so replacing an entry never frees a state a
 /// pending command still reads.
 template <typename State>
 class VertexInputCache {
 public:
-    static constexpr size_t NumEntries = 256;
+    static constexpr size_t NumBuckets = 256;
+    static constexpr size_t Ways = 2;
+    static constexpr size_t NumEntries = NumBuckets * Ways;
 
     [[nodiscard]] std::shared_ptr<const State> Find(const VertexInputKey& key, u64 hash) const {
         if (entries.empty()) {
             return nullptr;
         }
-        const Entry& entry = entries[hash % NumEntries];
-        if (entry.state == nullptr || entry.hash != hash || !(entry.key == key)) {
-            return nullptr;
+        const size_t base = static_cast<size_t>(hash & (NumBuckets - 1)) * Ways;
+        for (size_t w = 0; w < Ways; ++w) {
+            const Entry& entry = entries[base + w];
+            if (entry.state != nullptr && entry.hash == hash && entry.key == key) {
+                return entry.state;
+            }
         }
-        return entry.state;
+        return nullptr;
     }
 
     void Insert(const VertexInputKey& key, u64 hash, std::shared_ptr<const State> state) {
         if (entries.empty()) {
             entries.resize(NumEntries);
         }
-        Entry& entry = entries[hash % NumEntries];
-        entry.hash = hash;
-        entry.key = key;
-        entry.state = std::move(state);
+        const size_t base = static_cast<size_t>(hash & (NumBuckets - 1)) * Ways;
+        Entry* target = &entries[base];
+        for (size_t w = 0; w < Ways; ++w) {
+            Entry& entry = entries[base + w];
+            if (entry.state == nullptr || (entry.hash == hash && entry.key == key)) {
+                target = &entry;
+                break;
+            }
+            if (entry.tick < target->tick) {
+                target = &entry;
+            }
+        }
+        target->hash = hash;
+        target->key = key;
+        target->state = std::move(state);
+        target->tick = ++tick;
     }
 
 private:
@@ -80,8 +97,10 @@ private:
         u64 hash{};
         VertexInputKey key{};
         std::shared_ptr<const State> state;
+        u32 tick{};
     };
     std::vector<Entry> entries;
+    u32 tick{};
 };
 
 /// Returns true when any active vertex stream's current stride differs from the last stride

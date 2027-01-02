@@ -171,9 +171,9 @@ ComputeBufferCopy::~ComputeBufferCopy() = default;
 void ComputeBufferCopy::Copy(vk::CommandBuffer cmdbuf, VkBuffer src, VkBuffer dst,
                              std::span<const VkBufferCopy> regions) const {
     // The rows of a dispatch run in no order, so two regions must not write the same bytes.
-    std::vector<VkBufferCopy> disjoint;
+    boost::container::small_vector<VkBufferCopy, 16> disjoint;
     if (HasOverlap(regions)) {
-        disjoint = NonOverlappingQueryCopies(regions);
+        AppendNonOverlappingQueryCopies(regions, disjoint);
         regions = disjoint;
     }
     // Conditional rendering would skip the dispatches.

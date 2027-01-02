@@ -1853,7 +1853,7 @@ bool WaitForFlag(const std::atomic<bool>& flag, std::chrono::steady_clock::time_
     u32 batches = 0;
     while (std::chrono::steady_clock::now() < deadline) {
         for (u32 outer = 0; outer < 4; ++outer) {
-            for (u32 i = 0; i < 4; ++i) {
+            for (u32 i = 0; i < 16; ++i) {
 #if defined(_MSC_VER) && (defined(_M_X64) || defined(_M_IX86))
                 _mm_pause();
 #elif defined(__x86_64__) || defined(__i386__)
@@ -1868,7 +1868,7 @@ bool WaitForFlag(const std::atomic<bool>& flag, std::chrono::steady_clock::time_
                 return true;
             }
         }
-        if ((++batches & 7U) == 0) {
+        if ((++batches & 15U) == 0) {
             std::this_thread::yield();
             if (flag.load(std::memory_order_acquire)) {
                 return true;

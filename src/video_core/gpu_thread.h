@@ -78,10 +78,18 @@ struct GPUTickCommand final {};
 
 /// Command to run a function on the GPU thread after the commands queued before it
 struct RunCommand final {
+    enum class Kind : u8 {
+        General,
+        BeforeLaterReads,
+        Signal,
+        Unmap,
+        SparseMap,
+    };
+
     std::function<void()> func;
-    /// With the GPU split, run on its front (after draining the back) instead of deferring to the
-    /// back, so command lists read after this one see what func did (GMMU maps).
-    bool before_later_reads{};
+    Kind kind{Kind::General};
+    GPUVAddr unmap_addr{};
+    u64 unmap_size{};
 };
 
 using CommandData =
@@ -135,6 +143,16 @@ public:
 
     /// Runs func on the GPU thread once the commands queued before it have been processed.
     void Run(std::function<void()>&& func, bool is_async, bool before_later_reads = false);
+
+    /// Runs a host-only signal callback on the GPU thread without marking memory or mapping changes.
+    void RunSignal(std::function<void()>&& func, bool is_async);
+
+    /// Runs a GPU unmap callback on the GPU thread with placed mapping-change tracking.
+    void RunUnmap(GPUVAddr gpu_addr, u64 size, std::function<void()>&& func, bool is_async);
+
+    /// Runs a sparse-tile SMMU remap callback on the GPU thread with placed mapping-change
+    /// tracking (no eager front drain; overlapping front reads wait on MappingChangeTarget).
+    void RunSparseMap(GPUVAddr gpu_addr, u64 size, std::function<void()>&& func, bool is_async);
 
     void NotifyShutdown();
 

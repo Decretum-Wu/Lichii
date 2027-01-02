@@ -281,10 +281,23 @@ public:
     /// split drains), for a func that changes what they read.
     void RunInOrder(std::function<void()>&& func, bool before_later_reads = false);
 
+    /// RunInOrder for a host-only notification (e.g. signaling a KEvent or setting an atomic)
+    /// that neither writes guest memory nor modifies GPU address mappings.
+    void RunSignalInOrder(std::function<void()>&& func);
+
+    /// RunInOrder for GPU memory unmaps over [gpu_addr, gpu_addr + size): records a placed
+    /// mapping change so unrelated front reads/QMDs do not stall or lose sync.
+    void UnmapInOrder(GPUVAddr gpu_addr, u64 size, std::function<void()>&& func);
+
     /// RunInOrder for GPU memory maps: also done before the GPU thread reads the command lists
     /// submitted later (with the GPU split, on its front rather than its back).
     /// [gpu_addr, gpu_addr + size) is the range of GPU addresses the map changes.
     void MapInOrder(GPUVAddr gpu_addr, u64 size, std::function<void()>&& func);
+
+    /// RunInOrder for Switch 2 sparse-tile SMMU remaps over [gpu_addr, gpu_addr + size):
+    /// does not modify GMMU page tables, so it uses placed mapping-change tracking instead of
+    /// eagerly draining the GPU front.
+    void SparseTileInOrder(GPUVAddr gpu_addr, u64 size, std::function<void()>&& func);
 
     /// Whether a MapInOrder over part of [gpu_addr, gpu_addr + size) is queued and not done yet.
     [[nodiscard]] bool IsMapPending(GPUVAddr gpu_addr, u64 size) const;

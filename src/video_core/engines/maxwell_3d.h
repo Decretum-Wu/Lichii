@@ -3161,6 +3161,31 @@ public:
 
     /// Store temporary hw register values, used by some calls to restore state after a operation
     Regs shadow_state;
+    /// Bitmap of registers whose Track/TrackWithFilter shadow_state updates were deferred in
+    /// WriteStateRegisters (copied from regs on shadow_ram_control changes or readers).
+    std::array<u64, (Regs::NUM_REGS + 63) / 64> shadow_deferred_bits{};
+    bool shadow_has_deferred{};
+
+    void FlushDeferredShadow() noexcept {
+        if (!shadow_has_deferred) [[likely]] {
+            return;
+        }
+        u32* const dst = shadow_state.reg_array.data();
+        const u32* const src = regs.reg_array.data();
+        for (size_t w = 0; w < shadow_deferred_bits.size(); ++w) {
+            u64 bits = shadow_deferred_bits[w];
+            if (bits == 0) {
+                continue;
+            }
+            shadow_deferred_bits[w] = 0;
+            const size_t base = w * 64;
+            for (; bits != 0; bits &= bits - 1) {
+                const size_t idx = base + static_cast<size_t>(std::countr_zero(bits));
+                dst[idx] = src[idx];
+            }
+        }
+        shadow_has_deferred = false;
+    }
 
     // None Engine
     enum class EngineHint : u32 {
@@ -3299,6 +3324,8 @@ public:
 
     /// EDEN_NX2_RENDER_VIEW_VERIFY: the words and bindings the next draw sends GPURender's view.
     std::unique_ptr<VideoCommon::Nx2RenderView::Writes> render_view_writes;
+    /// Set by HLE draw/clear macros in macro.cpp when they mutate HleWords without ProcessDirtyRegisters.
+    bool hle_words_dirty{};
 
     DrawManager draw_manager;
 
@@ -3376,9 +3403,15 @@ private:
         const auto control = shadow_state.shadow_ram_control;
         if (control == Regs::ShadowRamControl::Track ||
             control == Regs::ShadowRamControl::TrackWithFilter) {
+            if (shadow_has_deferred) [[unlikely]] {
+                shadow_deferred_bits[method >> 6] &= ~(u64{1} << (method & 63));
+            }
             return shadow_state.reg_array[method] = argument;
         }
         if (control == Regs::ShadowRamControl::Replay) {
+            if (shadow_has_deferred) [[unlikely]] {
+                FlushDeferredShadow();
+            }
             return shadow_state.reg_array[method];
         }
         return argument;
@@ -3505,7 +3538,7 @@ private:
         u64 cached_uncache_gen{};
         bool checked_headers{};
     };
-    static constexpr size_t BoundConstBufferSlots = 4;
+    static constexpr size_t BoundConstBufferSlots = 16;
     std::array<BoundConstantBuffer, BoundConstBufferSlots> bound_constant_buffers{};
     u32 bound_cb_next{};
 

@@ -88,6 +88,11 @@ inline void Nx2MarkGpuWritten(u64 device_address, u64 size) {
 // the split and flushing the caches (BufferCache::Nx2ReadListCopy).
 inline std::array<std::atomic<u64>, (u64{1} << (36 - Nx2WrittenPageBits)) / 64> g_nx2_command_list_pages{};
 inline std::atomic<bool> g_nx2_has_command_list_pages{false};
+inline std::atomic<u64> g_nx2_command_list_page_generation{1};
+
+[[nodiscard]] inline u64 Nx2CommandListPageGeneration() noexcept {
+    return g_nx2_command_list_page_generation.load(std::memory_order_acquire);
+}
 
 inline void Nx2MarkCommandListPage(u64 device_address) {
     const u64 page = device_address >> Nx2WrittenPageBits;
@@ -97,8 +102,10 @@ inline void Nx2MarkCommandListPage(u64 device_address) {
     auto& word = g_nx2_command_list_pages[page / 64];
     const u64 bit = u64{1} << (page % 64);
     if ((word.load(std::memory_order_relaxed) & bit) == 0) {
-        word.fetch_or(bit, std::memory_order_relaxed);
-        g_nx2_has_command_list_pages.store(true, std::memory_order_relaxed);
+        if ((word.fetch_or(bit, std::memory_order_relaxed) & bit) == 0) {
+            g_nx2_has_command_list_pages.store(true, std::memory_order_relaxed);
+            g_nx2_command_list_page_generation.fetch_add(1, std::memory_order_release);
+        }
     }
 }
 
@@ -119,6 +126,7 @@ inline void Nx2ClearGpuWrittenPages() {
         word.store(0, std::memory_order_relaxed);
     }
     g_nx2_has_command_list_pages.store(false, std::memory_order_relaxed);
+    g_nx2_command_list_page_generation.fetch_add(1, std::memory_order_release);
     g_nx2_gpu_written_generation.fetch_add(1, std::memory_order_release);
 }
 

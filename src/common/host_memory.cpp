@@ -1223,8 +1223,10 @@ public:
             return;
         }
 
+#ifndef __linux__
         // We are removing a placeholder.
         free_manager.AllocateBlock(virtual_base + virtual_offset, length);
+#endif
 
         // Deduce mapping protection flags.
         int prot_flags = PROT_NONE;
@@ -1255,12 +1257,22 @@ public:
             return;
         }
 
+#ifdef __linux__
+        // On Linux, vma_merge automatically merges adjacent anonymous PROT_NONE mappings.
+        // Passing FreeRegionManager's multi-GiB merged gap to mmap(MAP_FIXED) exceeds the kernel's
+        // single-page TLB flush ceiling and upgrades small unmaps into full-mm CR3 TLB shootdowns
+        // across every vCPU.
+        void* ret = mmap(virtual_base + virtual_offset, length, PROT_NONE,
+                         MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0);
+        ASSERT_MSG(ret != MAP_FAILED, "mmap: {}", strerror(errno));
+#else
         // Merge with any adjacent placeholder mappings.
         auto [merged_pointer, merged_size] =
             free_manager.FreeBlock(virtual_base + virtual_offset, length);
 
         void* ret = mmap(merged_pointer, merged_size, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0);
         ASSERT_MSG(ret != MAP_FAILED, "mmap: {}", strerror(errno));
+#endif
     }
 
     void Protect(size_t virtual_offset, size_t length, bool read, bool write, bool execute) {
@@ -1852,11 +1864,15 @@ void HostMemory::ClearBackingRegion(size_t physical_offset, size_t length, u32 f
     // the granules that may hold data (title 1's heap made the host commit every page of it).
     // A granule cleared in full is zero again.
 #ifdef __linux__
-    // Handing a whole granule back to the kernel frees its RAM; a memset would commit it.
-    static const bool punch = [] {
+    // Handing large whole spans back to the kernel frees their RAM without committing pages,
+    // while hot/small clears (< 2 MiB) zero resident pages in-place to avoid per-64 KiB
+    // FALLOC_FL_PUNCH_HOLE i_mmap_lock_write + cross-core TLB shootdowns and minor fault storms.
+    static const bool punch_env = [] {
         const char* value = std::getenv("EDEN_PUNCH_HOLE");
         return value == nullptr || value[0] != '0';
     }();
+    constexpr size_t PunchMinBytes = size_t{2} << 20;
+    const bool punch = punch_env && length >= PunchMinBytes && impl != nullptr;
 #endif
     const size_t end = physical_offset + length;
     for (size_t offset = physical_offset; offset < end;) {
@@ -1866,35 +1882,54 @@ void HostMemory::ClearBackingRegion(size_t physical_offset, size_t length, u32 f
         const size_t clear_end = (std::min)(granule_end, end);
         if ((granules[index].load(std::memory_order_acquire) & GranuleDirty) != 0) {
             const bool whole = offset == granule_begin && clear_end == granule_end;
-            bool cleared = false;
 #ifdef __linux__
+            if (whole && punch) {
+                // Coalesce contiguous whole dirty unpinned granules into a single PunchHole call.
+                size_t run_end_idx = index;
+                size_t run_offset = offset;
+                while (run_offset + (size_t{1} << GranuleShift) <= end) {
+                    const size_t idx = run_end_idx;
 #ifdef LICHII_ENABLE_VTX_HLE
-            // Reserve the granule for the syscall instead of taking the import mutex on every
-            // clear. Pinned granules are zeroed in place to keep the GPU and CPU on the same page.
-            u8 expected = GranuleUsed | GranuleDirty;
-            const bool punching = whole && punch && impl &&
-                                  granules[index].compare_exchange_strong(
-                                      expected, GranuleUsed | GranulePunching, std::memory_order_acq_rel);
-            if (punching) {
-                cleared = impl->PunchHole(granule_begin, granule_end - granule_begin);
-            }
+                    u8 expected = GranuleUsed | GranuleDirty;
+                    if (!granules[idx].compare_exchange_strong(expected,
+                                                               GranuleUsed | GranulePunching,
+                                                               std::memory_order_acq_rel)) {
+                        break;
+                    }
 #else
-            cleared = whole && punch && impl && impl->PunchHole(granule_begin, granule_end - granule_begin);
+                    if ((granules[idx].load(std::memory_order_acquire) & GranuleDirty) == 0) {
+                        break;
+                    }
 #endif
-#endif
-            if (!cleared) {
-                std::memset(backing_base + offset, 0, clear_end - offset);
-                g_zero_filled_bytes.fetch_add(clear_end - offset, std::memory_order_relaxed);
-            }
-#if defined(LICHII_ENABLE_VTX_HLE) && defined(__linux__)
-            if (punching) {
-                const auto state = granules[index].fetch_and(static_cast<u8>(~GranulePunching),
-                                                             std::memory_order_release);
-                if ((state & GranulePinned) != 0) {
-                    granules[index].notify_one();
+                    ++run_end_idx;
+                    run_offset += size_t{1} << GranuleShift;
                 }
-            } else
+                if (run_end_idx > index) {
+                    const size_t run_len = (run_end_idx - index) << GranuleShift;
+                    const bool punched = impl->PunchHole(granule_begin, run_len);
+                    if (!punched) {
+                        std::memset(backing_base + granule_begin, 0, run_len);
+                        g_zero_filled_bytes.fetch_add(run_len, std::memory_order_relaxed);
+                    }
+                    for (size_t idx = index; idx < run_end_idx; ++idx) {
+#ifdef LICHII_ENABLE_VTX_HLE
+                        const auto state = granules[idx].fetch_and(
+                            static_cast<u8>(~GranulePunching), std::memory_order_release);
+                        if ((state & GranulePinned) != 0) {
+                            granules[idx].notify_one();
+                        }
+#else
+                        granules[idx].fetch_and(static_cast<u8>(~GranuleDirty),
+                                                std::memory_order_release);
 #endif
+                    }
+                    offset = run_offset;
+                    continue;
+                }
+            }
+#endif
+            std::memset(backing_base + offset, 0, clear_end - offset);
+            g_zero_filled_bytes.fetch_add(clear_end - offset, std::memory_order_relaxed);
             if (whole) {
                 granules[index].fetch_and(static_cast<u8>(~GranuleDirty), std::memory_order_release);
             }

@@ -84,8 +84,10 @@ public:
         u32 operation;
         std::chrono::steady_clock::time_point since;
         std::chrono::steady_clock::time_point last_fences; ///< When it last released fences
-        /// When an unmet poll last drained (CanResumeAcquire)
+        /// When an unmet poll last kicked or drained (CanResumeAcquire)
         std::chrono::steady_clock::time_point last_drain;
+        /// When an unmet poll last ran a full synchronous DrainBack (CanResumeAcquire)
+        std::chrono::steady_clock::time_point last_full_drain;
         bool reported; ///< The 2 s warning was logged
 
         [[nodiscard]] bool Matches(u32 current) const;

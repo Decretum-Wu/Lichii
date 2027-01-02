@@ -107,6 +107,9 @@ public:
         size_t channel_id{};
         u64 stamp{};
         u64 inline_ring_end{};
+        /// When > 16 buffer entries, entries live in render_inline_ring (zero heap malloc/free).
+        u32 inline_entries_offset{};
+        u16 inline_entries_count{};
     };
     /// Whether the pipeline's dispatches can go unlent: built and bound, no texture or image
     /// buffers, no byte-addressed images.
@@ -117,8 +120,7 @@ public:
         return !info.image_descriptors.empty();
     }
     [[nodiscard]] bool HasWrittenStorageBuffers() const noexcept {
-        return std::ranges::any_of(info.storage_buffers_descriptors,
-                                   [](const auto& desc) { return desc.is_written; });
+        return has_written_ssbos;
     }
     struct HandleCbufRange {
         u32 cbuf_index;
@@ -239,14 +241,34 @@ private:
     const u64 binary_key;
     GuestDescriptorQueue& guest_descriptor_queue;
     DescriptorBufferRing& descriptor_buffer_ring;
+    /// Hot dispatch metadata placed ahead of the 7.5 KiB Shader::Info so ConfigureBack stays in
+    /// the opening cache lines of ComputePipeline.
+    u64 shader_hash{};
+    u32 constant_buffer_mask{};
+    u32 num_descriptor_entries{};
+    u32 num_buffer_entries{};
+    u32 num_image_elements{};
+    bool unlend_ok{};
+    bool has_written_ssbos{};
+    bool any_texture_is_storage_ptr{};
+    bool uses_push_descriptor{false};
+    bool uses_descriptor_buffer{false};
+    VideoCommon::ComputeUniformBufferSizes uniform_buffer_sizes{};
+    struct FlatComputeSsboDesc {
+        u8 cbuf_index{};
+        u8 flags{}; // bit 0: is_written, bit 1: is_bindless_cbuf
+        u8 write_extent_idx{0xFF};
+        u32 cbuf_offset{};
+        u32 indirect_offset{~0U};
+    };
+    boost::container::small_vector<FlatComputeSsboDesc, 8> flat_ssbos;
+    boost::container::small_vector<Shader::StorageWriteExtent, 4> flat_write_extents;
     /// Read on the render thread while a deferred emission runs: never written after construction.
     Shader::Info info;
     /// Whether the SPIR-V uses cooperative matrices, for the build only: info's at construction,
     /// then the deferred emission's, set in the job's CPU stage before its driver stage builds.
     bool uses_cooperative_matrix{};
-    u64 shader_hash{};
-    u32 num_descriptor_entries{};
-    bool unlend_ok{};
+    std::vector<u8> texture_is_storage_ptr;
     u32 handle_cbufs{};
     u32 dynamic_handle_cbufs{};
     boost::container::small_vector<HandleCbufRange, 16> handle_cbuf_ranges;
@@ -255,13 +277,9 @@ private:
     bool wait_timed_out{};
     std::vector<SampledImage> sampled_images;
 
-    VideoCommon::ComputeUniformBufferSizes uniform_buffer_sizes{};
-
     vk::ShaderModule spv_module;
     std::vector<u8> kept_spirv;
     VkDescriptorSetLayout descriptor_set_layout{}; ///< Owned by the PipelineLayoutCache
-    bool uses_push_descriptor{false};
-    bool uses_descriptor_buffer{false};
     DescriptorBufferLayout descriptor_buffer_layout;
     DescriptorAllocator descriptor_allocator;
     VkPipelineLayout pipeline_layout{}; ///< Owned by the PipelineLayoutCache

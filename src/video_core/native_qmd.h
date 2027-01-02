@@ -3,6 +3,7 @@
 #pragma once
 #include <algorithm>
 #include <array>
+#include <boost/container/small_vector.hpp>
 #include <cstdint>
 #include <functional>
 #include <optional>
@@ -131,13 +132,13 @@ public:
         struct Pending { Address address; Word action; Word count; };
         auto& states = *table;
         // What `read` returns is used before the next read only: a table entry holds no copy.
-        Descriptor descriptor{};
+        Descriptor descriptor;
         std::string_view error;
-        std::array<Pending, 256> pending{};
-        std::size_t count = 1;
-        pending[0] = {address, argument & 15, ((argument >> 14) & 0x3ff) + 1};
-        for (std::size_t i = 0; i < count; ++i) {
+        boost::container::small_vector<Pending, 8> pending;
+        pending.push_back({address, argument & 15, ((argument >> 14) & 0x3ff) + 1});
+        for (std::size_t i = 0; i < pending.size(); ++i) {
             const auto request = pending[i];
+            bool just_read = false;
             if (states.size() >= 4096 && !states.contains(request.address)) {
                 // Finished QMDs with nothing deferred are only history, drop them instead of stalling.
                 if (attempting) {
@@ -152,13 +153,13 @@ public:
                 });
                 if (states.size() >= 4096) return "QMD cache limit";
             }
+            const auto [it, inserted] = states.try_emplace(request.address);
             if (attempting) {
-                const auto found = states.find(request.address);
-                undo.emplace_back(request.address, found != states.end()
-                                                       ? std::optional<State>{found->second}
-                                                       : std::nullopt);
+                undo.emplace_back(request.address,
+                                  inserted ? std::nullopt : std::optional<State>{it->second});
             }
-            auto& state = states[request.address];
+            State* state_ptr = &it->second;
+            auto& state = *state_ptr;
             if (request.action == 3 || request.action == 2) {
                 if (request.action == 3 || !state.loaded) {
                     if (!read(request.address, descriptor))
@@ -175,6 +176,7 @@ public:
                     state.deferred = 0;
                     state.loaded = true;
                     state.completed = false;
+                    just_read = true;
                 }
                 state.scheduled = true;
             } else if (request.action == 7 || request.action == 12) {
@@ -194,17 +196,26 @@ public:
             if (!state.loaded || !state.scheduled || state.completed || state.dependencies > 0) continue;
             if (state.dependencies < 0) return "QMD dependency underflow";
             // The SDK patches release payloads while a scheduled QMD is
-            // waiting for its remaining dependencies. Fetch them at execution.
-            if (!read(request.address, descriptor))
-                return "unmapped QMD";
-            const auto qmd = descriptor;
-            if ((qmd[18] & 0xff) != 0x30 || (qmd[4] & 0x100)) return "unsupported QMD version or queue";
+            // waiting for its remaining dependencies. Fetch them at execution unless we just
+            // read this exact QMD above with zero dependencies remaining.
+            if (!just_read) {
+                if (!read(request.address, descriptor))
+                    return "unmapped QMD";
+                if ((descriptor[18] & 0xff) != 0x30 || (descriptor[4] & 0x100))
+                    return "unsupported QMD version or queue";
+            }
+            const auto& qmd = descriptor;
             // A program Eden can't run is skipped, but the QMD still completes: its releases
             // are what other queues and the CPU wait on (the console never fails a launch).
+            const size_t buckets_before = states.bucket_count();
             const bool dispatched = !(qmd[12] && (qmd[13] & 0xffff) && (qmd[14] & 0xffff)) || dispatch(qmd);
             if (!dispatched) error = "native shader dispatch required";
             if (trace) trace("run", request.address, dispatched ? 1 : 0);
-            states[request.address].completed = true;
+            if (states.bucket_count() == buckets_before) [[likely]] {
+                state_ptr->completed = true;
+            } else {
+                states[request.address].completed = true;
+            }
             for (std::size_t slot = 0; slot < ReleaseSlots.size(); ++slot) {
                 const Word base = ReleaseSlots[slot];
                 const Word flags = qmd[base + 1];
@@ -221,8 +232,8 @@ public:
             if (qmd[16] & 1) {
                 const Word action = (qmd[16] >> 1) & 7;
                 if (action != 4 && action != 3 && action != 1) return "unsupported dependent QMD action";
-                if (count == pending.size()) return "QMD chain limit";
-                pending[count++] = {Address{qmd[15]} << 8, action == 4 ? 7U : action == 3 ? 3U : 2U, 1};
+                if (pending.size() >= 256) return "QMD chain limit";
+                pending.push_back({Address{qmd[15]} << 8, action == 4 ? 7U : action == 3 ? 3U : 2U, 1});
             }
             if (qmd[16] & (1U << 5)) return "second dependent QMD unsupported";
         }

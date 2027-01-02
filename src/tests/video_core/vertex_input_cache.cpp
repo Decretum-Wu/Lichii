@@ -38,19 +38,29 @@ TEST_CASE("Vertex input states are found by every register they are built from",
     CHECK(differs([](auto& k) { k.num_bindings = 16; }));
 
     SECTION("a replaced entry stays alive for the commands that recorded it") {
-        // Colliding keys: same slot, different registers.
-        VideoCommon::VertexInputKey other = key;
-        for (u32 value = 1;; ++value) {
-            other.attributes[1] = value;
-            if (other.Hash() % VideoCommon::VertexInputCache<State>::NumEntries ==
-                key.Hash() % VideoCommon::VertexInputCache<State>::NumEntries) {
-                break;
+        // Fill all remaining ways of the same bucket, then insert one more colliding key to evict
+        // the oldest entry while confirming its shared_ptr stays valid.
+        constexpr size_t buckets = VideoCommon::VertexInputCache<State>::NumBuckets;
+        constexpr size_t ways = VideoCommon::VertexInputCache<State>::Ways;
+        const u64 target_bucket = key.Hash() % buckets;
+        VideoCommon::VertexInputKey last_other = key;
+        u32 value = 1;
+        for (size_t w = 0; w < ways; ++w) {
+            VideoCommon::VertexInputKey other = key;
+            for (;; ++value) {
+                other.attributes[1] = value;
+                if (other.Hash() % buckets == target_bucket) {
+                    ++value;
+                    break;
+                }
             }
+            cache.Insert(other, other.Hash(),
+                         std::make_shared<const State>(State{static_cast<u32>(w + 2)}));
+            last_other = other;
         }
-        cache.Insert(other, other.Hash(), std::make_shared<const State>(State{2}));
         CHECK(cache.Find(key, key.Hash()) == nullptr);
         CHECK(found->built_from == 1);
-        CHECK(cache.Find(other, other.Hash())->built_from == 2);
+        CHECK(cache.Find(last_other, last_other.Hash())->built_from == static_cast<u32>(ways + 1));
     }
 }
 

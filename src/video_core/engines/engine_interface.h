@@ -63,6 +63,9 @@ public:
     /// Fast draw (nx2_fast_draw.h): the engine reports its own changes (Maxwell3D); a method of any other
     /// engine ends draw reuse.
     bool reports_fast_draw_breaks{};
+    /// When full fast-draw reuse is off (unlent render follower), methods on this engine (compute)
+    /// do not represent a guest CPU sync point and should not bump Nx2FastDraw::g_sync_serial.
+    bool no_other_engine_sync{};
 protected:
     virtual void ConsumeSinkImpl(Core::System& system) {
         for (auto [method, value] : method_sink) {

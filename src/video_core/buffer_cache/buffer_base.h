@@ -162,6 +162,14 @@ private:
     u64 write_stamp = 0; ///< The last GPU write, for the runtime's WaitForWrite
     u64 lru_tick = ~u64{0};
     u64 creation_id = 0;
+
+public:
+    /// Whole-buffer CPU-clean memo (UploadModifiedMemory): when `whole_clean_ext_serial` matches
+    /// MemoryTracker::ExternalCpuDirtySerial() and CleanSince passes for the buffer range, every
+    /// subrange inside this buffer has zero CPU-modified pages.
+    u64 whole_clean_ext_serial = ~u64{0};
+    u64 whole_clean_tracked_serial = 0;
+    u32 clean_upload_streak = 0;
 };
 
 } // namespace VideoCommon

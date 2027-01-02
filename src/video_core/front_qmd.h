@@ -120,7 +120,7 @@ public:
     }
 
     /// The longest inline upload the view keeps (NoteUpload).
-    static constexpr u64 MaxUploadBytes = 2048;
+    static constexpr u64 MaxUploadBytes = 4096;
 
     /// A compute engine's front sent all of an inline upload of one linear line: once the back ran
     /// the entries before `position`, `bytes` are in guest memory from `address` of the address
@@ -133,7 +133,7 @@ public:
         if (bytes.empty() || bytes.size() > MaxUploadBytes) {
             return;
         }
-        KeptUpload& kept = uploads[uploads_count % uploads.size()];
+        KeptUpload& kept = (*uploads)[uploads_count % MaxUploads];
         ++uploads_count;
         kept.memory = memory;
         kept.address = address;
@@ -159,7 +159,8 @@ public:
     template <typename Memory>
     [[nodiscard]] bool ReadPatchedBytes(const GpuSplit& split, const Memory& memory,
                                         GPUVAddr address, void* out, size_t size) const {
-        if (size == 0 || !memory.IsMapped(address, size)) {
+        if (size == 0 || !split.Ran(split.MappingChangeTarget(address, size)) ||
+            !memory.IsMapped(address, size)) {
             return false;
         }
         const auto device = memory.Device(address);
@@ -171,9 +172,45 @@ public:
             memory.Read(address, out, size);
             return true;
         }
-        const size_t count = (std::min)(uploads_count, uploads.size());
+        const GPUVAddr granule = address & ~GPUVAddr{0xff};
+        if (address + size <= granule + sizeof(Descriptor)) [[likely]] {
+            const GPUVAddr read_end = address + size;
+            std::array<const KeptUpload*, 8> chain{};
+            size_t chain_count = 0;
+            bool covered = false;
+            for (u64 last = target; chain_count < chain.size();) {
+                const KeptUpload* upload = PartUpload(split, memory.Id(), granule, last);
+                if (upload == nullptr) {
+                    return false;
+                }
+                chain[chain_count++] = upload;
+                covered = upload->address <= address && upload->address + upload->size >= read_end;
+                if (covered || split.Ran(upload->prior)) {
+                    break;
+                }
+                last = upload->prior;
+            }
+            if (chain_count == 0 || !(covered || split.Ran(chain[chain_count - 1]->prior))) {
+                return false;
+            }
+            if (!covered) {
+                memory.Read(address, out, size);
+            }
+            auto* const out_bytes = static_cast<u8*>(out);
+            for (size_t i = chain_count; i-- > 0;) {
+                const KeptUpload& upload = *chain[i];
+                const GPUVAddr begin = (std::max)(upload.address, address);
+                const GPUVAddr end = (std::min<GPUVAddr>)(upload.address + upload.size, read_end);
+                if (begin < end) {
+                    std::memcpy(out_bytes + (begin - address),
+                                upload.bytes.data() + (begin - upload.address), end - begin);
+                }
+            }
+            return true;
+        }
+        const size_t count = (std::min)(uploads_count, MaxUploads);
         for (size_t i = 1; i <= count; ++i) {
-            const KeptUpload& kept = uploads[(uploads_count - i) % uploads.size()];
+            const KeptUpload& kept = (*uploads)[(uploads_count - i) % MaxUploads];
             if (split.Ran(kept.position)) {
                 break;
             }
@@ -373,19 +410,22 @@ private:
     template <typename Memory, typename OnLaunch>
     Outcome Attempt(GpuSplit& split, const Memory& memory, u64 position, GPUVAddr address,
                     u32 argument, const Descriptor* inline_qmd, bool late, OnLaunch&& on_launch) {
-        // The back finds the mappings every change sent before the signal made, and none after it.
-        const u64 mapping_change = split.LastMappingChange();
-        if (mapping_change > position) {
-            return {false, std::nullopt, QmdLoss::Mappings};
-        }
-        if (!split.Ran(mapping_change)) {
-            return {false, mapping_change};
-        }
+        // Placed MappingChangeTarget checks below cover both placed mapping changes and the
+        // global last_mapping_change floor for every QMD and release address touched here.
         releases.clear();
         attempt_reads.clear();
         checked_reads.clear();
         std::optional<Outcome> failure;
         const auto read = [&](u64 qmd_address, Descriptor& descriptor) {
+            const u64 mc = split.MappingChangeTarget(qmd_address, sizeof(descriptor));
+            if (mc > position) {
+                failure = Outcome{false, std::nullopt, QmdLoss::Mappings};
+                return false;
+            }
+            if (!split.Ran(mc)) {
+                failure = Outcome{false, mc};
+                return false;
+            }
             if (!memory.IsMapped(qmd_address, sizeof(descriptor))) {
                 return false;
             }
@@ -409,7 +449,17 @@ private:
         };
         const auto release = [&](u64 destination, u32 payload, u32 flags) {
             const bool four_words = (flags >> 30) == 0;
-            if (!memory.IsMapped(destination, four_words ? 16 : sizeof(u32))) {
+            const u64 release_size = four_words ? 16 : sizeof(u32);
+            const u64 mc = split.MappingChangeTarget(destination, release_size);
+            if (mc > position) {
+                failure = Outcome{false, std::nullopt, QmdLoss::Mappings};
+                return false;
+            }
+            if (!split.Ran(mc)) {
+                failure = Outcome{false, mc};
+                return false;
+            }
+            if (!memory.IsMapped(destination, release_size)) {
                 return false;
             }
             releases.push_back({destination, payload, flags});
@@ -604,9 +654,9 @@ private:
     /// QMD at `qmd_address`.
     [[nodiscard]] const KeptUpload* PartUpload(const GpuSplit& split, const void* memory,
                                                GPUVAddr qmd_address, u64 target) const {
-        const size_t count = (std::min)(uploads_count, uploads.size());
+        const size_t count = (std::min)(uploads_count, MaxUploads);
         for (size_t i = 1; i <= count; ++i) {
-            const KeptUpload& kept = uploads[(uploads_count - i) % uploads.size()];
+            const KeptUpload& kept = (*uploads)[(uploads_count - i) % MaxUploads];
             if (split.Ran(kept.position)) {
                 break; // The back wrote it, and the older ones
             }
@@ -775,7 +825,9 @@ private:
     /// The last inline uploads sent (NoteUpload), oldest first from uploads_count on: about as
     /// many as the back runs behind the front (one patch per dispatch), so that the walk back
     /// through a QMD's patches (ReadPatched) finds the older ones still here.
-    std::array<KeptUpload, 128> uploads{};
+    static constexpr size_t MaxUploads = 256;
+    std::unique_ptr<std::array<KeptUpload, MaxUploads>> uploads{
+        std::make_unique<std::array<KeptUpload, MaxUploads>>()};
     size_t uploads_count{};
 };
 

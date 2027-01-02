@@ -356,6 +356,75 @@ class TextureCache : public VideoCommon::ChannelSetupCaches<TextureCacheChannelI
 public:
     /// Device pages this cache ever registered objects on (InnerInvalidation skips the rest).
     VideoCommon::PageFilter page_filter;
+    /// GPU virtual granules this cache ever registered objects on (ModifyGPUMemory skips lends).
+    VideoCommon::GpuPageFilter gpu_page_filter;
+
+    /// True when no async overlap download is pending and no image has ever been registered in
+    /// [addr, addr + size) of address space `as_id`.
+    [[nodiscard]] bool HasNoGpuImagesInRange(size_t as_id, GPUVAddr addr, u64 size) const noexcept {
+        return async_overlap_count.load(std::memory_order_acquire) == 0 &&
+               !gpu_page_filter.Any(as_id, addr, size);
+    }
+
+    /// True on GPUBack when this exact 2D blit succeeded during a prior lent call with the same
+    /// texture-cache structure/GpuModified serial (so posting it to GPURender cannot return false
+    /// or create unindexed images).
+    [[nodiscard]] bool CanPostVerifiedBlit(const Tegra::MemoryManager& gpu_memory,
+                                           const Tegra::Engines::Fermi2D::Surface& src,
+                                           const Tegra::Engines::Fermi2D::Surface& dst,
+                                           const Tegra::Engines::Fermi2D::Config& copy,
+                                           DAddr& src_cpu_out, u64& src_size_out,
+                                           DAddr& dst_cpu_out, u64& dst_size_out) const noexcept {
+        if (src.depth > 1 || dst.depth > 1) {
+            return false;
+        }
+        const size_t as_id = gpu_memory.GetID();
+        const u64 map_serial = gpu_memory.MapSerial();
+        const u64 serial = blit_valid_serial.load(std::memory_order_acquire);
+        const GPUVAddr src_addr = src.Address();
+        const GPUVAddr dst_addr = dst.Address();
+        const u16 src_block = static_cast<u16>(
+            src.block_width.Value() | (src.block_height.Value() << 4) |
+            (src.block_depth.Value() << 8));
+        const u16 dst_block = static_cast<u16>(
+            dst.block_width.Value() | (dst.block_height.Value() << 4) |
+            (dst.block_depth.Value() << 8));
+        const auto& set = verified_blits[VerifiedBlitSlot(as_id, src_addr, dst_addr)];
+        for (const VerifiedBlitEntry& e : set) {
+            if (e.serial != serial || e.as_id != as_id ||
+                e.src_addr != src_addr || e.dst_addr != dst_addr ||
+                e.src_format != static_cast<u32>(src.format) ||
+                e.dst_format != static_cast<u32>(dst.format) || e.src_width != src.width ||
+                e.src_height != src.height || e.src_pitch != src.pitch ||
+                e.src_layer != src.layer || e.src_block != src_block ||
+                e.src_linear != static_cast<u8>(src.linear) || e.dst_width != dst.width ||
+                e.dst_height != dst.height || e.dst_pitch != dst.pitch ||
+                e.dst_layer != dst.layer || e.dst_block != dst_block ||
+                e.dst_linear != static_cast<u8>(dst.linear) ||
+                e.src_dx != (copy.src_x1 - copy.src_x0) ||
+                e.dst_dx != (copy.dst_x1 - copy.dst_x0) ||
+                e.filter != static_cast<u8>(copy.filter) ||
+                e.operation != static_cast<u8>(copy.operation) ||
+                e.must_accelerate != static_cast<u8>(copy.must_accelerate ? 1 : 0)) {
+                continue;
+            }
+            if (e.map_serial != map_serial) {
+                const auto cur_src = gpu_memory.GpuToCpuAddress(src_addr);
+                const auto cur_dst = gpu_memory.GpuToCpuAddress(dst_addr);
+                if (!cur_src || *cur_src != e.src_cpu || !cur_dst || *cur_dst != e.dst_cpu ||
+                    !gpu_memory.IsContinuousRange(src_addr, e.src_size) ||
+                    !gpu_memory.IsContinuousRange(dst_addr, e.dst_size)) {
+                    continue;
+                }
+            }
+            src_cpu_out = e.src_cpu;
+            src_size_out = e.src_size;
+            dst_cpu_out = e.dst_cpu;
+            dst_size_out = e.dst_size;
+            return true;
+        }
+        return false;
+    }
 
     explicit TextureCache(Runtime&, Tegra::MaxwellDeviceMemoryManager&);
 
@@ -437,6 +506,24 @@ public:
     /// a newer alias to copy in (fast draw delta draws keep their views and prepare none).
     [[nodiscard]] bool SampledViewsChange(std::span<const ImageViewInOut> views) const noexcept {
         return VideoCommon::SampledViewsChange(views, slot_image_views, slot_images);
+    }
+
+    /// Touches LRU for cached sampled views on their first hit of a new frame.
+    void TouchSampledViews(std::span<const ImageViewInOut> views) noexcept {
+        for (const ImageViewInOut& entry : views) {
+            if (!PreparesImage(slot_image_views, entry.id)) {
+                continue;
+            }
+            const ImageId image_id = slot_image_views[entry.id].image_id;
+            if (!image_id) {
+                continue;
+            }
+            Image& image = slot_images[image_id];
+            if (image.last_lru_tick != frame_tick) {
+                image.last_lru_tick = frame_tick;
+                lru_cache.Touch(image.lru_index, frame_tick);
+            }
+        }
     }
 
     /// EDEN_NX2_TEXTURE_MEMO_VERIFY: PrepareImage adds the images it is asked to prepare to `log`
@@ -620,6 +707,9 @@ public:
     /// After [device_addr, +size) in the buffers may have lost what the images there hold: the
     /// next dispatch over one takes it from the image again.
     void ForgetBufferContents(DAddr device_addr, size_t size);
+
+    /// Same as NoteBufferReplaced, using device spans already resolved on GPUBack.
+    void NoteBufferReplacedSpans(std::span<const std::pair<DAddr, size_t>> spans);
 
     /// Copies the cached images covered by a compute shader's storage-buffer write range that the
     /// GPU wrote since the buffer last had their contents into the GPU buffer before the dispatch,
@@ -1231,6 +1321,83 @@ private:
         bool gob_view{};
     };
     std::deque<AsyncOverlapDownload> async_overlap_downloads;
+    std::atomic<u32> async_overlap_count{};
+
+    static constexpr size_t VerifiedBlitSlots = 64;
+    static constexpr size_t VerifiedBlitWays = 2;
+    struct VerifiedBlitEntry {
+        u64 serial{};
+        u64 map_serial{};
+        size_t as_id{};
+        GPUVAddr src_addr{};
+        GPUVAddr dst_addr{};
+        DAddr src_cpu{};
+        u64 src_size{};
+        DAddr dst_cpu{};
+        u64 dst_size{};
+        u32 src_format{};
+        u32 dst_format{};
+        u32 src_width{};
+        u32 src_height{};
+        u32 src_pitch{};
+        u32 src_layer{};
+        u32 dst_width{};
+        u32 dst_height{};
+        u32 dst_pitch{};
+        u32 dst_layer{};
+        s32 src_dx{};
+        s32 dst_dx{};
+        u16 src_block{};
+        u16 dst_block{};
+        u8 src_linear{};
+        u8 dst_linear{};
+        u8 filter{};
+        u8 operation{};
+        u8 must_accelerate{};
+    };
+    struct VerifiedBlitRange {
+        size_t as_id{};
+        GPUVAddr src_begin{};
+        GPUVAddr src_end{};
+        GPUVAddr dst_begin{};
+        GPUVAddr dst_end{};
+    };
+    [[nodiscard]] static size_t VerifiedBlitSlot(size_t as_id, GPUVAddr src_addr,
+                                                 GPUVAddr dst_addr) noexcept {
+        const u64 h = ((src_addr >> 8) ^ ((dst_addr >> 8) * 0x9E3779B97F4A7C15ULL) ^
+                       (static_cast<u64>(as_id) * 0xBF58476D1CE4E5B9ULL)) *
+                      0x94D049BB133111EBULL;
+        return static_cast<size_t>((h >> 48) & (VerifiedBlitSlots - 1));
+    }
+    void InvalidateVerifiedBlitsForImage(const ImageBase& image) noexcept {
+        if (verified_blit_range_count == 0) [[likely]] {
+            return;
+        }
+        const size_t as_id = image.address_space;
+        const GPUVAddr begin = image.gpu_addr;
+        const GPUVAddr end = begin + image.guest_size_bytes;
+        for (u32 i = 0; i < verified_blit_range_count; ++i) {
+            const auto& r = verified_blit_ranges[i];
+            if (r.as_id == as_id &&
+                ((begin < r.src_end && r.src_begin < end) ||
+                 (begin < r.dst_end && r.dst_begin < end))) {
+                blit_valid_serial.fetch_add(1, std::memory_order_release);
+                verified_blit_range_count = 0;
+                return;
+            }
+        }
+    }
+    void InvalidateAllVerifiedBlits() noexcept {
+        if (verified_blit_range_count != 0) {
+            blit_valid_serial.fetch_add(1, std::memory_order_release);
+            verified_blit_range_count = 0;
+        }
+    }
+    std::atomic<u64> blit_valid_serial{1};
+    std::array<std::array<VerifiedBlitEntry, VerifiedBlitWays>, VerifiedBlitSlots> verified_blits{};
+    /// GPURender-owned shadow of active verified blit GPU ranges for targeted invalidation.
+    std::array<VerifiedBlitRange, VerifiedBlitSlots * VerifiedBlitWays> verified_blit_ranges{};
+    u32 verified_blit_range_count{};
     /// Images with refused_layers.
     std::vector<ImageId> refused_layer_images;
     /// Images placed in host memory (NoteHostPlacement).

@@ -86,6 +86,40 @@ public:
         return *stream_buffer;
     }
 
+    [[nodiscard]] size_t StreamRegionSize() const noexcept {
+        return stream_ring.RegionSize();
+    }
+
+    /// Fast inline upload allocation for a single-owner (`unshared`) pool (e.g. GPURender's
+    /// dedicated uniform stream), avoiding `LockSharedPool()`, `std::optional`, and divisions.
+    [[nodiscard]] StagingBufferRef RequestUnsharedStream(size_t size) {
+        size_t offset{};
+        u64 epoch{};
+        if (stream_ring.TryAllocateFastWithEpoch(size, offset, epoch)) [[likely]] {
+            return StagingBufferRef{
+                .buffer = *stream_buffer,
+                .device_address = stream_buffer_address,
+                .offset = static_cast<VkDeviceSize>(offset),
+                .mapped_span = stream_pointer.subspan(offset, size),
+                .usage{},
+                .log2_level{},
+                .index{},
+                .stream_epoch0 = epoch,
+                .stream_epoch1 = epoch,
+            };
+        }
+        return Request(size, MemoryUsage::Upload);
+    }
+
+    [[nodiscard]] bool IsStreamRangeReusableUnshared(VkDeviceSize offset, size_t size, u64 epoch0,
+                                                     u64 epoch1) const noexcept {
+        return stream_ring.IsRangeReusable(static_cast<size_t>(offset), size, epoch0, epoch1);
+    }
+
+    void TouchStreamRangeUnshared(VkDeviceSize offset, size_t size, u64 tick) noexcept {
+        stream_ring.TouchRange(static_cast<size_t>(offset), size, tick);
+    }
+
     [[nodiscard]] bool IsStreamRangeReusable(VkDeviceSize offset, size_t size, u64 epoch0,
                                              u64 epoch1) const noexcept {
         const auto lock = LockSharedPool();

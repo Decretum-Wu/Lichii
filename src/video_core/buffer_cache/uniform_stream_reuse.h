@@ -26,7 +26,16 @@ inline constexpr u64 DEFERRED_INLINE_BIT = u64{1} << 63;
 inline constexpr u64 DEFERRED_REUSE_BIT = u64{1} << 62;
 inline constexpr u64 DEFERRED_SAVE_SLOT_BIT = u64{1} << 61;
 inline constexpr u64 DEFERRED_VERIFY_BIT = u64{1} << 60;
-inline constexpr u64 DEFERRED_RING_OFFSET_MASK = 0x7FFFFFFFULL;
+inline constexpr u64 DEFERRED_ROOT_TABLES_REUSE_BIT = u64{1} << 59;
+inline constexpr u64 DEFERRED_ROOT_TABLES_INLINE_BIT = u64{1} << 58;
+inline constexpr u64 DEFERRED_STAGE_REUSE_BIT = u64{1} << 56;
+inline constexpr u64 DEFERRED_SAME_DRAW_BIT = u64{1} << 55;
+inline constexpr u64 DEFERRED_ADDR_REUSE_BIT = u64{1} << 54;
+inline constexpr u64 DEFERRED_SAVE_ADDR_BIT = u64{1} << 53;
+inline constexpr u64 DEFERRED_VERIFY_ADDR_BIT = u64{1} << 52;
+inline constexpr u32 DEFERRED_ADDR_IDX_SHIFT = 40;
+inline constexpr u64 DEFERRED_ADDR_IDX_MASK = 0xFFULL;
+inline constexpr u64 DEFERRED_RING_OFFSET_MASK = 0xFFFFFFFFULL;
 
 /// A clean, non-stream-written small uniform buffer bind deferred from GPUBack to GPURender.
 /// Carries only the 16-byte range descriptor (zero payload copy on GPUBack).
@@ -61,6 +70,10 @@ public:
 
     [[nodiscard]] bool empty() const noexcept {
         return overflow ? overflow->empty() : inline_count == 0;
+    }
+
+    [[nodiscard]] size_t size() const noexcept {
+        return overflow ? overflow->size() : static_cast<size_t>(inline_count);
     }
 
     void clear() noexcept {
@@ -148,6 +161,7 @@ public:
         u16 misses{};      ///< Binds in a row whose bytes differed from the slot's last
         u16 direct{};      ///< Binds left that copy without comparing
         u16 direct_cap{DirectBinds};
+        bool bytes_valid{};
         std::unique_ptr<u8[]> large_bytes;
         std::array<u8, MaxBytes> bytes{};
 
@@ -167,6 +181,32 @@ public:
         }
     };
 
+    struct RootTablesSlot {
+        Ref ref{};
+        u64 tick{};
+        u32 size{};
+        std::array<u8, 2048> bytes{};
+    };
+
+    static constexpr size_t NumAddrSlots = 256;
+    struct AddrSlot {
+        Ref ref{};
+        u64 tick{};
+        u32 size{};
+        u32 bytes_cap{};
+        bool bytes_valid{};
+        std::unique_ptr<u8[]> bytes;
+
+        [[nodiscard]] u8* EnsureBytesData(u32 needed) {
+            if (bytes_cap < needed) {
+                const u32 alloc = needed <= MaxBytes ? MaxBytes : MaxLargeBytes;
+                bytes = std::make_unique<u8[]>(alloc);
+                bytes_cap = alloc;
+            }
+            return bytes.get();
+        }
+    };
+
     void Reset() noexcept {
         for (auto& stage : slots) {
             for (Slot& slot : stage) {
@@ -180,9 +220,18 @@ public:
                 slot.direct_cap = DirectBinds;
             }
         }
+        for (AddrSlot& slot : addr_slots) {
+            slot.size = 0;
+            slot.tick = 0;
+            slot.bytes_valid = false;
+        }
+        root_tables.size = 0;
+        root_tables.tick = 0;
     }
 
     std::array<std::array<Slot, NumSlots>, NumStages> slots{};
+    std::array<AddrSlot, NumAddrSlots> addr_slots{};
+    RootTablesSlot root_tables{};
     std::array<u8, MaxBytes> scratch{};
 };
 

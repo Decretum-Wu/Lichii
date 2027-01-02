@@ -1551,10 +1551,18 @@ void MacroEngine::Execute(Core::System& system, Engines::Maxwell3D& maxwell3d, u
                         read_bytes != 0 && ((source & 0xfffULL) + read_bytes) <= 0x1000ULL;
                     const std::optional<DAddr> single_dev =
                         single_page ? memory.GpuToCpuAddress(source) : std::nullopt;
+                    bool payload_forwarded = false;
                     if (owns_caches) {
                         if (single_page) {
                             if (single_dev) {
+                                auto& split = VideoCommon::GpuSplit::Get();
+                                payload_forwarded = split.HasPendingPayload() &&
+                                                    split.CanForwardPendingPayload(*single_dev,
+                                                                                   read_bytes);
+                                VideoCommon::GpuSplit::g_back_payload_forward_read =
+                                    payload_forwarded;
                                 maxwell3d.Rasterizer().FlushQueryResults(*single_dev, read_bytes);
+                                VideoCommon::GpuSplit::g_back_payload_forward_read = false;
                             }
                         } else {
                             VideoCommon::QueryDma::FlushPending(memory, maxwell3d.Rasterizer(),
@@ -1602,7 +1610,24 @@ void MacroEngine::Execute(Core::System& system, Engines::Maxwell3D& maxwell3d, u
                         dma_words = large_dma_words.data();
                     }
                     if (word_count != 0) {
-                        memory.ReadWordsUnsafe(source, dma_words, word_count);
+                        if (payload_forwarded && single_dev) [[unlikely]] {
+                            auto& split = VideoCommon::GpuSplit::Get();
+                            VideoCommon::GpuSplit::g_back_payload_forward_read = true;
+                            u64 played_before = split.RenderPlayedPackets();
+                            memory.ReadWordsUnsafe(source, dma_words, word_count);
+                            u64 played_after = split.RenderPlayedPackets();
+                            if (split.HasPendingPayloadTransitioned(
+                                    *single_dev, read_bytes, played_before, played_after)) {
+                                memory.ReadWordsUnsafe(source, dma_words, word_count);
+                                played_after = split.RenderPlayedPackets();
+                            }
+                            VideoCommon::GpuSplit::g_back_payload_forward_read = false;
+                            split.OverlayPendingPayload(*single_dev,
+                                                        reinterpret_cast<u8*>(dma_words),
+                                                        read_bytes, played_after);
+                        } else {
+                            memory.ReadWordsUnsafe(source, dma_words, word_count);
+                        }
                     }
                     for (u32 i = 0; i < word_count; ++i) {
                         const u32 word = dma_words[i];
@@ -1795,18 +1820,30 @@ void MacroEngine::Execute(Core::System& system, Engines::Maxwell3D& maxwell3d, u
             maxwell3d.RefreshParameters();
         }
 
-        if (auto program = std::get_if<HLE_DrawArraysIndirect>(&cached))
+        if (auto program = std::get_if<HLE_DrawArraysIndirect>(&cached)) {
+            maxwell3d.hle_words_dirty = true;
             return program->Execute(system, maxwell3d, parameters, method);
-        if (auto program = std::get_if<HLE_DrawIndexedIndirect>(&cached))
+        }
+        if (auto program = std::get_if<HLE_DrawIndexedIndirect>(&cached)) {
+            maxwell3d.hle_words_dirty = true;
             return program->Execute(system, maxwell3d, parameters, method);
-        if (auto program = std::get_if<HLE_MultiDrawIndexedIndirectCount>(&cached))
+        }
+        if (auto program = std::get_if<HLE_MultiDrawIndexedIndirectCount>(&cached)) {
+            maxwell3d.hle_words_dirty = true;
             return program->Execute(system, maxwell3d, parameters, method);
-        if (auto program = std::get_if<HLE_MultiLayerClear>(&cached))
+        }
+        if (auto program = std::get_if<HLE_MultiLayerClear>(&cached)) {
+            maxwell3d.hle_words_dirty = true;
             return program->Execute(system, maxwell3d, parameters, method);
-        if (auto program = std::get_if<HLE_C713C83D8F63CCF3>(&cached))
+        }
+        if (auto program = std::get_if<HLE_C713C83D8F63CCF3>(&cached)) {
+            maxwell3d.hle_words_dirty = true;
             return program->Execute(system, maxwell3d, parameters, method);
-        if (auto program = std::get_if<HLE_D7333D26E0A93EDE>(&cached))
+        }
+        if (auto program = std::get_if<HLE_D7333D26E0A93EDE>(&cached)) {
+            maxwell3d.hle_words_dirty = true;
             return program->Execute(system, maxwell3d, parameters, method);
+        }
         if (auto program = std::get_if<HLE_BindShader>(&cached))
             return program->Execute(system, maxwell3d, parameters, method);
         if (auto program = std::get_if<HLE_SetRasterBoundingBox>(&cached))
@@ -1817,8 +1854,10 @@ void MacroEngine::Execute(Core::System& system, Engines::Maxwell3D& maxwell3d, u
             return program->Execute(system, maxwell3d, parameters, method);
         if (auto program = std::get_if<HLE_TransformFeedbackSetup>(&cached))
             return program->Execute(system, maxwell3d, parameters, method);
-        if (auto program = std::get_if<HLE_DrawIndirectByteCount>(&cached))
+        if (auto program = std::get_if<HLE_DrawIndirectByteCount>(&cached)) {
+            maxwell3d.hle_words_dirty = true;
             return program->Execute(system, maxwell3d, parameters, method);
+        }
         if (auto program = std::get_if<MacroInterpreterImpl>(&cached))
             return program->Execute(system, maxwell3d, parameters, method);
         if (auto program = std::get_if<std::unique_ptr<DynamicCachedMacro>>(&cached))

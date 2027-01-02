@@ -1312,8 +1312,11 @@ void PipelineCache::SaveUsedPipelines() {
                               VideoCommon::ShaderCacheV2::EncodeUsed(record));
 }
 
-GraphicsPipeline* PipelineCache::CurrentGraphicsPipeline(bool key_unchanged) {
-    GraphicsPipeline* const pipeline{LookupGraphicsPipeline(key_unchanged)};
+GraphicsPipeline* PipelineCache::CurrentGraphicsPipeline(bool key_unchanged,
+                                                         bool check_color_aliases,
+                                                         bool check_blend0) {
+    GraphicsPipeline* const pipeline{
+        LookupGraphicsPipeline(key_unchanged, check_color_aliases, check_blend0)};
     if (pipeline != nullptr && pipeline->SamplesRectTextures()) {
         last_lookup_kept = false;
         return PipelineForRectTextures(pipeline);
@@ -1368,16 +1371,34 @@ void PipelineCache::RefreshCoverage() {
     graphics_key.SetPostDepthCoverage(reads_mask, maxwell3d->regs.post_z_pixel_imask);
 }
 
-GraphicsPipeline* PipelineCache::LookupGraphicsPipeline(bool key_unchanged) {
+GraphicsPipeline* PipelineCache::LookupGraphicsPipeline(bool key_unchanged,
+                                                        bool check_color_aliases,
+                                                        bool check_blend0) {
     VideoCommon::GpuSplit::BackOwned("PipelineCache::CurrentGraphicsPipeline");
 
     if (VideoCommon::GpuSplit::TracksGraphicsLookups()) {
         ++graphics_lookups;
         last_lookup_kept = false;
     }
-    if (key_unchanged && current_pipeline != nullptr && !vertex_input_lent && StagesClean() &&
-        !(maxwell3d->GetNativeMacroEngine().native_turing && maxwell3d->regs.IsMeshEnabled()))
-        [[likely]] {
+    const bool mesh_draw =
+        maxwell3d->GetNativeMacroEngine().native_turing && maxwell3d->regs.IsMeshEnabled();
+    if (key_unchanged && current_pipeline != nullptr) {
+        if (dynamic_features.has_dynamic_vertex_input && !mesh_draw &&
+            maxwell3d->dirty.flags[Dirty::VertexInput] &&
+            FixedPipelineState::DynamicAttributeTypes(maxwell3d->regs) !=
+                graphics_key.state.attribute_types) {
+            key_unchanged = false;
+        } else if (check_blend0 && dynamic_features.has_extended_dynamic_state_3_blend &&
+                   (FixedPipelineState::Attachment0DualSourceBlend(maxwell3d->regs) ? 1U : 0U) !=
+                       graphics_key.state.attachment0_dual_source_blend) {
+            key_unchanged = false;
+        } else if (check_color_aliases &&
+                   !CanKeepDrawColorFormats(maxwell3d->regs, graphics_key.state.color_formats)) {
+            key_unchanged = false;
+        }
+    }
+    if (key_unchanged && current_pipeline != nullptr && StagesClean() &&
+        (mesh_draw ? current_pipeline->IsMeshPipeline() : !vertex_input_lent)) [[likely]] {
         last_lookup_kept = true;
         current_pipeline->MarkUsed(frame_count);
         if (current_pipeline->IsBuilt()) [[likely]] {
@@ -1393,14 +1414,12 @@ GraphicsPipeline* PipelineCache::LookupGraphicsPipeline(bool key_unchanged) {
         current_pipeline = nullptr;
         return nullptr;
     }
-    const bool mesh_draw =
-        maxwell3d->GetNativeMacroEngine().native_turing && maxwell3d->regs.IsMeshEnabled();
     // Refresh would rebuild the key current_pipeline was found with: same registers, programs and
     // topology (its parts kept behind dirty flags come from the same registers). Color aliases
-    // also depend on dynamic masks and RT addresses not tracked by the register key mask.
-    if (key_unchanged && current_pipeline != nullptr && !mesh_draw && !vertex_input_lent &&
-        hashes == graphics_key.unique_hashes &&
-        CanKeepDrawColorFormats(maxwell3d->regs, graphics_key.state.color_formats)) {
+    // also depend on dynamic masks and RT addresses tracked by ColorAliasWordMask.
+    if (key_unchanged && current_pipeline != nullptr &&
+        (mesh_draw ? current_pipeline->IsMeshPipeline() : !vertex_input_lent) &&
+        hashes == graphics_key.unique_hashes) {
         last_lookup_kept = true;
         current_pipeline->MarkUsed(frame_count);
         if (current_pipeline->IsBuilt()) [[likely]] {
@@ -1541,6 +1560,7 @@ ComputePipeline* PipelineCache::CurrentComputePipeline(u64& native_key) {
                              : lookup;
         it = compute_cache.try_emplace(stored_key).first;
         it->second = std::move(created);
+        ++compute_cache_version;
     }
     ComputePipelineCacheEntry* entry{&it->second};
     const auto replace = [&](ComputePipelineCacheEntry&& rebuilt) {
@@ -1550,6 +1570,7 @@ ComputePipeline* PipelineCache::CurrentComputePipeline(u64& native_key) {
                                            scheduler.CurrentTick(), std::move(pipeline));
                                    });
         entry = &it->second;
+        ++compute_cache_version;
     };
     if (is_new) {
         // Built above
@@ -1589,6 +1610,7 @@ ComputePipeline* PipelineCache::CurrentComputePipeline(u64& native_key) {
         if (rebuilt.pipeline && entry->pipeline && !rebuilt.pipeline->IsBuilt()) {
             entry->pending_rebuild =
                 std::make_unique<ComputePipelineCacheEntry>(std::move(rebuilt));
+            ++compute_cache_version;
         } else if (rebuilt.pipeline && (!entry->pipeline || rebuilt.pipeline->IsBound())) {
             replace(std::move(rebuilt));
         } else {
@@ -1642,6 +1664,36 @@ ComputePipeline* PipelineCache::CurrentComputePipeline(u64& native_key) {
 
 ComputePipeline* PipelineCache::UnlentComputePipeline(u64& native_key) {
     VideoCommon::GpuSplit::BackOwned("PipelineCache::UnlentComputePipeline");
+    const auto& qmd{kepler_compute->launch_description};
+    const bool native_mode = kepler_compute->IsNativeMode();
+    const GPUVAddr code_addr = kepler_compute->regs.code_loc.Address() + qmd.program_start;
+    const u64 remap_serial = gpu_memory->RemapSerial();
+    const u64 removals = RemovalSerial();
+    const u64 schema_gen = native_mode ? VideoCommon::Nx2ComputeWrites::Generation() : 0;
+    const size_t cache_idx =
+        static_cast<size_t>(((code_addr >> 6) * 0x9E3779B97F4A7C15ULL) >> 56);
+    UnlentComputeSlot& slot = unlent_compute_cache[cache_idx];
+    if (slot.pipeline != nullptr && slot.code_addr == code_addr && slot.memory == gpu_memory &&
+        slot.remap_serial == remap_serial && slot.removal_serial == removals &&
+        slot.cache_version == compute_cache_version && slot.schema_gen == schema_gen &&
+        slot.native_mode == native_mode && slot.shared_alloc == qmd.shared_alloc &&
+        slot.block_dim_x == qmd.block_dim_x && slot.block_dim_y == qmd.block_dim_y &&
+        slot.block_dim_z == qmd.block_dim_z && slot.local_pos_alloc == qmd.local_pos_alloc &&
+        slot.local_crs_alloc == qmd.local_crs_alloc) [[likely]] {
+        if (slot.has_trap_prefix) {
+            if (!KnownComputeShaderChecks(slot.shader)) {
+                return nullptr;
+            }
+        } else if (slot.is_oot_network_pass) [[unlikely]] {
+            if (kepler_compute->BypassOotNetworkBack(program_id, slot.native_key)) {
+                throw VideoCommon::FireEmblemUpscale::DispatchReplaced{};
+            }
+            return nullptr;
+        }
+        native_key = slot.native_key;
+        return slot.pipeline;
+    }
+
     const auto shader{KnownComputeShader()};
     if (!shader) {
         return nullptr;
@@ -1649,7 +1701,6 @@ ComputePipeline* PipelineCache::UnlentComputePipeline(u64& native_key) {
     if (!TrySkipKnownComputeShader(shader.get())) {
         return nullptr;
     }
-    const auto& qmd{kepler_compute->launch_description};
     const ComputePipelineCacheKey key{
         .unique_hash = shader->unique_hash,
         .shared_memory_size = qmd.shared_alloc,
@@ -1671,12 +1722,11 @@ ComputePipeline* PipelineCache::UnlentComputePipeline(u64& native_key) {
         VideoCommon::StutterTrace::CountLookup(VideoCommon::StutterTrace::Lookup::ComputePrebuilt);
     }
     ComputePipeline* const result = entry.pipeline.get();
-    if (result != nullptr) {
+    if (result != nullptr && !entry.session_recorded) {
+        entry.session_recorded = true;
         used_compute_this_session.insert(key.Hash());
     }
-    if (result != nullptr && kepler_compute->IsNativeMode()) {
-        const u64 schema_gen = VideoCommon::Nx2ComputeWrites::Generation();
-        const u64 code_addr = kepler_compute->regs.code_loc.Address() + qmd.program_start;
+    if (result != nullptr && native_mode) {
         const u64 as_id = gpu_memory->GetID();
         if (entry.write_schema_generation != schema_gen || entry.write_schema_addr != code_addr ||
             entry.write_schema_as != as_id) {
@@ -1686,6 +1736,34 @@ ComputePipeline* PipelineCache::UnlentComputePipeline(u64& native_key) {
             entry.write_schema_addr = code_addr;
             entry.write_schema_as = as_id;
         }
+    }
+    if (result != nullptr && entry.null_pointer_slots.empty() &&
+        !VideoCommon::StutterTrace::Enabled()) {
+        const bool has_trap =
+            shader->lowered_native && !shader->lowered_native->trap_prefix.empty();
+        const bool is_oot_net =
+            native_mode && program_id == VideoCommon::OotNetwork::ProgramId &&
+            VideoCommon::OotNetwork::IsNetworkProgramKey(native_key);
+        slot = {
+            .memory = gpu_memory,
+            .remap_serial = remap_serial,
+            .removal_serial = removals,
+            .cache_version = compute_cache_version,
+            .schema_gen = schema_gen,
+            .code_addr = code_addr,
+            .shared_alloc = qmd.shared_alloc,
+            .block_dim_x = qmd.block_dim_x,
+            .block_dim_y = qmd.block_dim_y,
+            .block_dim_z = qmd.block_dim_z,
+            .local_pos_alloc = qmd.local_pos_alloc,
+            .local_crs_alloc = qmd.local_crs_alloc,
+            .native_mode = native_mode,
+            .has_trap_prefix = has_trap,
+            .is_oot_network_pass = is_oot_net,
+            .native_key = native_key,
+            .shader = shader.get(),
+            .pipeline = result,
+        };
     }
     return result;
 }

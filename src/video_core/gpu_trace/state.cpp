@@ -180,6 +180,7 @@ void StateAccess::CaptureChannel(Writer& writer, ChannelState& channel) {
     }
     {
         auto& maxwell = payload.maxwell_3d;
+        maxwell.FlushDeferredShadow();
         Bytes bytes;
         bytes.Put(maxwell.regs);
         bytes.Put(maxwell.shadow_state);

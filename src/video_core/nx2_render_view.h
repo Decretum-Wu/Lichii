@@ -116,9 +116,9 @@ struct Packet {
 /// GPURender: the view takes the packet.
 void Apply(Maxwell3D& view, const Packet& packet);
 
-/// The words a draw reads, one bit per register: all but the constant buffer data words and the
-/// write offset they advance, the firmware and shadow scratch (written all the time, read by no
-/// draw).
+/// The words a draw reads, one bit per register: excludes trigger/command, upload, constant-buffer
+/// data/bind, semaphore, firmware, shadow scratch and draw-range registers that GPURender either
+/// never reads or receives by value in Packet::binds / Packet::draw.
 inline constexpr std::array<u64, NumRegs / 64> WatchMask = [] {
     std::array<u64, NumRegs / 64> mask{};
     mask.fill(~u64{0});
@@ -127,8 +127,29 @@ inline constexpr std::array<u64, NumRegs / 64> WatchMask = [] {
             mask[i / 64] &= ~(u64{1} << (i % 64));
         }
     };
-    unwatch(MAXWELL3D_REG_INDEX(const_buffer.offset), 1);
-    unwatch(MAXWELL3D_REG_INDEX(const_buffer.buffer), Maxwell3D::Regs::NumCBData);
+    unwatch(MAXWELL3D_REG_INDEX(wait_for_idle), 1);
+    unwatch(MAXWELL3D_REG_INDEX(load_mme), sizeof(Maxwell3D::Regs::LoadMME) / sizeof(u32));
+    unwatch(MAXWELL3D_REG_INDEX(shadow_ram_control), 1);
+    unwatch(MAXWELL3D_REG_INDEX(upload), sizeof(Maxwell3D::Regs::upload) / sizeof(u32));
+    unwatch(MAXWELL3D_REG_INDEX(launch_dma), 1);
+    unwatch(MAXWELL3D_REG_INDEX(inline_data), 1);
+    unwatch(MAXWELL3D_REG_INDEX(inline_draw), sizeof(Maxwell3D::Regs::inline_draw) / sizeof(u32));
+    unwatch(MAXWELL3D_REG_INDEX(sync_info), sizeof(Maxwell3D::Regs::SyncInfo) / sizeof(u32));
+    unwatch(MAXWELL3D_REG_INDEX(fragment_barrier), 1);
+    unwatch(MAXWELL3D_REG_INDEX(invalidate_texture_data_cache), 1);
+    unwatch(MAXWELL3D_REG_INDEX(tiled_cache_barrier), 1);
+    unwatch(MAXWELL3D_REG_INDEX(invalidate_texture_data_cache_lines), 1);
+    unwatch(MAXWELL3D_REG_INDEX(clear_report_value), 1);
+    unwatch(MAXWELL3D_REG_INDEX(report_semaphore),
+            sizeof(Maxwell3D::Regs::ReportSemaphore) / sizeof(u32));
+    unwatch(MAXWELL3D_REG_INDEX(draw), sizeof(Maxwell3D::Regs::Draw) / sizeof(u32));
+    unwatch(MAXWELL3D_REG_INDEX(vertex_buffer),
+            sizeof(Maxwell3D::Regs::VertexBuffer) / sizeof(u32));
+    unwatch(MAXWELL3D_REG_INDEX(index_buffer), sizeof(Maxwell3D::Regs::IndexBuffer) / sizeof(u32));
+    unwatch(MAXWELL3D_REG_INDEX(const_buffer),
+            sizeof(Maxwell3D::Regs::ConstantBuffer) / sizeof(u32));
+    unwatch(MAXWELL3D_REG_INDEX(bind_groups),
+            sizeof(Maxwell3D::Regs::bind_groups) / (sizeof(u32)));
     unwatch(MAXWELL3D_REG_INDEX(falcon), 32);
     unwatch(MAXWELL3D_REG_INDEX(shadow_scratch), 0x100);
     return mask;
@@ -156,6 +177,36 @@ inline constexpr std::array<u64, NumRegs / 64> KeyMask = [] {
 
 using KeyMaskArray = std::array<u64, NumRegs / 64>;
 
+/// 64-register word mask covering every register read by CanKeepDrawColorFormats.
+inline constexpr u64 ColorAliasWordMask = [] {
+    u64 mask = 0;
+    const auto mark = [&mask](u32 first, u32 count) {
+        for (u32 i = first; i < first + count; ++i) {
+            mask |= u64{1} << (i >> 6);
+        }
+    };
+    mark(MAXWELL3D_REG_INDEX(rt_control), 1);
+    mark(MAXWELL3D_REG_INDEX(color_mask), sizeof(Maxwell3D::Regs::color_mask) / (sizeof(u32)));
+    mark(MAXWELL3D_REG_INDEX(color_mask_common), 1);
+    mark(MAXWELL3D_REG_INDEX(rt), sizeof(Maxwell3D::Regs::rt) / sizeof(u32));
+    return mask;
+}();
+
+/// 64-register word mask covering every register read by Attachment0DualSourceBlend.
+inline constexpr u64 Blend0WordMask = [] {
+    u64 mask = 0;
+    const auto mark = [&mask](u32 first, u32 count) {
+        for (u32 i = first; i < first + count; ++i) {
+            mask |= u64{1} << (i >> 6);
+        }
+    };
+    mark(MAXWELL3D_REG_INDEX(blend), sizeof(Maxwell3D::Regs::Blend) / sizeof(u32));
+    mark(MAXWELL3D_REG_INDEX(blend_per_target_enabled), 1);
+    mark(MAXWELL3D_REG_INDEX(blend_per_target[0]),
+         sizeof(Maxwell3D::Regs::BlendPerTarget) / sizeof(u32));
+    return mask;
+}();
+
 /// The back's side for one 3D engine (Maxwell3D::render_view_writes).
 class Writes {
 public:
@@ -165,6 +216,7 @@ public:
     void SetKeyMask(const KeyMaskArray& mask) noexcept {
         key_mask = mask;
         key_words_written = true;
+        since_key_words_mask = ~u64{0};
     }
 
     void Note(u32 index) noexcept {
@@ -225,16 +277,25 @@ public:
     /// At a draw: what the view needs to match the engine now. With `events` (unlend) the flags
     /// set on the engine are raised on the view, the caller clearing what GPURender consumes.
     [[nodiscard]] Packet Pack(Maxwell3D& engine, bool events = false);
-    void PackInto(Maxwell3D& engine, bool events, Packet& packet);
+    void PackInto(Maxwell3D& engine, bool events, Packet& packet, bool skip_raised = false);
     /// After the draw: the forwarded flags it cleared go in the next packet.
     void DrawDone(const Maxwell3D& engine);
 
     /// EDEN_NX2_RENDER_UNLEND_FAST_DELTA: whether a register other than the draw parameters, or
     /// the engine hint or macro mode, changed since KeyWordsSeen.
     [[nodiscard]] bool KeyWordsWritten(Maxwell3D& engine) const;
+    /// Whether any 64-reg word containing color-alias registers changed since KeyWordsSeen.
+    [[nodiscard]] bool ColorAliasWordsWritten() const noexcept {
+        return !seeded || ((since_key_words_mask | dirty_words_mask) & ColorAliasWordMask) != 0;
+    }
+    /// Whether any 64-reg word containing attachment-0 blend registers changed since KeyWordsSeen.
+    [[nodiscard]] bool Blend0WordsWritten() const noexcept {
+        return !seeded || ((since_key_words_mask | dirty_words_mask) & Blend0WordMask) != 0;
+    }
     /// A pipeline lookup saw the registers as they are after this Pack.
     void KeyWordsSeen() noexcept {
         key_words_written = false;
+        since_key_words_mask = 0;
     }
 
     /// Written only by Apply, on GPURender (inline without it).
@@ -247,13 +308,14 @@ private:
     static_assert(NumRegs / 64 <= 64);
     std::array<u64, NumRegs / 64> dirty{};
     KeyMaskArray key_mask{KeyMask};
-    u64 dirty_words_mask{}; ///< Non-zero words in `dirty` (bit w => dirty[w] != 0)
-    u64 key_dirty{}; ///< KeyMask words noted since the last Pack (any bits)
+    u64 dirty_words_mask{};     ///< Non-zero words in `dirty` (bit w => dirty[w] != 0)
+    u64 since_key_words_mask{}; ///< Watched words written since KeyWordsSeen
+    u64 key_dirty{};            ///< KeyMask words noted since the last Pack (any bits)
     std::array<u64, 2> binds{};
     Flags after;
     Flags consumed;
     EngineValues sent;
-    std::array<u32, 7> hle_sent{};
+    std::array<u32, 6> hle_sent{};
     bool seeded{};
     bool key_words_written{true};
 };

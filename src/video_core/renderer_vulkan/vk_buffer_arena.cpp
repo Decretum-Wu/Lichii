@@ -211,11 +211,28 @@ void BufferArena::IndexTable(VkBuffer src, VkDeviceSize src_offset, VkBuffer dst
 
 void BufferArena::BindIndex(VkBuffer buffer, VkDeviceSize offset, VkIndexType type,
                             bool tracked) {
+    if (Collecting()) {
+        if (tracked && !VideoCommon::Nx2Perf::Verify()) [[likely]] {
+            if (collected_index_valid && collected_index_buffer == buffer &&
+                collected_index_offset == offset && collected_index_type == type) [[likely]] {
+                return;
+            }
+            collected_index_valid = true;
+            collected_index_buffer = buffer;
+            collected_index_offset = offset;
+            collected_index_type = type;
+        } else {
+            collected_index_valid = false;
+        }
+    } else {
+        collected_index_valid = false;
+    }
     Submit(Op::BindIndex, BindIndexBody{buffer, offset, type, tracked});
 }
 
 void BufferArena::BindRestartIndex(VkBuffer buffer, VkDeviceSize offset, VkIndexType type,
                                   u32 marker) {
+    collected_index_valid = false;
     Submit(Op::BindRestartIndex, BindRestartIndexBody{buffer, offset, type, marker});
 }
 
@@ -367,6 +384,7 @@ void BufferArena::PlayWriteWait(u64 stamp) {
 }
 
 void BufferArena::Play() {
+    collected_index_valid = false;
     if (pending == this) {
         pending = nullptr;
     }
@@ -393,10 +411,13 @@ void BufferArena::MapCollected(u64 stamp) {
 }
 
 void BufferArena::PlayDrawCommands(const VideoCommon::CommandArena& commands,
-                                   u32 ensure_vertex_mask) {
+                                   u32 ensure_vertex_mask, bool ensure_index) {
     std::optional<VertexReads> deferred_reads;
     if (!commands.Empty()) {
         PlayRecords(commands, ensure_vertex_mask != 0 ? &deferred_reads : nullptr);
+    }
+    if (ensure_index) {
+        RebindIndexIfNewCommandBuffer();
     }
     if (ensure_vertex_mask != 0) {
         RebindVerticesIfNewCommandBuffer(ensure_vertex_mask);
@@ -407,15 +428,36 @@ void BufferArena::PlayDrawCommands(const VideoCommon::CommandArena& commands,
 }
 
 void BufferArena::BindDrawBuffersAgain(const VideoCommon::CommandArena& commands,
-                                       u32 ensure_vertex_mask) {
-    commands.ForEach([this](u16 kind, const u8* record) {
+                                       u32 ensure_vertex_mask, bool ensure_index) {
+    bool saw_bind_index = false;
+    commands.ForEach([this, &saw_bind_index](u16 kind, const u8* record) {
         if (static_cast<Op>(kind) == Op::BindIndex) {
+            saw_bind_index = true;
             Exec(VideoCommon::CommandArena::Body<BindIndexBody>(record), {});
         } else if (static_cast<Op>(kind) == Op::BindRestartIndex) {
+            saw_bind_index = true;
             Exec(VideoCommon::CommandArena::Body<BindRestartIndexBody>(record), {});
         }
     });
+    if (ensure_index && !saw_bind_index) {
+        RebindIndexIfNewCommandBuffer();
+    }
     RebindVerticesIfNewCommandBuffer(ensure_vertex_mask);
+}
+
+void BufferArena::RebindIndexIfNewCommandBuffer() {
+    if (!bound_index_valid) {
+        return;
+    }
+    const u64 epoch = scheduler.RecordingEpoch();
+    if (bound_index_epoch == epoch) {
+        return;
+    }
+    bound_index_epoch = epoch;
+    scheduler.Record([buffer = bound_index_buffer, offset = bound_index_offset,
+                      type = bound_index_type](vk::CommandBuffer cmdbuf) {
+        cmdbuf.BindIndexBuffer(buffer, offset, type);
+    });
 }
 
 void BufferArena::RebindVerticesIfNewCommandBuffer(u32 enabled_mask) {

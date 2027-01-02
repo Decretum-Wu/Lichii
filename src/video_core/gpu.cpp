@@ -463,6 +463,14 @@ struct GPU::Impl {
         gpu_thread.Run(std::move(func), true, before_later_reads);
     }
 
+    void RunSignalInOrder(std::function<void()>&& func) {
+        gpu_thread.RunSignal(std::move(func), true);
+    }
+
+    void UnmapInOrder(GPUVAddr gpu_addr, u64 size, std::function<void()>&& func) {
+        gpu_thread.RunUnmap(gpu_addr, size, std::move(func), true);
+    }
+
     void MapInOrder(GPUVAddr gpu_addr, u64 size, std::function<void()>&& func) {
         const u64 id = pending_maps.Add(gpu_addr, size);
         gpu_thread.Run(
@@ -471,6 +479,17 @@ struct GPU::Impl {
                 pending_maps.Remove(id);
             },
             true, true);
+    }
+
+    void SparseTileInOrder(GPUVAddr gpu_addr, u64 size, std::function<void()>&& func) {
+        const u64 id = pending_maps.Add(gpu_addr, size);
+        gpu_thread.RunSparseMap(
+            gpu_addr, size,
+            [this, id, func = std::move(func)] {
+                func();
+                pending_maps.Remove(id);
+            },
+            true);
     }
 
     bool IsMapPending(GPUVAddr gpu_addr, u64 size) const {
@@ -541,10 +560,14 @@ struct GPU::Impl {
         if (preserve_gpu_writes) {
             VideoCore::RasterizerInterface* rasterizer = renderer->ReadRasterizer();
             if (!rasterizer->TryCacheInvalidation(addr, size)) {
-                (void)RunSyncOperation([rasterizer, addr, size] {
-                    rasterizer->FlushRegion(addr, size, VideoCommon::CacheType::BufferCache);
-                    rasterizer->OnFaultedWrite(addr, size);
-                });
+                // FlushRegion(BufferCache) and OnFaultedWrite handle GPURender synchronization
+                // themselves only when a texture/query page is actually involved.
+                (void)RunSyncOperation(
+                    [rasterizer, addr, size] {
+                        rasterizer->FlushRegion(addr, size, VideoCommon::CacheType::BufferCache);
+                        rasterizer->OnFaultedWrite(addr, size);
+                    },
+                    false);
             }
             return;
         }
@@ -580,8 +603,8 @@ struct GPU::Impl {
             }
         }
         // Registering syncpoint waits touches only Host1x::SyncpointManager and does not need
-        // GPURender to drain; if a fence is already reached, CompositeOnOwner queues the present
-        // back with needs_render_sync = true.
+        // GPURender to drain; when num_fences == 0, CompositeOnOwner posts the present onto
+        // GPURender's follower ring directly without parking via LendRender.
         pending_composite_fence = RequestSyncOperation(
             [this, current_request_counter, num_fences, composite_layers = std::move(layers),
              composite_fences = std::move(fences), done = std::move(on_composited)] {
@@ -608,7 +631,7 @@ struct GPU::Impl {
                                                           composite_fences[i].value, executer);
                 }
             },
-            num_fences == 0);
+            false);
         if (pending_composite_fence != 0) {
             gpu_thread.TickGPU(is_async);
         }
@@ -624,40 +647,42 @@ struct GPU::Impl {
         const auto composite = [this](const VideoCommon::DueComposites::Layers& due) {
             renderer->Composite(due);
         };
+        const auto run_on_back = [this, composite] {
+            if (VideoCommon::GpuSplit::LendsToRender()) {
+                auto& split = VideoCommon::GpuSplit::Get();
+                if (!VideoCore::Nx2Debug::HasRequests() && split.CanPostRenderCallback()) {
+                    split.PostRenderCallback(
+                        [this, composite] { due_composites.Run(composite); });
+                    return;
+                }
+                split.LendRender([this, composite] {
+                    VideoCommon::Nx2FastDraw::Break(VideoCommon::Nx2FastDraw::Reason::TickWork);
+                    due_composites.Run(composite);
+                });
+                return;
+            }
+            due_composites.Run(composite);
+        };
         // A fence another thread reached waits for the owner's next tick. That thread may be one
         // the GPU threads wait for, so it doesn't wait.
         // GPURender playing an unlent op owns the scheduler, texture cache and swapchain, so it
         // can composite immediately without parking GPUBack (RasterizerVulkan::TickFrame splits
-        // the back-side frame tick onto GPUBack asynchronously). When another thread (e.g.
-        // GPUFencingThread) reaches the fence, hand it to GPUBack with needs_render_sync=false so
-        // GPUBack posts it into GPURender's follower ring instead of parking via LendRender.
+        // the back-side frame tick onto GPUBack asynchronously). When GPUBack itself reaches an
+        // immediate present, post it straight to GPURender's follower ring. When another thread
+        // (e.g. GPUFencingThread) reaches the fence, hand it to GPUBack with needs_render_sync=false.
         due_composites.Reached(
             layers,
             VideoCommon::GpuSplit::OwnsScheduler() &&
                 (!VideoCommon::GpuSplit::PlayingUnlent() || !VideoCore::Nx2Debug::HasRequests()),
-            composite, [this, composite] {
+            composite,
+            [this, run_on_back] {
+                if (VideoCommon::GpuSplit::LendsToRender()) {
+                    run_on_back();
+                    return;
+                }
                 const bool can_post =
                     VideoCommon::GpuSplit::Get().Active() && VideoCommon::GpuSplit::UnlendEnabled();
-                if (RequestSyncOperation(
-                        [this, composite] {
-                            if (VideoCommon::GpuSplit::LendsToRender()) {
-                                auto& split = VideoCommon::GpuSplit::Get();
-                                if (!VideoCore::Nx2Debug::HasRequests() &&
-                                    split.CanPostRenderCallback()) {
-                                    split.PostRenderCallback(
-                                        [this, composite] { due_composites.Run(composite); });
-                                    return;
-                                }
-                                split.LendRender([this, composite] {
-                                    VideoCommon::Nx2FastDraw::Break(
-                                        VideoCommon::Nx2FastDraw::Reason::TickWork);
-                                    due_composites.Run(composite);
-                                });
-                                return;
-                            }
-                            due_composites.Run(composite);
-                        },
-                        !can_post) != 0) {
+                if (RequestSyncOperation(run_on_back, !can_post) != 0) {
                     gpu_thread.TickGPU(true);
                 }
             },
@@ -816,9 +841,9 @@ void GPU::OnCommandListEnd() {
 }
 
 u64 GPU::RequestFlush(DAddr addr, std::size_t size) {
-    return impl->RequestSyncOperation([this, addr, size]() {
-        impl->renderer->ReadRasterizer()->FlushRegion(addr, size);
-    });
+    return impl->RequestSyncOperation(
+        [this, addr, size]() { impl->renderer->ReadRasterizer()->FlushRegion(addr, size); },
+        false);
 }
 
 u64 GPU::RunOnGpuThread(std::function<void()>&& action) {
@@ -979,8 +1004,20 @@ void GPU::RunInOrder(std::function<void()>&& func, bool before_later_reads) {
     impl->RunInOrder(std::move(func), before_later_reads);
 }
 
+void GPU::RunSignalInOrder(std::function<void()>&& func) {
+    impl->RunSignalInOrder(std::move(func));
+}
+
+void GPU::UnmapInOrder(GPUVAddr gpu_addr, u64 size, std::function<void()>&& func) {
+    impl->UnmapInOrder(gpu_addr, size, std::move(func));
+}
+
 void GPU::MapInOrder(GPUVAddr gpu_addr, u64 size, std::function<void()>&& func) {
     impl->MapInOrder(gpu_addr, size, std::move(func));
+}
+
+void GPU::SparseTileInOrder(GPUVAddr gpu_addr, u64 size, std::function<void()>&& func) {
+    impl->SparseTileInOrder(gpu_addr, size, std::move(func));
 }
 
 bool GPU::IsMapPending(GPUVAddr gpu_addr, u64 size) const {

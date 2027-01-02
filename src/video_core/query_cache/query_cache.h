@@ -332,7 +332,22 @@ void QueryCacheBase<Traits>::CounterReport(GPUVAddr addr, QueryType counter_type
         streamer_id = static_cast<size_t>(counter_type);
         streamer = impl->streamers[streamer_id];
     }
-    auto cpu_addr_opt = gpu_memory->GpuToCpuAddress(addr);
+    std::optional<DAddr> cpu_addr_opt;
+    const GPUVAddr gpu_page = addr & ~GPUVAddr{0xfff};
+    const u64 page_off = addr & 0xfffULL;
+    const u64 map_serial = gpu_memory->MapSerial();
+    if (posted && gpu_memory == last_posted_mem && map_serial == last_posted_map_serial &&
+        gpu_page == last_posted_gpu_page) [[likely]] {
+        cpu_addr_opt = last_posted_cpu_page + page_off;
+    } else {
+        cpu_addr_opt = gpu_memory->GpuToCpuAddress(addr);
+        if (posted && cpu_addr_opt) {
+            last_posted_mem = gpu_memory;
+            last_posted_map_serial = map_serial;
+            last_posted_gpu_page = gpu_page;
+            last_posted_cpu_page = *cpu_addr_opt - page_off;
+        }
+    }
     if (posted) {
         if (cpu_addr_opt != posted->device) [[unlikely]] {
             VideoCommon::GpuSplit::Get().NotePostedReportMoved();
@@ -506,8 +521,7 @@ void QueryCacheBase<Traits>::CounterReport(GPUVAddr addr, QueryType counter_type
             CancelPendingTimestamps(cpu_addr, has_timestamp ? 16 : 4);
         }
         if (sync_timestamp) {
-            pending_timestamps.emplace(cpu_addr, report_timestamp);
-            has_pending_timestamps.store(true, std::memory_order_release);
+            AddPendingTimestamp(cpu_addr, report_timestamp);
         }
         auto& sub_container = it1.first->second;
         auto [it_current, inserted] = sub_container.try_emplace(base, query_location);
@@ -539,8 +553,7 @@ void QueryCacheBase<Traits>::WriteImmediate(GPUVAddr addr, DAddr cpu_addr, u32 p
         CancelPendingTimestamps(cpu_addr, size, sizeof(u64));
         if (defer_timestamp) {
             page_filter.Mark(cpu_addr, 16);
-            pending_timestamps.emplace(cpu_addr, timestamp);
-            has_pending_timestamps.store(true, std::memory_order_release);
+            AddPendingTimestamp(cpu_addr, timestamp);
         }
     }
     u8* const pointer = impl->device_memory.template GetPointer<u8>(cpu_addr);

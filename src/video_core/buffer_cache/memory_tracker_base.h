@@ -92,7 +92,13 @@ public:
         }
         if (FitsSingleWord(query_cpu_addr, query_size)) [[likely]] {
             const size_t page = query_cpu_addr >> HIGHER_PAGE_BITS;
-            const Manager* const manager = page < NUM_HIGH_PAGES ? top_tier[page] : nullptr;
+            if (page >= NUM_HIGH_PAGES) [[unlikely]] {
+                return false;
+            }
+            if (!IsManagerDirty(page)) [[likely]] {
+                return true;
+            }
+            const Manager* const manager = top_tier[page];
             if (manager == nullptr) {
                 return false;
             }
@@ -107,12 +113,18 @@ public:
             if (page_index >= NUM_HIGH_PAGES) [[unlikely]] {
                 return false;
             }
+            const std::size_t amount{
+                std::min<std::size_t>(HIGHER_PAGE_SIZE - page_offset, remaining_size)};
+            if (!IsManagerDirty(page_index)) [[likely]] {
+                ++page_index;
+                page_offset = 0;
+                remaining_size -= amount;
+                continue;
+            }
             const auto* const manager = top_tier[page_index];
             if (!manager) {
                 return false;
             }
-            const std::size_t amount{
-                std::min<std::size_t>(HIGHER_PAGE_SIZE - page_offset, remaining_size)};
             if (manager->IsRegionModified(Type::CPU, page_offset, amount) ||
                 manager->IsRegionModified(Type::Untracked, page_offset, amount)) {
                 return false;
@@ -144,6 +156,9 @@ public:
 
     /// Returns true if a region has been marked as Preflushable
     [[nodiscard]] bool IsRegionPreflushable(VAddr query_cpu_addr, u64 query_size) noexcept {
+        if (!has_preflushable) [[likely]] {
+            return false;
+        }
         return IteratePages<false>(query_cpu_addr, query_size, [](Manager* manager, u64 offset, size_t size) {
             return manager->IsRegionModified(Type::Preflushable, offset, size);
         });
@@ -212,6 +227,7 @@ public:
 
     /// Mark region as modified from the host GPU
     void MarkRegionAsPreflushable(VAddr dirty_cpu_addr, u64 query_size) noexcept {
+        has_preflushable = true;
         ever_synchronized_pages.Mark(dirty_cpu_addr, query_size);
         IteratePages<true>(dirty_cpu_addr, query_size, [](Manager* manager, u64 offset, size_t size) {
             manager->ChangeRegionState(Type::Preflushable, true, manager->cpu_addr + offset, size);
@@ -310,6 +326,9 @@ public:
     /// Call 'func' for each range marked as Preflushable
     template <typename Func>
     void ForEachPreflushableRange(VAddr query_cpu_range, u64 query_size, Func&& func) {
+        if (!has_preflushable) [[likely]] {
+            return;
+        }
         IteratePages<false>(query_cpu_range, query_size, [&func](Manager* manager, u64 offset, size_t size) {
             manager->ForEachModifiedRange(Type::Preflushable, false, manager->cpu_addr + offset, size, func);
         });
@@ -332,6 +351,37 @@ public:
         IteratePages<false>(query_cpu_range, query_size, [&func](Manager* manager, u64 offset, size_t size) {
             manager->ForEachModifiedRange(Type::GPU, true, manager->cpu_addr + offset, size, func);
         });
+    }
+
+    /// Fast L1 check against the 2 KiB `dirty_managers` summary bitmap.
+    [[nodiscard]] bool IsAnyManagerDirty(VAddr query_cpu_range, u64 query_size) const noexcept {
+        if (query_size == 0) {
+            return false;
+        }
+        const size_t first_page = query_cpu_range >> HIGHER_PAGE_BITS;
+        const size_t last_page = (query_cpu_range + query_size - 1) >> HIGHER_PAGE_BITS;
+        if (first_page == last_page) [[likely]] {
+            return first_page < NUM_HIGH_PAGES && IsManagerDirty(first_page);
+        }
+        if (first_page >= NUM_HIGH_PAGES) [[unlikely]] {
+            return false;
+        }
+        const size_t clamped_last = (std::min)(last_page, NUM_HIGH_PAGES - 1);
+        const size_t first_word = first_page >> 6;
+        const size_t last_word = clamped_last >> 6;
+        for (size_t w = first_word; w <= last_word; ++w) {
+            u64 mask = ~u64{0};
+            if (w == first_word) {
+                mask &= (~u64{0}) << (first_page & 63);
+            }
+            if (w == last_word) {
+                mask &= (~u64{0}) >> (63 - (clamped_last & 63));
+            }
+            if ((dirty_managers[w] & mask) != 0) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /// ForEachUploadRange without the clean words (word_manager.h) at either end of each manager's
@@ -359,8 +409,30 @@ public:
             if (dirty == 0) [[likely]] {
                 return false;
             }
-            if (fw == lw && manager->IsSingleWordClean(offset, query_size)) [[likely]] {
-                return false;
+            if (fw == lw) {
+                if (manager->IsSingleWordClean(offset, query_size)) [[likely]] {
+                    return false;
+                }
+            } else {
+                // Trim partial first/last boundary words whose in-range pages are clean so a
+                // dirty sibling page outside [offset, offset + query_size) never enters
+                // ForEachModifiedRange.
+                const u64 range_end_in_page = offset + query_size;
+                if ((dirty & (u64{1} << fw)) != 0) {
+                    const u64 fw_end = u64{fw + 1} * BYTES_PER_WORD;
+                    if (manager->IsSingleWordClean(offset, fw_end - offset)) {
+                        dirty &= ~(u64{1} << fw);
+                    }
+                }
+                if ((dirty & (u64{1} << lw)) != 0) {
+                    const u64 lw_begin = u64{lw} * BYTES_PER_WORD;
+                    if (manager->IsSingleWordClean(lw_begin, range_end_in_page - lw_begin)) {
+                        dirty &= ~(u64{1} << lw);
+                    }
+                }
+                if (dirty == 0) [[likely]] {
+                    return false;
+                }
             }
             const auto upload = [this, &func](VAddr address, u64 size) {
                 ever_synchronized_pages.Mark(address, size);
@@ -482,6 +554,10 @@ public:
         return ever_synchronized_pages.Any(query_cpu_addr, query_size);
     }
 
+    [[nodiscard]] u64 EverSynchronizedGeneration() const noexcept {
+        return ever_synchronized_pages.Generation();
+    }
+
     /// Verify mode: true when the clean words of the managers over a range match a recount.
     [[nodiscard]] bool CleanWordsHold(VAddr query_cpu_addr, u64 query_size) const noexcept {
         const size_t first = query_cpu_addr >> HIGHER_PAGE_BITS;
@@ -521,7 +597,7 @@ public:
         }
         ForgetSynchronized(addr, size);
         ++cpu_dirty_serial;
-        tracked_writes[++tracked_write_serial & (TrackedWriteRingSize - 1)] = {addr, addr + size};
+        RecordTrackedWrite(addr, addr + size);
     }
 
     [[nodiscard]] bool CleanSince(u64 saved_ext_serial, u64 saved_tracked_serial, VAddr addr,
@@ -537,10 +613,29 @@ public:
             return false;
         }
         const VAddr end = addr + size;
-        for (u64 s = saved_tracked_serial + 1; s <= tracked_write_serial; ++s) {
-            const TrackedWrite& w = tracked_writes[s & (TrackedWriteRingSize - 1)];
-            if (w.begin < end && addr < w.end) {
-                return false;
+        if (diff <= 16) [[likely]] {
+            for (u64 s = saved_tracked_serial + 1; s <= tracked_write_serial; ++s) {
+                const TrackedWrite& w = tracked_writes[s & (TrackedWriteRingSize - 1)];
+                if (w.begin < end && addr < w.end) {
+                    return false;
+                }
+            }
+            return true;
+        }
+        u64 s = saved_tracked_serial + 1;
+        while (s <= tracked_write_serial) {
+            const u64 chunk_end = (std::min)(tracked_write_serial, s | (TrackedWriteChunkSize - 1));
+            const TrackedWrite& chunk =
+                tracked_write_chunks[(s >> TrackedWriteChunkBits) & (TrackedWriteNumChunks - 1)];
+            if (chunk.begin < end && addr < chunk.end) {
+                for (; s <= chunk_end; ++s) {
+                    const TrackedWrite& w = tracked_writes[s & (TrackedWriteRingSize - 1)];
+                    if (w.begin < end && addr < w.end) {
+                        return false;
+                    }
+                }
+            } else {
+                s = chunk_end + 1;
             }
         }
         return true;
@@ -550,14 +645,36 @@ public:
         return gpu_dirty_serial;
     }
 
+    void BumpGpuDirtySerial() noexcept {
+        ++gpu_dirty_serial;
+    }
+
+    [[nodiscard]] bool HasPreflushable() const noexcept {
+        return has_preflushable;
+    }
+
 private:
     [[nodiscard]] bool IsManagerDirty(size_t page_index) const noexcept {
         return ((dirty_managers[page_index >> 6] >> (page_index & 63)) & 1) != 0;
     }
 
+    void RecordTrackedWrite(VAddr begin, VAddr end) noexcept {
+        const u64 s = ++tracked_write_serial;
+        tracked_writes[s & (TrackedWriteRingSize - 1)] = {begin, end};
+        TrackedWrite& chunk =
+            tracked_write_chunks[(s >> TrackedWriteChunkBits) & (TrackedWriteNumChunks - 1)];
+        if ((s & (TrackedWriteChunkSize - 1)) == 0) [[unlikely]] {
+            chunk = {begin, end};
+        } else {
+            chunk.begin = (std::min)(chunk.begin, begin);
+            chunk.end = (std::max)(chunk.end, end);
+        }
+    }
+
     void MarkManagerDirty(size_t page_index) noexcept {
         ++cpu_dirty_serial;
-        ++external_cpu_dirty_serial;
+        const VAddr begin = VAddr{page_index} << HIGHER_PAGE_BITS;
+        RecordTrackedWrite(begin, begin + HIGHER_PAGE_SIZE);
         if (page_index < NUM_HIGH_PAGES) {
             dirty_managers[page_index >> 6] |= u64{1} << (page_index & 63);
         }
@@ -574,7 +691,11 @@ private:
             return;
         }
         ++cpu_dirty_serial;
-        ++external_cpu_dirty_serial;
+        // Record page-aligned bounds because MarkRegionAsCpuModified sets CPU/Untracked and
+        // untracks host memory at 4 KiB page granularity.
+        const VAddr aligned_begin = Common::AlignDown(addr, BYTES_PER_PAGE);
+        const VAddr aligned_end = Common::AlignUp(addr + size, BYTES_PER_PAGE);
+        RecordTrackedWrite(aligned_begin, aligned_end);
         const size_t first = addr >> HIGHER_PAGE_BITS;
         const size_t last = (std::min<size_t>)((addr + size - 1) >> HIGHER_PAGE_BITS, NUM_HIGH_PAGES - 1);
         for (size_t page = first; page <= last; ++page) {
@@ -587,7 +708,7 @@ private:
             return;
         }
         ++cpu_dirty_serial;
-        tracked_writes[++tracked_write_serial & (TrackedWriteRingSize - 1)] = {addr, addr + size};
+        RecordTrackedWrite(addr, addr + size);
         const size_t first = addr >> HIGHER_PAGE_BITS;
         const size_t last = (std::min<size_t>)((addr + size - 1) >> HIGHER_PAGE_BITS, NUM_HIGH_PAGES - 1);
         for (size_t page = first; page <= last; ++page) {
@@ -708,12 +829,21 @@ private:
     u64 external_cpu_dirty_serial{1};
     u64 tracked_write_serial{0};
     u64 gpu_dirty_serial{1};
-    static constexpr size_t TrackedWriteRingSize = 64;
+    bool has_preflushable{false};
+    static constexpr size_t TrackedWriteRingSize = 512;
+    static constexpr size_t TrackedWriteChunkBits = 6;
+    static constexpr size_t TrackedWriteChunkSize = size_t{1} << TrackedWriteChunkBits;
+    static constexpr size_t TrackedWriteNumChunks = TrackedWriteRingSize / TrackedWriteChunkSize;
     struct TrackedWrite {
         VAddr begin{};
         VAddr end{};
     };
     std::array<TrackedWrite, TrackedWriteRingSize> tracked_writes{};
+    std::array<TrackedWrite, TrackedWriteNumChunks> tracked_write_chunks{[] {
+        std::array<TrackedWrite, TrackedWriteNumChunks> a;
+        a.fill({~VAddr{0}, 0});
+        return a;
+    }()};
     std::deque<std::array<Manager, MANAGER_POOL_SIZE>> manager_pool;
     std::deque<Manager*> free_managers;
     ::Common::unordered_set<u32> cached_pages;

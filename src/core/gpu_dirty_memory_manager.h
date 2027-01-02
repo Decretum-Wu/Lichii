@@ -147,7 +147,7 @@ private:
         u32 mask;
     };
 
-    static constexpr size_t NumCurrentSlots = 32;
+    static constexpr size_t NumCurrentSlots = 128;
 
     void CollectMultiPage(PAddr address, size_t size) {
         // A transform covers one page: a write past its page goes in a page at a time. Its mask

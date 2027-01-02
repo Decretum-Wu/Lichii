@@ -154,9 +154,14 @@ protected:
     void GetGraphicsEnvironments(GraphicsEnvironments& result,
                                  const std::array<u64, NUM_PROGRAMS>& unique_hashes);
 
-    /// Owned: a guest CPU write removes programs from the cache while a draw reads these.
-    std::array<std::shared_ptr<const ShaderInfo>, NUM_PROGRAMS> shader_infos{};
+    /// Non-owning pointers into `stage_addr_cache` / `pinned_stage_shaders` (owned on the cache
+    /// thread until the next invalidation/remap, avoiding shared_ptr atomic refcounts per switch).
+    std::array<const ShaderInfo*, NUM_PROGRAMS> shader_infos{};
     bool last_shaders_valid = false;
+
+    [[nodiscard]] u64 RemovalSerial() const noexcept {
+        return removal_serial.load(std::memory_order_acquire);
+    }
 
     /// True when no shader register, mapping, or removal changed since the last valid RefreshStages.
     [[nodiscard]] bool StagesClean() const noexcept {
@@ -294,10 +299,17 @@ private:
 
     struct StageAddrEntry {
         GPUVAddr gpu_addr{};
+        u64 unique_hash{};
         std::shared_ptr<const ShaderInfo> info;
     };
-    static constexpr size_t StageAddrCacheSize = 2048;
-    std::array<StageAddrEntry, StageAddrCacheSize> stage_addr_cache{};
+    static constexpr size_t StageAddrCacheSets = 1024;
+    static constexpr size_t StageAddrCacheWays = 2;
+    std::array<std::array<StageAddrEntry, StageAddrCacheWays>, StageAddrCacheSets>
+        stage_addr_cache{};
+    std::vector<std::shared_ptr<const ShaderInfo>> pinned_stage_shaders;
+    std::array<GPUVAddr, 6> last_stage_addr{~GPUVAddr{0}, ~GPUVAddr{0}, ~GPUVAddr{0},
+                                            ~GPUVAddr{0}, ~GPUVAddr{0}, ~GPUVAddr{0}};
+    std::array<u64, 6> last_stage_hash{};
 
     std::mutex async_translations_mutex;
     std::vector<std::shared_ptr<AsyncTranslationActivity>> async_translations;

@@ -96,7 +96,7 @@ struct ShaderCacheTestAccess {
         cache.current_address_space = memory.GetID();
     }
     static const ShaderInfo* Stage(const ShaderCache& cache, size_t index) {
-        return cache.shader_infos[index].get();
+        return cache.shader_infos[index];
     }
     static u64 Serial(const ShaderCache& cache) {
         return cache.removal_serial.load();

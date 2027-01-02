@@ -184,7 +184,7 @@ struct SharedCodeCache final {
         std::atomic<u64> location{UINT64_MAX};
         std::atomic<u64> entrypoint{0};
     };
-    static constexpr size_t SharedLookupBits = 16;
+    static constexpr size_t SharedLookupBits = 18;
     static constexpr size_t SharedLookupSize = size_t{1} << SharedLookupBits;
     static constexpr size_t SharedLookupMask = SharedLookupSize - 1;
     static constexpr size_t DroppedRingSize = 64;
@@ -210,6 +210,22 @@ struct SharedCodeCache final {
             return nullptr;
         }
         return reinterpret_cast<CodePtr>(static_cast<uintptr_t>(slot_ptr));
+    }
+
+    void TryPublishLookupShared(u64 location, CodePtr entrypoint) noexcept {
+        SharedLookupSlot& slot = shared_lookup[SharedLookupIndex(location)];
+        u64 s = slot.seq.load(std::memory_order_relaxed);
+        if ((s & 1) != 0) {
+            return;
+        }
+        if (!slot.seq.compare_exchange_strong(s, s + 1, std::memory_order_acquire,
+                                              std::memory_order_relaxed)) {
+            return;
+        }
+        slot.location.store(location, std::memory_order_relaxed);
+        slot.entrypoint.store(static_cast<u64>(reinterpret_cast<uintptr_t>(entrypoint)),
+                              std::memory_order_relaxed);
+        slot.seq.store(s + 2, std::memory_order_release);
     }
 
     void PublishLookupLocked(u64 location, CodePtr entrypoint) noexcept {
@@ -809,8 +825,10 @@ private:
         {
             std::shared_lock lock{cache->mutex};
             if (cache->pending_ranges.empty()) {
-                if (auto block = cache->emitter->GetBasicBlock(descriptor))
+                if (auto block = cache->emitter->GetBasicBlock(descriptor)) {
+                    cache->TryPublishLookupShared(descriptor.Value(), block->entrypoint);
                     return block->entrypoint;
+                }
             }
         }
 

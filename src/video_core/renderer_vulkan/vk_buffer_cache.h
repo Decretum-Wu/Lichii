@@ -111,17 +111,30 @@ public:
     __forceinline
 #endif
     void MarkUsage(u64 offset, u64 size) noexcept {
-        const u64 now = arena->Now();
+        MarkUsageAt(offset, size, arena->Now());
+    }
+
+#ifdef _MSC_VER
+    __forceinline
+#endif
+    void MarkUsageAt(u64 offset, u64 size, u64 now) noexcept {
         constexpr u64 FineUsageWindow = 64;
         if (last_upload_tick == 0 || now - last_upload_tick > FineUsageWindow) [[likely]] {
+            if (has_usage_tracking && curr_whole_used && !tracker_dirty && !prev_tracker_dirty)
+                [[likely]] {
+                last_usage_tick = now;
+                return;
+            }
             if (has_usage_tracking && curr_whole_used) [[likely]] {
                 if (last_usage_tick == now) [[likely]] {
                     return;
                 }
                 const u64 mapped = arena->MappedFast(now);
-                if (last_usage_tick > mapped &&
+                const u64 gpu_tick = arena->GpuTickFast();
+                if (mapped != ~u64{0} &&
+                    (last_usage_tick > mapped || last_not_free_gpu_tick == gpu_tick) &&
                     (prev_usage_tick == 0 || prev_usage_tick > mapped ||
-                     prev_not_free_gpu_tick == arena->GpuTickFast())) [[likely]] {
+                     prev_not_free_gpu_tick == gpu_tick)) [[likely]] {
                     last_usage_tick = now;
                     return;
                 }
@@ -144,9 +157,11 @@ public:
                 return;
             }
             const u64 mapped = arena->MappedFast(now);
-            if (last_usage_tick > mapped &&
+            const u64 gpu_tick = arena->GpuTickFast();
+            if (mapped != ~u64{0} &&
+                (last_usage_tick > mapped || last_not_free_gpu_tick == gpu_tick) &&
                 (prev_usage_tick == 0 || prev_usage_tick > mapped ||
-                 prev_not_free_gpu_tick == arena->GpuTickFast())) [[likely]] {
+                 prev_not_free_gpu_tick == gpu_tick)) [[likely]] {
                 if ((offset != last_tracked_offset[0] || size != last_tracked_size[0]) &&
                     (offset != last_tracked_offset[1] || size != last_tracked_size[1])) {
                     tracker.Track(offset, size);
@@ -211,6 +226,7 @@ private:
     VkDeviceAddress device_address{};
     u64 last_usage_tick{};
     u64 prev_usage_tick{};
+    u64 last_not_free_gpu_tick{~u64{0}};
     u64 prev_not_free_gpu_tick{~u64{0}};
     std::array<u64, 2> last_tracked_offset{~u64{0}, ~u64{0}};
     std::array<u64, 2> last_tracked_size{};
@@ -298,6 +314,14 @@ public:
     /// have one of their own, while CurrentTick is where GPURender is.
     [[nodiscard]] u64 UsageStamp() const noexcept {
         return arena.Now();
+    }
+
+    [[nodiscard]] bool IsCollecting() const noexcept {
+        return BufferArena::Collecting();
+    }
+
+    void InvalidateCollectedIndex() noexcept {
+        arena.InvalidateCollectedIndex();
     }
 
     bool IsFree(u64 tick);
@@ -458,6 +482,10 @@ public:
         return guest_descriptor_queue->ReserveDeferredEntry();
     }
 
+    [[nodiscard]] u16 ReserveDeferredUniformEntries(u32 count) noexcept {
+        return guest_descriptor_queue->ReserveDeferredEntries(count);
+    }
+
     /// GPURender: ticks the dedicated lock-free render-side uniform stream pool.
     void TickFrameRender();
 
@@ -465,8 +493,19 @@ public:
     /// scheduler flush occurred between uniform resolution and draw/dispatch recording.
     void ExtendRenderUniformsTick(u64 from_tick) noexcept;
 
+    /// Maximum estimated bytes streamed between a uniform save and a DEFERRED_REUSE_BIT hit such
+    /// that a render_uniform_pool ring allocation is guaranteed not to exceed MaxReuseRegionLag.
+    [[nodiscard]] u64 RenderUniformSafeReuseBytes() const noexcept {
+        if (!render_uniform_pool) {
+            return 0;
+        }
+        const u64 region_size = static_cast<u64>(render_uniform_pool->StreamRegionSize());
+        constexpr u64 SafeRegions = StreamRing<16>::MaxReuseRegionLag - 1;
+        return region_size * SafeRegions > 65536 ? region_size * SafeRegions - 65536 : region_size;
+    }
+
     static constexpr size_t RenderInlineRingBytes = 16 * 1024 * 1024;
-    static constexpr u32 HotInlineRingWindow = 256 * 1024;
+    static constexpr u32 HotInlineRingWindow = 1024 * 1024;
     static_assert((RenderInlineRingBytes & (RenderInlineRingBytes - 1)) == 0);
 
     /// GPUBack: bump-allocates `bytes` from the zero-malloc SPSC inline snapshot ring.
@@ -478,8 +517,9 @@ public:
         const u32 alloc = (bytes + 7u) & ~7u;
         const u32 off = static_cast<u32>(inline_ring_write & (RenderInlineRingBytes - 1));
         u64 pad = (u64{off} + alloc > RenderInlineRingBytes) ? (RenderInlineRingBytes - off) : 0;
-        if (pad == 0 && off >= HotInlineRingWindow) {
-            // Rewind to offset 0 once GPURender caught up so inline copies stay L2-hot (256 KiB).
+        if (pad == 0 && off >= HotInlineRingWindow && (++inline_ring_allocs & 63u) == 0u) {
+            // Rewind to offset 0 periodically once GPURender caught up so inline copies stay
+            // cache-hot without bouncing `inline_ring_freed` across cores on every UBO bind.
             constexpr u64 MaxInflightForRewind = HotInlineRingWindow / 4;
             bool can_rewind = (inline_ring_write - inline_ring_freed_cache) <= MaxInflightForRewind &&
                               (inline_ring_write - inline_ring_freed_cache) + alloc <= off;
@@ -763,6 +803,7 @@ private:
     std::unique_ptr<u8[]> render_inline_ring;
     u64 inline_ring_write{};
     u64 inline_ring_freed_cache{};
+    u32 inline_ring_allocs{};
     alignas(64) std::atomic<u64> inline_ring_freed{};
     using RenderUniformReuse = VideoCommon::UniformStreamReuse<StreamUniformRef>;
     std::unordered_map<size_t, std::unique_ptr<RenderUniformReuse>> render_uniform_reuse;

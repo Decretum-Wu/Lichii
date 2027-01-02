@@ -138,7 +138,7 @@ enum class AcquireCheck {
 // overtake it (GpuSplit::NoteAcquiredRelease).
 AcquireCheck CheckWithoutDrain(DmaPusher& dma_pusher, const Puller::PendingAcquire& acquire,
                                u64& release, bool resumed_poll = false,
-                               bool* kick_fences = nullptr) {
+                               bool* kick_fences = nullptr, bool* unsettled_fenced = nullptr) {
     auto& split = VideoCommon::GpuSplit::Get();
     auto& stats = VideoCommon::g_acquire_stats;
     if (!split.Active() || !split.FrontMacros()) {
@@ -183,13 +183,15 @@ AcquireCheck CheckWithoutDrain(DmaPusher& dma_pusher, const Puller::PendingAcqui
             return AcquireCheck::NotMet;
         }
         if (why == VideoCommon::AcquireUnsettled::Fenced &&
-            (resumed_poll ||
-             (split.SoftReleasesEnabled() && current_word && !acquire.Matches(*current_word)))) {
+            (resumed_poll || split.SoftReleasesEnabled())) {
             if (!fenced_ran) {
                 split.Publish();
             }
             if (!resumed_poll && kick_fences != nullptr) {
                 *kick_fences = true;
+            }
+            if (unsettled_fenced != nullptr) {
+                *unsettled_fenced = true;
             }
             // Wait via the valve and wake on Latched without draining newer work.
             return AcquireCheck::NotMet;
@@ -208,14 +210,30 @@ AcquireCheck CheckWithoutDrain(DmaPusher& dma_pusher, const Puller::PendingAcqui
                 split.WaitUntilOnEngine(unsettled_target, VideoCommon::DrainSite::Acquire);
                 if (!Nx2MayBeGpuWritten(*device, sizeof(u32))) {
                     VideoCommon::AcquireUnsettled re_why{};
+                    std::optional<u32> re_current;
+                    bool re_fenced_ran = false;
                     if (const auto re_settled = split.SettledWordAt(
-                            dma_pusher.memory_manager, acquire.address, *device, re_why)) {
+                            dma_pusher.memory_manager, acquire.address, *device, re_why, nullptr,
+                            &re_fenced_ran, nullptr, &re_current)) {
                         if (acquire.Matches(re_settled->value)) {
                             if (!re_settled->release) {
                                 return AcquireCheck::Met;
                             }
                             release = *re_settled->release;
                             return AcquireCheck::MetByQueued;
+                        }
+                        return AcquireCheck::NotMet;
+                    }
+                    if (re_why == VideoCommon::AcquireUnsettled::Fenced &&
+                        (resumed_poll || split.SoftReleasesEnabled())) {
+                        if (!re_fenced_ran) {
+                            split.Publish();
+                        }
+                        if (!resumed_poll && kick_fences != nullptr) {
+                            *kick_fences = true;
+                        }
+                        if (unsettled_fenced != nullptr) {
+                            *unsettled_fenced = true;
                         }
                         return AcquireCheck::NotMet;
                     }
@@ -380,6 +398,26 @@ bool Puller::CanResumeAcquire(DmaPusher& dma_pusher) {
             VerifyWithoutDrain(dma_pusher, *pending_acquire, check);
             return false;
         }
+        const bool delayed = Settings::IsGPUFenceBehaviorDefault()
+                                 ? Settings::IsGPULevelHigh()
+                                 : Settings::IsGPUFenceBehaviorBalanced() ||
+                                       Settings::IsGPUFenceBehaviorAccurate();
+        auto& split = VideoCommon::GpuSplit::Get();
+        if (split.SoftReleasesEnabled() && !delayed && !VideoCommon::g_acquire_verify &&
+            now - pending_acquire->last_full_drain < std::chrono::milliseconds{32}) {
+            // Submit queued GPU work and kick pending fences asynchronously so a waiting channel
+            // does not stall Front on unrelated channels' draws every 1 ms; escalate to a full
+            // DrainBack after 32 ms if the semaphore still has not landed.
+            split.RequestIdleHook();
+            (void)split.TakeReportWithoutFence();
+            OnBack([rasterizer = dma_pusher.rasterizer] { rasterizer->KickPendingFences(); },
+                   FenceWrites);
+            split.Publish();
+            pending_acquire->last_drain = now;
+            pending_acquire->last_fences = now;
+            VideoCommon::Count(stats.polls);
+            return false;
+        }
         valve = true;
         VideoCommon::Count(stats.valve_drains);
         break;
@@ -440,7 +478,9 @@ bool Puller::CanResumeAcquire(DmaPusher& dma_pusher) {
     }
     if (valve) {
         // From the end of the drain and fences: a back slower than 1 ms drained on every poll.
-        pending_acquire->last_drain = std::chrono::steady_clock::now();
+        const auto done = std::chrono::steady_clock::now();
+        pending_acquire->last_drain = done;
+        pending_acquire->last_full_drain = done;
     }
     return false;
 }
@@ -660,8 +700,9 @@ void Puller::AcquireOrSuspend(DmaPusher& dma_pusher, GPUVAddr address, u32 value
     auto& stats = VideoCommon::g_acquire_stats;
     u64 release = 0;
     bool kick_fences = false;
-    const AcquireCheck without_drain =
-        CheckWithoutDrain(dma_pusher, acquire, release, false, &kick_fences);
+    bool unsettled_fenced = false;
+    const AcquireCheck without_drain = CheckWithoutDrain(dma_pusher, acquire, release, false,
+                                                         &kick_fences, &unsettled_fenced);
     if (without_drain == AcquireCheck::Met || without_drain == AcquireCheck::MetByQueued) {
         if (without_drain == AcquireCheck::MetByQueued) {
             // What the front reads after the acquire waits for the work sent before the
@@ -705,12 +746,16 @@ void Puller::AcquireOrSuspend(DmaPusher& dma_pusher, GPUVAddr address, u32 value
     if (reinterpret_cast<uintptr_t>(word) % alignof(u32) != 0) {
         word = nullptr;
     }
-    if (const auto device = dma_pusher.memory_manager.GpuToCpuAddress(acquire.address);
-        device && !waiters.Add(this, *device, acquire.value, acquire.operation, word)) {
-        if (static std::atomic<u32> full{}; full.fetch_add(1) < 8) {
-            LOG_ERROR(HW_GPU, "Channel {} waits on semaphore {:#x} unlatched: {} channels wait",
-                      dma_pusher.channel_state.bind_id, acquire.address,
-                      Nx2SemaphoreWaiters::MaxWaiters);
+    const auto device = dma_pusher.memory_manager.GpuToCpuAddress(acquire.address);
+    bool waiter_added = false;
+    if (device) {
+        waiter_added = waiters.Add(this, *device, acquire.value, acquire.operation, word);
+        if (!waiter_added) {
+            if (static std::atomic<u32> full{}; full.fetch_add(1) < 8) {
+                LOG_ERROR(HW_GPU, "Channel {} waits on semaphore {:#x} unlatched: {} channels wait",
+                          dma_pusher.channel_state.bind_id, acquire.address,
+                          Nx2SemaphoreWaiters::MaxWaiters);
+            }
         }
     }
     if (!skip_not_met_drain) {
@@ -724,15 +769,53 @@ void Puller::AcquireOrSuspend(DmaPusher& dma_pusher, GPUVAddr address, u32 value
     } else {
         FenceReports(dma_pusher);
     }
-    if (!waiters.Latched(this) && !acquire.Matches(ReadSemaphoreWord(dma_pusher, acquire.address))) {
+    bool met_now = waiters.Latched(this);
+    if (!met_now) {
+        if (unsettled_fenced && skip_not_met_drain && !VideoCommon::g_acquire_verify) {
+            // While a fenced release is still unsettled, raw guest memory can hold a stale value
+            // that matches `acquire` before the fenced release overwrites it. Re-check settlement
+            // after registering the waiter instead of reading raw memory directly.
+            auto& split = VideoCommon::GpuSplit::Get();
+            VideoCommon::AcquireUnsettled re_why{};
+            if (waiter_added && device && !Nx2MayBeGpuWritten(*device, sizeof(u32))) {
+                if (const auto re_settled =
+                        split.SettledWordAt(dma_pusher.memory_manager, acquire.address, *device,
+                                            re_why)) {
+                    if (acquire.Matches(re_settled->value)) {
+                        if (re_settled->release) {
+                            split.NoteSync(*re_settled->release);
+                            FenceReports(dma_pusher);
+                        }
+                        met_now = true;
+                    }
+                } else if (re_why != VideoCommon::AcquireUnsettled::Fenced) {
+                    VideoCommon::Count(stats.drained);
+                    DrainBack();
+                    met_now = waiters.Latched(this) ||
+                              acquire.Matches(ReadSemaphoreWord(dma_pusher, acquire.address));
+                }
+            } else {
+                VideoCommon::Count(stats.drained);
+                DrainBack();
+                met_now = waiters.Latched(this) ||
+                          acquire.Matches(ReadSemaphoreWord(dma_pusher, acquire.address));
+            }
+        } else {
+            met_now = acquire.Matches(ReadSemaphoreWord(dma_pusher, acquire.address));
+        }
+    }
+    if (!met_now) {
         // The valve counts from the end of this drain and its fences (CanResumeAcquire).
-        acquire.last_drain = std::chrono::steady_clock::now();
+        const auto now = std::chrono::steady_clock::now();
+        acquire.last_drain = now;
+        acquire.last_full_drain = now;
         pending_acquire = acquire;
         dma_pusher.suspensions.fetch_add(1, std::memory_order_release);
         VideoCommon::Nx2Profile::Add(VideoCommon::Nx2Profile::Counter::AcquireWaits, 1);
     } else {
         waiters.Remove(this);
         PassedInMemory(dma_pusher, acquire);
+        VideoCommon::Nx2FastDraw::NoteSync();
     }
 }
 

@@ -42,7 +42,7 @@ public:
     static constexpr std::chrono::nanoseconds DefaultQuietRenderSpin =
         std::chrono::microseconds{750};
     static constexpr size_t DefaultBytes = size_t{8} << 20;
-    static constexpr size_t HotRingWindow = size_t{256} << 10;
+    static constexpr size_t HotRingWindow = size_t{512} << 10;
     static constexpr size_t Align = 16;
 
     enum class Kind : u8 { Pad, Packet, Lent, Stop, Wake };
@@ -159,6 +159,16 @@ public:
     bool Lend(u64 position, void (*call)(void*), void* argument, WaitSample& sample) {
         sample = {};
         return LendImpl<true>(position, call, argument, &sample);
+    }
+
+    /// E: ensures GPURender sees any packets committed with relaxed wake batching before E pauses
+    /// or waits on R. Preserves the Dekker guarantee against RenderWait.
+    void FlushWake() {
+        if (wake_pending) {
+            wake_pending = false;
+            std::atomic_thread_fence(std::memory_order_seq_cst);
+            WakeRender();
+        }
     }
 
     /// The last packet: PlayNext returns Kind::Stop for it. It holds no position (Floor).
@@ -314,6 +324,7 @@ private:
 
     template <bool Measure>
     bool WaitImpl(WaitSample* sample) {
+        FlushWake();
         return EngineWait<Measure>(
                    [&] { return played.load(std::memory_order_acquire) == pushed; }, sample) ==
                Waited::Parked;
@@ -321,6 +332,7 @@ private:
 
     template <bool Measure>
     bool WaitUntilImpl(u64 target_packet, WaitSample* sample) {
+        FlushWake();
         return EngineWait<Measure>(
                    [&] { return played.load(std::memory_order_acquire) >= target_packet; },
                    sample) == Waited::Parked;
@@ -364,16 +376,20 @@ private:
             std::memcpy(Base() + offset, &header, sizeof(header));
             write += pad;
             sent.store(write, std::memory_order_seq_cst);
+            wake_pending = false;
             WakeRender();
             ++wraps;
         } else if (capacity >= 2 * HotRingWindow && offset >= HotRingWindow &&
-                   capacity - offset >= sizeof(Header)) {
-            // Rewind back to offset 0 only when GPURender is fully caught up so both threads keep
-            // their packet working set L2-hot (256 KiB) without causing spurious room waits.
-            if (freed_cache != write) {
+                   (pushed & 31) == 0 && capacity - offset >= sizeof(Header)) {
+            // Rewind back to offset 0 while in-flight bytes are small so both threads keep their
+            // packet working set L2-hot (~512 KiB) instead of streaming cold across 8 MiB.
+            constexpr u64 MaxInflightForRewind = HotRingWindow / 2;
+            u64 inflight = write - freed_cache;
+            if (inflight > MaxInflightForRewind || inflight + bytes > offset) {
                 freed_cache = freed.load(std::memory_order_acquire);
+                inflight = write - freed_cache;
             }
-            if (freed_cache == write && bytes <= offset) {
+            if (inflight <= MaxInflightForRewind && inflight + bytes <= offset) {
                 const u64 pad = capacity - offset;
                 const Header header{static_cast<u32>(pad), Kind::Pad, 0, 0, nullptr};
                 std::memcpy(Base() + offset, &header, sizeof(header));
@@ -382,11 +398,13 @@ private:
             }
         }
         if (!ahead) {
+            FlushWake();
             waited |= EngineWait<Measure>(
                           [&] { return played.load(std::memory_order_acquire) == pushed; },
                           sample) != Waited::No;
         }
         if (write + bytes - freed_cache > capacity) [[unlikely]] {
+            FlushWake();
             waited |= RoomWait<Measure>(
                 [&] {
                     freed_cache = freed.load(std::memory_order_acquire);
@@ -410,8 +428,15 @@ private:
         }
         // The position before the count: Floor reads it after an acquire of the count.
         sent_packets.store(number, std::memory_order_release);
-        sent.store(write, std::memory_order_seq_cst);
-        WakeRender();
+        sent.store(write, std::memory_order_release);
+        if (kind != Kind::Packet || (number & 7) == 0 ||
+            r_sleeping_ptr->load(std::memory_order_relaxed)) [[unlikely]] {
+            wake_pending = false;
+            std::atomic_thread_fence(std::memory_order_seq_cst);
+            WakeRender();
+        } else {
+            wake_pending = true;
+        }
     }
 
     template <bool Measure, typename Ready>
@@ -568,6 +593,7 @@ private:
     u64 max_depth{};
     u64 room_waits{};
     u64 wraps{};
+    bool wake_pending{};
     std::atomic<u64> sent{};
     std::atomic<u64> sent_packets{};
 

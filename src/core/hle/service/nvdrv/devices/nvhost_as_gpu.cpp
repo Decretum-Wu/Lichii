@@ -339,8 +339,8 @@ void nvhost_as_gpu::Nx2Unmap(u64 gpu_address, u64 size) {
                 gmmu->Map(gpu_address, sparse_device, size, Tegra::PTEKind::PITCH, false);
             });
     } else {
-        system.GPU().RunInOrder(
-            [gmmu = gmmu, gpu_address, size] { gmmu->Unmap(gpu_address, size); });
+        system.GPU().UnmapInOrder(
+            gpu_address, size, [gmmu = gmmu, gpu_address, size] { gmmu->Unmap(gpu_address, size); });
     }
     LOG_DEBUG(Service_NVDRV, "Switch 2 GPU unmapping {:#x}+{:#x}", gpu_address, size);
 }
@@ -371,7 +371,7 @@ void nvhost_as_gpu::Nx2Release(u64 cpu_address, u64 size) {
     auto& smmu = system.Host1x().MemoryManager();
     for (auto& [cpu_range, range] : released) {
         const auto [range_cpu, range_size] = cpu_range;
-        system.GPU().RunInOrder([&smmu, mapper = owned_mapper, range, range_cpu, range_size] {
+        system.GPU().RunSignalInOrder([&smmu, mapper = owned_mapper, range, range_cpu, range_size] {
             if (range.heap) {
                 if (mapper != nullptr) {
                     mapper->Unmap(range_cpu, range_size);
@@ -405,8 +405,9 @@ void nvhost_as_gpu::Nx2Sparse(u64 gpu_address, u64 size, bool create) {
         }
         // After the command lists that may still use it.
         auto& smmu = system.Host1x().MemoryManager();
-        system.GPU().RunInOrder([gmmu = gmmu, &smmu, gpu_address, size, device_address,
-                                 device_size] {
+        system.GPU().UnmapInOrder(
+            gpu_address, size,
+            [gmmu = gmmu, &smmu, gpu_address, size, device_address, device_size] {
             gmmu->Unmap(gpu_address, size);
             smmu.Unmap(device_address, size);
             smmu.Free(device_address, device_size);
@@ -482,7 +483,7 @@ void nvhost_as_gpu::Nx2SparseTile(u64 gpu_address, u64 cpu_address, u64 size, bo
         asid = session->asid;
     }
     auto& smmu = system.Host1x().MemoryManager();
-    system.GPU().MapInOrder(
+    system.GPU().SparseTileInOrder(
         gpu_address, size, [&smmu, &gpu = system.GPU(), device, cpu_address, size, asid = *asid,
                             publish] {
             auto* writer = publish ? gpu.Renderer().ReadRasterizer() : nullptr;

@@ -293,7 +293,7 @@ private:
 /// Light changes since the last draw that can reach texture handles. Written and read on the
 /// thread that runs the 3D engine and the rasterizer (the back, or sole GPU thread).
 struct Delta {
-    static constexpr size_t MaxWrites = 16;
+    static constexpr size_t MaxWrites = 64;
 
     std::array<u32, 5> binds{}; ///< Constant buffer slots bound per stage
     /// Constant buffer data written, by GPU address (unmapped addresses included)...
@@ -428,7 +428,7 @@ struct DeviceWriteRingEntry {
     DAddr begin{};
     DAddr end{};
 };
-static constexpr size_t DeviceWriteRingSize = 64;
+static constexpr size_t DeviceWriteRingSize = 256;
 inline std::array<DeviceWriteRingEntry, DeviceWriteRingSize> g_device_write_ring{};
 inline u64 g_device_write_serial{1};
 
@@ -469,8 +469,9 @@ inline void NoteDeviceDataUnchecked(DAddr begin, DAddr end) {
     const u64 s = g_device_write_serial++;
     g_device_write_ring[s & (DeviceWriteRingSize - 1)] = {begin, end};
     Delta& delta = g_delta;
-    delta.no_uniform_keeps |= AppendRange(delta.device_begin, delta.device_end,
-                                          delta.num_device_writes, begin, end);
+    // AppendRange widens an existing interval conservatively when full, so device_begin/end
+    // remains a strict superset of all writes without needing to wipe all uniform keeps.
+    (void)AppendRange(delta.device_begin, delta.device_end, delta.num_device_writes, begin, end);
 }
 
 inline void NoteDeviceData(DAddr begin, DAddr end) {

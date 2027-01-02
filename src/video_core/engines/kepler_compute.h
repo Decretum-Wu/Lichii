@@ -346,7 +346,15 @@ private:
         u64 host_serial{};
         const u8* host_ptr{};
     };
+    struct OotBypassNonBaseEntry {
+        GPUVAddr program{};
+        u32 size{};
+        u32 use_tick{};
+        std::vector<u8> bytes;
+    };
     std::array<OotBypassCacheEntry, 512> oot_bypass_cache{};
+    std::array<OotBypassNonBaseEntry, 8> oot_bypass_non_base{};
+    u32 oot_bypass_non_base_tick{};
     std::vector<u64> oot_bypass_scratch{};
     void ProcessNativeReportSemaphore(u32 argument);
     void DescribeNativeResources(const NativeQmdScheduler::Descriptor& qmd);
@@ -555,6 +563,15 @@ private:
     /// The front's GPU-written list words in this engine's macros (Nx2ListIndirect).
     std::unique_ptr<Nx2ListIndirect::ComputeFront> list_front;
     std::unordered_map<GPUVAddr, bool> native_srgb_cache;
+    const NativeQmdScheduler::Descriptor* inline_qmd_override{};
+    GPUVAddr inline_qmd_override_addr{};
+
+    struct MovieAnchorSlot {
+        GPUVAddr program{};
+        u64 host_serial{};
+        bool is_movie_anchor{};
+    };
+    std::array<MovieAnchorSlot, 64> movie_anchor_cache{};
     std::unordered_map<GPUVAddr, std::pair<std::vector<u32>, std::vector<u32>>>
         native_image_handles_cache;
     GPUVAddr last_native_handles_program{};

@@ -562,12 +562,16 @@ inline constexpr size_t SHORT_HANDLE_PROGRAM_WORDS = 128;
 }
 
 /// EvaluateHandleProgram on a stack of StackSize entries, checked where the code can overflow it.
-template <size_t StackSize, typename ReadCbuf, typename ReadStorage>
-std::optional<u32> RunHandleProgram(std::span<const u32> code, ReadCbuf& read_cbuf,
-                                    ReadStorage& read_storage, u32 element) {
+template <size_t StackSize, bool WithSlots, typename ReadCbuf, typename ReadStorage>
+std::optional<u32> RunHandleProgramImpl(std::span<const u32> code, ReadCbuf& read_cbuf,
+                                        ReadStorage& read_storage, u32 element) {
     std::array<u32, StackSize> stack;
-    std::array<u32, 256> slots;
-    std::array<u64, 4> written_slots{};
+    struct EmptySlots {};
+    struct FullSlots {
+        std::array<u32, 256> slots;
+        std::array<u64, 4> written_slots{};
+    };
+    std::conditional_t<WithSlots, FullSlots, EmptySlots> slot_state{};
     size_t size = 0;
     const auto pop = [&]() -> u32 { return size > 0 ? stack[--size] : 0; };
     const auto push = [&](u32 value) { stack[size++] = value; };
@@ -606,20 +610,25 @@ std::optional<u32> RunHandleProgram(std::span<const u32> code, ReadCbuf& read_cb
             push(op == HandleOp::Neg ? 0U - a : op == HandleOp::Not ? ~a : (a == 0 ? 1U : 0U));
             continue;
         }
-        if (op == HandleOp::Tee) {
-            const u32 slot = operand();
-            if (slot < slots.size() && size > 0) {
-                slots[slot] = stack[size - 1];
-                written_slots[slot >> 6] |= u64{1} << (slot & 63U);
+        if constexpr (WithSlots) {
+            if (op == HandleOp::Tee) {
+                const u32 slot = operand();
+                if (slot < slot_state.slots.size() && size > 0) {
+                    slot_state.slots[slot] = stack[size - 1];
+                    slot_state.written_slots[slot >> 6] |= u64{1} << (slot & 63U);
+                }
+                continue;
             }
-            continue;
-        }
-        if (op == HandleOp::Load) {
-            const u32 slot = operand();
-            const bool has =
-                slot < slots.size() && (written_slots[slot >> 6] & (u64{1} << (slot & 63U))) != 0;
-            push(has ? slots[slot] : 0U);
-            continue;
+            if (op == HandleOp::Load) {
+                const u32 slot = operand();
+                const bool has =
+                    slot < slot_state.slots.size() &&
+                    (slot_state.written_slots[slot >> 6] & (u64{1} << (slot & 63U))) != 0;
+                push(has ? slot_state.slots[slot] : 0U);
+                continue;
+            }
+        } else if (op == HandleOp::Tee || op == HandleOp::Load) {
+            return RunHandleProgramImpl<StackSize, true>(code, read_cbuf, read_storage, element);
         }
         if (op == HandleOp::Index) {
             push(element);
@@ -664,6 +673,12 @@ std::optional<u32> RunHandleProgram(std::span<const u32> code, ReadCbuf& read_cb
     }
     if (size != 1) return std::nullopt;
     return stack[0];
+}
+
+template <size_t StackSize, typename ReadCbuf, typename ReadStorage>
+std::optional<u32> RunHandleProgram(std::span<const u32> code, ReadCbuf& read_cbuf,
+                                    ReadStorage& read_storage, u32 element) {
+    return RunHandleProgramImpl<StackSize, false>(code, read_cbuf, read_storage, element);
 }
 
 /// Not inlined, to keep its stack out of the callers' frames.

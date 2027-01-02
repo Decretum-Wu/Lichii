@@ -52,6 +52,11 @@ public:
     /// tracked: skipped while the same buffer is still bound in the command buffer.
     void BindIndex(VkBuffer buffer, VkDeviceSize offset, VkIndexType type, bool tracked);
     void BindRestartIndex(VkBuffer buffer, VkDeviceSize offset, VkIndexType type, u32 marker);
+    void InvalidateCollectedIndex(VkBuffer buffer = VK_NULL_HANDLE) noexcept {
+        if (buffer == VK_NULL_HANDLE || collected_index_buffer == buffer) {
+            collected_index_valid = false;
+        }
+    }
     void BindVertex(u32 index, VkBuffer buffer, VkDeviceSize offset, VkDeviceSize size,
                     VkDeviceSize stride, bool extended);
     void BindVertices(u32 first, std::span<const VkBuffer> buffers, std::span<const u64> offsets,
@@ -148,11 +153,15 @@ public:
     /// GPURender: plays what the back collected for a draw, whose stamp is mapped later.
     /// When `ensure_vertex_mask` is non-zero, any enabled vertex buffer binding not yet bound in
     /// the current Vulkan command buffer epoch is rebound from GPURender's shadow cache.
-    void PlayDrawCommands(const VideoCommon::CommandArena& commands, u32 ensure_vertex_mask);
+    /// When `ensure_index` is true, an index buffer skipped on GPUBack is rebound on epoch change.
+    void PlayDrawCommands(const VideoCommon::CommandArena& commands, u32 ensure_vertex_mask,
+                          bool ensure_index = false);
     /// GPURender: a submission followed PlayDrawCommands: binds the draw's index and vertex buffers
     /// in the new command buffer.
-    void BindDrawBuffersAgain(const VideoCommon::CommandArena& commands, u32 ensure_vertex_mask);
+    void BindDrawBuffersAgain(const VideoCommon::CommandArena& commands, u32 ensure_vertex_mask,
+                              bool ensure_index = false);
     void RebindVerticesIfNewCommandBuffer(u32 enabled_mask);
+    void RebindIndexIfNewCommandBuffer();
     /// Once a frame: frees the stamp of commands that ran without the arena.
     void TickFrame();
 
@@ -333,6 +342,14 @@ private:
     VkIndexType bound_index_type = VK_INDEX_TYPE_UINT32;
     u64 bound_index_epoch = 0;
     bool bound_index_valid = false;
+
+    /// GPUBack shadow of the last tracked Op::BindIndex emitted while Collecting(): lets
+    /// consecutive indexed draws sharing (VkBuffer, offset, type) skip pushing duplicate records
+    /// into CommandArena (PlayDrawCommands still handles epoch rebinds via ensure_index).
+    VkBuffer collected_index_buffer = VK_NULL_HANDLE;
+    VkDeviceSize collected_index_offset = 0;
+    VkIndexType collected_index_type = VK_INDEX_TYPE_UINT32;
+    bool collected_index_valid = false;
 
     /// Per-slot vertex buffers bound last, keyed by scheduler recording epoch, so unlent draws
     /// avoid dirtying all vertex bindings on every draw and skip redundant binds in the same epoch.

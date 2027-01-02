@@ -21,7 +21,7 @@ public:
     explicit KAbstractSchedulerLock(KernelCore& kernel) : m_kernel{kernel} {}
 
     bool IsLockedByCurrentThread() const {
-        return m_owner_thread == GetCurrentThreadPointer(m_kernel);
+        return m_owner_thread.load(std::memory_order_relaxed) == GetCurrentThreadPointer(m_kernel);
     }
 
     void Lock() {
@@ -35,10 +35,10 @@ public:
             m_spin_lock.Lock();
 
             ASSERT(m_lock_count == 0);
-            ASSERT(m_owner_thread == nullptr);
+            ASSERT(m_owner_thread.load(std::memory_order_relaxed) == nullptr);
 
             // Take ownership of the lock.
-            m_owner_thread = GetCurrentThreadPointer(m_kernel);
+            m_owner_thread.store(GetCurrentThreadPointer(m_kernel), std::memory_order_relaxed);
         }
 
         // Increment the lock count.
@@ -51,15 +51,12 @@ public:
 
         // Release an instance of the lock.
         if ((--m_lock_count) == 0) {
-            // Perform a memory barrier here.
-            std::atomic_thread_fence(std::memory_order_seq_cst);
-
             // We're no longer going to hold the lock. Take note of what cores need scheduling.
             const u64 cores_needing_scheduling =
                 SchedulerType::UpdateHighestPriorityThreads(m_kernel);
 
-            // Note that we no longer hold the lock, and unlock the spinlock.
-            m_owner_thread = nullptr;
+            // Note that we no longer hold the lock, and unlock the spinlock (release fence).
+            m_owner_thread.store(nullptr, std::memory_order_relaxed);
             m_spin_lock.Unlock();
 
             // Enable scheduling, and perform a rescheduling operation.

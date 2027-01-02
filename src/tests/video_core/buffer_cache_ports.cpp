@@ -1804,27 +1804,36 @@ TEST_CASE("Uniform keep binds unwritten uniform buffers of delta draws without r
     f.Draw(&written);
     REQUIRE(f.Counts().kept == 1);
     REQUIRE(f.runtime.allocations.size() == 2);
+    // A same-range rebind without writes keeps the slot; rebinding to a different address ends it.
     Delta rebound{};
     rebound.binds[0] = 1;
     f.Draw(&rebound);
-    REQUIRE(f.Counts().kept == 1);
-    f.Draw(&unchanged);
     REQUIRE(f.Counts().kept == 2);
+    Access::KeepDraw(*f.cache, *f.channel, &rebound, f.id, KeepFixture::Ubo + 0x100,
+                     KeepFixture::UboSize);
+    REQUIRE(f.Counts().kept == 2);
+    Access::KeepDraw(*f.cache, *f.channel, &unchanged, f.id, KeepFixture::Ubo + 0x100,
+                     KeepFixture::UboSize);
+    REQUIRE(f.Counts().kept == 3);
+    f.Draw(&unchanged);
+    REQUIRE(f.Counts().kept == 3);
+    f.Draw(&unchanged);
+    REQUIRE(f.Counts().kept == 4);
 
     // Data written next to the range, and GPU writes elsewhere, leave it kept.
     const Delta beside = Written(KeepFixture::Ubo + 0x100, KeepFixture::Ubo + 0x140);
     f.Draw(&beside);
-    REQUIRE(f.Counts().kept == 3);
+    REQUIRE(f.Counts().kept == 5);
     Access::GpuWrite(*f.cache, f.id, 0x18000, 0x100);
     f.Draw(&unchanged);
-    REQUIRE(f.Counts().kept == 4);
+    REQUIRE(f.Counts().kept == 6);
 
     // A GPU write over the range: the original path binds it from the buffer from now on.
     Access::GpuWrite(*f.cache, f.id, KeepFixture::Ubo + 0x80, 4);
     const size_t allocations = f.runtime.allocations.size();
     Access::KeepDraw(*f.cache, *f.channel, &unchanged, f.id, KeepFixture::Ubo, KeepFixture::UboSize);
     Access::KeepDraw(*f.cache, *f.channel, &unchanged, f.id, KeepFixture::Ubo, KeepFixture::UboSize);
-    REQUIRE(f.Counts().kept == 4);
+    REQUIRE(f.Counts().kept == 6);
     REQUIRE(f.runtime.allocations.size() == allocations);
 }
 

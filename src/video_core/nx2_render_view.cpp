@@ -54,7 +54,6 @@ constexpr std::array HleWords{
     static_cast<u32>(MAXWELL3D_REG_INDEX(global_base_vertex_index)),
     static_cast<u32>(MAXWELL3D_REG_INDEX(global_base_instance_index)),
     static_cast<u32>(MAXWELL3D_REG_INDEX(clear_surface)),
-    static_cast<u32>(MAXWELL3D_REG_INDEX(draw.begin)),
     static_cast<u32>(MAXWELL3D_REG_INDEX(draw_auto_stride)),
     static_cast<u32>(MAXWELL3D_REG_INDEX(draw_auto_byte_count)),
 };
@@ -252,12 +251,12 @@ Packet Writes::Pack(Maxwell3D& engine, bool events) {
     return packet;
 }
 
-void Writes::PackInto(Maxwell3D& engine, bool events, Packet& packet) {
-    const Flags now = engine.dirty.flags & Forwarded();
+void Writes::PackInto(Maxwell3D& engine, bool events, Packet& packet, bool skip_raised) {
     const EngineValues values = ValuesOf(engine);
     packet.draw = DrawOf(engine);
     const auto& reg_array = engine.regs.reg_array;
-    if (!seeded) {
+    if (!seeded) [[unlikely]] {
+        const Flags now = engine.dirty.flags & Forwarded();
         seeded = true;
         packet.seed.assign(reg_array.begin(), reg_array.end());
         for (u32 stage = 0; stage < Regs::MaxShaderStage; ++stage) {
@@ -272,25 +271,31 @@ void Writes::PackInto(Maxwell3D& engine, bool events, Packet& packet) {
         key_dirty = 0;
         dirty = {};
         dirty_words_mask = 0;
+        since_key_words_mask = ~u64{0};
         binds = {};
         consumed.reset();
         after = now;
         sent = values;
+        engine.hle_words_dirty = false;
         std::ranges::transform(HleWords, hle_sent.begin(),
                                [&](u32 index) { return reg_array[index]; });
         return;
     }
-    for (size_t i = 0; i < HleWords.size(); ++i) {
-        const u32 index = HleWords[i];
-        const u32 val = reg_array[index];
-        if (val != hle_sent[i]) {
-            hle_sent[i] = val;
-            Note(index);
+    if (!values.native || engine.hle_words_dirty) [[unlikely]] {
+        engine.hle_words_dirty = false;
+        for (size_t i = 0; i < HleWords.size(); ++i) {
+            const u32 index = HleWords[i];
+            const u32 val = reg_array[index];
+            if (val != hle_sent[i]) {
+                hle_sent[i] = val;
+                Note(index);
+            }
         }
     }
     key_words_written |= key_dirty != 0;
     key_dirty = 0;
     if (const u64 wm_all = std::exchange(dirty_words_mask, 0); wm_all != 0) {
+        since_key_words_mask |= wm_all;
         static_assert(sizeof(RegPair) == sizeof(u64) && offsetof(RegPair, index) == 0 &&
                       offsetof(RegPair, value) == 4);
         if ((wm_all & (wm_all - 1)) == 0) [[likely]] {
@@ -305,21 +310,28 @@ void Writes::PackInto(Maxwell3D& engine, bool events, Packet& packet) {
                 *out++ = RegPair{index, reg_array[index]};
             }
         } else {
-            u32 total = 0;
-            for (u64 wm = wm_all; wm != 0; wm &= wm - 1) {
-                total += static_cast<u32>(std::popcount(dirty[CountrZero64(wm)]));
-            }
-            packet.words.resize(total, boost::container::default_init);
+            // Single-pass emit directly into inline capacity (32), growing only if >32 writes.
+            packet.words.resize(32, boost::container::default_init);
+            u32 count = 0;
+            u32 cap = 32;
             RegPair* out = packet.words.data();
             for (u64 wm = wm_all; wm != 0; wm &= wm - 1) {
                 const u32 word = CountrZero64(wm);
                 u64 bits = std::exchange(dirty[word], 0);
+                const u32 n = static_cast<u32>(std::popcount(bits));
+                if (count + n > cap) [[unlikely]] {
+                    cap = (std::max)(cap * 2, count + n);
+                    packet.words.resize(cap, boost::container::default_init);
+                    out = packet.words.data() + count;
+                }
                 const u32 reg_base = word * 64;
                 for (; bits != 0; bits &= bits - 1) {
                     const u32 index = reg_base + CountrZero64(bits);
                     *out++ = RegPair{index, reg_array[index]};
                 }
+                count += n;
             }
+            packet.words.resize(count);
         }
     }
     if ((binds[0] | binds[1]) != 0) {
@@ -339,6 +351,7 @@ void Writes::PackInto(Maxwell3D& engine, bool events, Packet& packet) {
         packet.has_values = true;
         sent = values;
         key_words_written = true;
+        since_key_words_mask = ~u64{0};
     }
     const auto flag_count = [](const Flags& f) noexcept -> u64 {
         if constexpr (sizeof(Flags) == 4 * sizeof(u64) && std::is_trivially_copyable_v<Flags>) {
@@ -351,7 +364,9 @@ void Writes::PackInto(Maxwell3D& engine, bool events, Packet& packet) {
         }
     };
     if (events) {
-        packet.raised = now;
+        if (!skip_raised) {
+            packet.raised = engine.dirty.flags & Forwarded();
+        }
         g_words += packet.words.size();
         g_binds += packet.binds.size();
         if (VerifyAll()) [[unlikely]] {
@@ -359,6 +374,7 @@ void Writes::PackInto(Maxwell3D& engine, bool events, Packet& packet) {
         }
         return;
     }
+    const Flags now = engine.dirty.flags & Forwarded();
     packet.consumed = consumed;
     consumed.reset();
     packet.raised = now & ~after;
@@ -376,6 +392,9 @@ void Writes::PackInto(Maxwell3D& engine, bool events, Packet& packet) {
 bool Writes::KeyWordsWritten(Maxwell3D& engine) const {
     if (key_words_written || key_dirty != 0 || !seeded || ValuesOf(engine) != sent) {
         return true;
+    }
+    if (engine.GetNativeMacroEngine().native_turing && !engine.hle_words_dirty) [[likely]] {
+        return false;
     }
     for (size_t i = 0; i < HleWords.size(); ++i) {
         const u32 index = HleWords[i];

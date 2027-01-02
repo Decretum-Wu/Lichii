@@ -277,6 +277,10 @@ struct FixedPipelineState {
     /// Whether attachment 0 uses a dual-source blend factor (in the key even with EDS3 blend).
     [[nodiscard]] static bool Attachment0DualSourceBlend(const Maxwell& regs) noexcept;
 
+    /// Canonical topology class representative when EDS1+EDS2 dynamic topology is active.
+    [[nodiscard]] static Maxwell::PrimitiveTopology TopologyClassRepresentative(
+        Maxwell::PrimitiveTopology topology) noexcept;
+
     size_t Hash() const noexcept;
 
     bool operator==(const FixedPipelineState& rhs) const noexcept;

@@ -71,8 +71,10 @@ public:
         if constexpr (!can_async_check) {
             TryReleasePendingFences<false>();
         }
-        std::scoped_lock lock{buffer_cache.mutex};
-        buffer_cache.AccumulateFlushes();
+        if (!skip_buffer_half) {
+            std::scoped_lock lock{buffer_cache.mutex};
+            buffer_cache.AccumulateFlushes();
+        }
     }
 
     void SignalReference() {

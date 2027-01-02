@@ -89,6 +89,7 @@ public:
         stencil_reset = true;
         alpha_to_coverage.reset();
         alpha_to_one.reset();
+        ++input_invalidation_epoch;
     }
 
     void InvalidateInputState() {
@@ -99,6 +100,11 @@ public:
             (*flags)[index] = true;
         }
         current_topology = INVALID_TOPOLOGY;
+        ++input_invalidation_epoch;
+    }
+
+    [[nodiscard]] u64 InputInvalidationEpoch() const noexcept {
+        return input_invalidation_epoch;
     }
 
     void InvalidateViewports() {
@@ -380,6 +386,7 @@ private:
     /// The values last recorded in this command buffer, none after it began
     std::optional<bool> alpha_to_coverage;
     std::optional<bool> alpha_to_one;
+    u64 input_invalidation_epoch{};
 };
 
 } // namespace Vulkan

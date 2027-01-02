@@ -33,6 +33,7 @@
 #include "video_core/memory_manager.h"
 #include "video_core/nx2_debug_control.h"
 #include "video_core/nx2_fast_draw.h"
+#include "video_core/nx2_compute_writes.h"
 #include "video_core/nx2_profile.h"
 #include "video_core/oot_network.h"
 #include "video_core/shader_cache.h"
@@ -369,6 +370,10 @@ u64 ShaderCache::MeshStateHash() const {
 bool ShaderCache::RefreshStages(std::array<u64, 6>& unique_hashes) try {
     auto& dirty{maxwell3d->dirty.flags};
     const u64 removals{removal_serial.load(std::memory_order_acquire)};
+    if (!dirty[VideoCommon::Dirty::Shaders] && removals == seen_removal_serial &&
+        last_shaders_valid && gpu_memory == seen_gpu_memory) [[likely]] {
+        return true;
+    }
     const u64 map_serial{gpu_memory->HostPointerSerial()};
     const u64 remap_serial{gpu_memory->RemapSerial()};
     const bool cache_valid =
@@ -379,11 +384,16 @@ bool ShaderCache::RefreshStages(std::array<u64, 6>& unique_hashes) try {
         return last_shaders_valid;
     }
     if (!cache_valid) {
-        for (StageAddrEntry& entry : stage_addr_cache) {
-            if (entry.info) {
-                entry = {};
+        for (auto& set : stage_addr_cache) {
+            for (StageAddrEntry& entry : set) {
+                if (entry.info) {
+                    entry = {};
+                }
             }
         }
+        pinned_stage_shaders.clear();
+        shader_infos.fill(nullptr);
+        last_stage_addr.fill(~GPUVAddr{0});
     }
     seen_removal_serial = removals;
     seen_map_serial = map_serial;
@@ -394,33 +404,57 @@ bool ShaderCache::RefreshStages(std::array<u64, 6>& unique_hashes) try {
     const GPUVAddr base_addr{maxwell3d->regs.program_region.Address()};
     const bool native = maxwell3d->GetNativeMacroEngine().native_turing;
     const bool mesh{native && maxwell3d->regs.IsMeshEnabled()};
+    std::optional<u64> cached_mesh_hash;
     for (size_t index = 0; index < Tegra::Engines::Maxwell3D::Regs::MaxShaderProgram; ++index) {
         if (!maxwell3d->regs.IsShaderConfigEnabled(index)) {
-            shader_infos[index].reset();
-            unique_hashes[index] = 0;
+            if (unique_hashes[index] != 0) {
+                shader_infos[index] = nullptr;
+                unique_hashes[index] = 0;
+            }
+            last_stage_addr[index] = ~GPUVAddr{0};
             continue;
         }
         const auto& shader_config{maxwell3d->regs.pipelines[index]};
         const auto program{static_cast<Tegra::Engines::Maxwell3D::Regs::ShaderType>(index)};
         if (program == Tegra::Engines::Maxwell3D::Regs::ShaderType::Pixel &&
             !maxwell3d->regs.rasterize_enable) {
-            shader_infos[index].reset();
-            unique_hashes[index] = 0;
+            if (unique_hashes[index] != 0) {
+                shader_infos[index] = nullptr;
+                unique_hashes[index] = 0;
+            }
+            last_stage_addr[index] = ~GPUVAddr{0};
             continue;
         }
         if (mesh && program == Tegra::Engines::Maxwell3D::Regs::ShaderType::Geometry) {
             // A header without code: the mesh program's environment reads its output map.
-            shader_infos[index].reset();
-            unique_hashes[index] = 0;
+            if (unique_hashes[index] != 0) {
+                shader_infos[index] = nullptr;
+                unique_hashes[index] = 0;
+            }
+            last_stage_addr[index] = ~GPUVAddr{0};
             continue;
         }
         const GPUVAddr shader_addr{native
             ? (static_cast<u64>(shader_config.reserved[0] & 0xff) << 32) | shader_config.reserved[1]
             : base_addr + shader_config.offset};
-        const size_t cache_idx =
-            static_cast<size_t>(((shader_addr >> 6) * 0x9E3779B97F4A7C15ULL) >> 53);
-        StageAddrEntry& cache_entry = stage_addr_cache[cache_idx];
-        if (!cache_entry.info || cache_entry.gpu_addr != shader_addr) {
+        if (cache_valid && last_stage_addr[index] == shader_addr && shader_infos[index] != nullptr &&
+            !(mesh && (program == Tegra::Engines::Maxwell3D::Regs::ShaderType::VertexB ||
+                       program == Tegra::Engines::Maxwell3D::Regs::ShaderType::Tessellation)))
+            [[likely]] {
+            unique_hashes[index] = last_stage_hash[index];
+            continue;
+        }
+        const size_t set_idx =
+            static_cast<size_t>(((shader_addr >> 6) * 0x9E3779B97F4A7C15ULL) >> 54);
+        auto& set = stage_addr_cache[set_idx];
+        StageAddrEntry* hit = nullptr;
+        if (set[0].info && set[0].gpu_addr == shader_addr) [[likely]] {
+            hit = &set[0];
+        } else if (set[1].info && set[1].gpu_addr == shader_addr) {
+            std::swap(set[0], set[1]);
+            hit = &set[0];
+        }
+        if (hit == nullptr) {
             const std::optional<VAddr> cpu_shader_addr{gpu_memory->GpuToCpuAddress(shader_addr)};
             if (!cpu_shader_addr) {
                 LOG_ERROR(HW_GPU, "Invalid GPU address for shader {:#016x}", shader_addr);
@@ -502,17 +536,24 @@ bool ShaderCache::RefreshStages(std::array<u64, 6>& unique_hashes) try {
                     throw;
                 }
             }
-            cache_entry = {shader_addr, std::move(shader_info)};
+            const u64 uhash = shader_info->unique_hash;
+            if (set[1].info) {
+                pinned_stage_shaders.push_back(std::move(set[1].info));
+            }
+            set[1] = std::move(set[0]);
+            set[0] = StageAddrEntry{shader_addr, uhash, std::move(shader_info)};
+            hit = &set[0];
         }
-        const auto& shader_info = cache_entry.info;
-        unique_hashes[index] = shader_info->unique_hash;
-        // A stage that keeps its program leaves the reference count alone.
-        if (shader_infos[index] != shader_info) {
-            shader_infos[index] = shader_info;
-        }
+        unique_hashes[index] = hit->unique_hash;
+        last_stage_addr[index] = shader_addr;
+        last_stage_hash[index] = hit->unique_hash;
+        shader_infos[index] = hit->info.get();
         if (mesh && (program == Tegra::Engines::Maxwell3D::Regs::ShaderType::VertexB ||
                      program == Tegra::Engines::Maxwell3D::Regs::ShaderType::Tessellation)) {
-            unique_hashes[index] ^= MeshStateHash();
+            if (!cached_mesh_hash) {
+                cached_mesh_hash = MeshStateHash();
+            }
+            unique_hashes[index] ^= *cached_mesh_hash;
         }
     }
     last_shaders_valid = true;
@@ -601,6 +642,10 @@ std::shared_ptr<const ShaderInfo> ShaderCache::ComputeShader() {
     }
     if (kepler_compute->IsNativeMode() && shader->lowered_native &&
         kepler_compute->BypassOotNetwork(program_id, shader->lowered_native->native_program_key)) {
+        VideoCommon::Nx2ComputeWrites::PublishEmpty(
+            gpu_memory->GetID(),
+            kepler_compute->regs.code_loc.Address() +
+                kepler_compute->launch_description.program_start);
         throw FireEmblemUpscale::DispatchReplaced{};
     }
     if (kepler_compute->IsNativeMode() && shader->lowered_native &&
@@ -623,9 +668,12 @@ bool ShaderCache::TrySkipKnownComputeShader(const ShaderInfo* shader) {
     }
     using namespace OotNetwork;
     const u64 key = shader->lowered_native->native_program_key;
+    const bool is_base_output =
+        std::ranges::find(BaseOutputPrograms, key, &BaseOutputProgram::key) !=
+        BaseOutputPrograms.end();
     if (!BypassEnabled(program_id) ||
         (key != PrepassProgramKey && key != UnusedDispatchProgramKey &&
-         key != NetworkProgramKey)) {
+         key != NetworkProgramKey && key != OutputProgramKey && !is_base_output)) {
         return true;
     }
     if (!Shader::Ampere::VerifyTrapGuards(
@@ -635,6 +683,10 @@ bool ShaderCache::TrySkipKnownComputeShader(const ShaderInfo* shader) {
         throw Shader::Ampere::TrapGuardError{};
     }
     if (kepler_compute->BypassOotNetworkBack(program_id, key)) {
+        VideoCommon::Nx2ComputeWrites::PublishEmpty(
+            gpu_memory->GetID(),
+            kepler_compute->regs.code_loc.Address() +
+                kepler_compute->launch_description.program_start);
         throw FireEmblemUpscale::DispatchReplaced{};
     }
     return false;

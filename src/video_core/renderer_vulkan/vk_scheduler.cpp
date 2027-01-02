@@ -780,18 +780,14 @@ void Scheduler::WorkerThread(std::stop_token stop_token) {
         return true;
     }};
 
+    bool last_had_submit = true;
     while (!stop_token.stop_requested()) {
         std::unique_ptr<CommandChunk> work;
 
         // Briefly spin for the next chunk while GPURender is actively feeding draws, avoiding
-        // futex sleep/wake syscalls on every 8-draw batch while still sleeping cleanly when idle.
+        // futex sleep/wake syscalls on every batch while still sleeping cleanly when idle.
         if (queued_chunks.load(std::memory_order_acquire) == 0 && !stop_token.stop_requested()) {
-            constexpr u32 MaxSpinIters = 1024;
-            for (u32 i = 0; i < MaxSpinIters; ++i) {
-                if (queued_chunks.load(std::memory_order_acquire) != 0 ||
-                    stop_token.stop_requested()) {
-                    break;
-                }
+            const auto pause_cpu = [] {
 #if defined(_MSC_VER) && (defined(_M_X64) || defined(_M_IX86))
                 _mm_pause();
 #elif defined(__x86_64__) || defined(__i386__)
@@ -801,6 +797,33 @@ void Scheduler::WorkerThread(std::stop_token stop_token) {
 #else
                 std::this_thread::yield();
 #endif
+            };
+            const u32 fast_iters = last_had_submit ? 512U : 256U;
+            bool arrived = false;
+            for (u32 i = 0; i < fast_iters; ++i) {
+                if (queued_chunks.load(std::memory_order_acquire) != 0 ||
+                    stop_token.stop_requested()) {
+                    arrived = true;
+                    break;
+                }
+                pause_cpu();
+            }
+            if (!arrived && !last_had_submit) {
+                const auto deadline =
+                    std::chrono::steady_clock::now() + std::chrono::microseconds{150};
+                while (std::chrono::steady_clock::now() < deadline) {
+                    for (u32 i = 0; i < 64; ++i) {
+                        if (queued_chunks.load(std::memory_order_acquire) != 0 ||
+                            stop_token.stop_requested()) {
+                            arrived = true;
+                            break;
+                        }
+                        pause_cpu();
+                    }
+                    if (arrived) {
+                        break;
+                    }
+                }
             }
         }
 
@@ -830,6 +853,7 @@ void Scheduler::WorkerThread(std::stop_token stop_token) {
             // Perform the work, tracking whether the chunk was a submission
             // before executing.
             const bool has_submit = work->HasSubmit();
+            last_had_submit = has_submit;
             work->ExecuteAll(current_cmdbuf);
             VideoCommon::g_nx2_render_progress.chunks.fetch_add(1, std::memory_order_relaxed);
 

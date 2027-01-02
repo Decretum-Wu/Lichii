@@ -108,16 +108,20 @@ struct GpuSplitTestAccess {
     }
 
     /// EDEN_NX2_RENDER_WAITS_E's view of both positions and the guest write mark.
-    static void SetPositions(GpuSplit& split, u64 consumed, u64 played, u64 mark) {
+    static void SetPositions(GpuSplit& split, u64 consumed, u64 played, u64 mark,
+                             u64 list_mark = 0) {
         split.two_positions = true;
         split.waits_e = true;
         split.consumed.store(consumed);
         split.played.store(played);
         split.guest_write_op.store(mark);
+        split.list_copy_op.store(list_mark);
     }
 
     static bool Reached(const GpuSplit& split, u64 target, DrainSite site) {
-        return split.Reached(target, split.UsesEngine(site), std::memory_order_acquire);
+        const bool on_engine = split.UsesEngine(site);
+        return split.Reached(target, on_engine, on_engine && site == DrainSite::ListWriters,
+                             std::memory_order_acquire);
     }
 
     /// The front waits for the back to reach a position (WaitFor).

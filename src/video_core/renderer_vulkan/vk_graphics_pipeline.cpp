@@ -767,17 +767,7 @@ GraphicsPipeline::GraphicsPipeline(
         add(info->texture_buffer_descriptors);
         add(info->image_buffer_descriptors);
         add(info->texture_descriptors);
-        for (const auto& desc : info->texture_descriptors) {
-            if (desc.handle_program != ~0U) {
-                back_has_indirect_reads = true;
-            }
-        }
         add(info->image_descriptors);
-        for (const auto& desc : info->image_descriptors) {
-            if (desc.handle_program != ~0U) {
-                back_has_indirect_reads = true;
-            }
-        }
         // Track the exact cbuf spans and SSBO bindings read by texture/image handle evaluation
         // (excluding unrelated SSBOs that may be GPU-written by compute passes).
         u32& ho_cbufs = handle_only_cbufs[stage];
@@ -833,8 +823,21 @@ GraphicsPipeline::GraphicsPipeline(
         };
         add_ho_descs(info->texture_descriptors);
         add_ho_descs(info->image_descriptors);
+        if (ho_ssbos != 0 || handle_has_indirect_ssbo_ptr) {
+            back_has_indirect_reads = true;
+        }
+        size_t flat_ssbo_idx = 0;
         for (const auto& sd : info->storage_buffers_descriptors) {
             has_any_ssbo = true;
+            flat_ssbos.push_back(FlatSsboDesc{
+                .stage = static_cast<u8>(stage),
+                .ssbo_index = static_cast<u8>(flat_ssbo_idx++),
+                .cbuf_index = static_cast<u8>(sd.cbuf_index),
+                .flags = static_cast<u8>((sd.is_written ? 1U : 0U) |
+                                         (sd.is_bindless_cbuf ? 2U : 0U)),
+                .cbuf_offset = sd.cbuf_offset,
+                .indirect_offset = sd.indirect_offset,
+            });
             if (sd.cbuf_index < Tegra::Engines::Maxwell3D::Regs::MaxConstBuffers) {
                 ssbo_only_cbufs[stage] |= 1U << sd.cbuf_index;
                 auto& r = ssbo_only_cbuf_ranges[stage][sd.cbuf_index];
@@ -856,6 +859,12 @@ GraphicsPipeline::GraphicsPipeline(
         }
         if ((ho_cbufs & ((1U << Tegra::Engines::Maxwell3D::Regs::MaxConstBuffers) - 1)) != 0) {
             handle_cbuf_stages_mask |= static_cast<u8>(1U << stage);
+        }
+        if ((ssbo_only_cbufs[stage] & (1U << 17)) != 0) {
+            ssbo_uses_root_tables = true;
+        }
+        if ((handle_cbufs[stage] & (1U << 17)) != 0) {
+            handle_uses_root_tables = true;
         }
         if (ho_ssbos != 0) {
             handle_ssbo_stages_mask |= static_cast<u8>(1U << stage);
@@ -1261,6 +1270,8 @@ void GraphicsPipeline::ConfigureBack(bool is_indexed, BackHalf& half,
     half.channel_id = channel_id;
     half.handles_deferred = false;
     half.inline_cbuf_count = 0;
+    half.root_tables_ring_offset = 0;
+    half.root_tables_size = 0;
     half.inline_ring_end = 0;
     const u64 inline_ring_start = buffer_cache.runtime.InlineRingWritePos();
     const bool same_ssbo_pipeline =
@@ -1329,38 +1340,40 @@ void GraphicsPipeline::ConfigureBack(bool is_indexed, BackHalf& half,
         return true;
     };
     bool skip_storage_update = false;
-    if (same_ssbo_pipeline) {
-        if (!has_any_ssbo) {
-            skip_storage_update = true;
-        } else if (ssbo_back_cache.valid && ssbo_back_cache.engine == maxwell3d &&
-                   ssbo_back_cache.memory == gpu_memory &&
-                   ssbo_back_cache.channel_id == channel_id &&
-                   ssbo_back_cache.host_serial == host_serial &&
-                   ssbo_back_cache.map_serial == map_serial &&
-                   ssbo_back_cache.deletions == deletions &&
-                   ssbo_back_cache.ext_cpu_serial == ext_cpu_serial &&
-                   (!ssbo_has_indirect || ssbo_back_cache.sync_serial == sync_serial) &&
-                   ssbo_back_cache.root_tables_serial == root_tables_serial &&
-                   (!ssbo_has_indirect || !buffer_cache.Nx2HasOwed())) {
-            const bool gpu_changed = ssbo_back_cache.gpu_serial != gpu_serial;
-            const bool sync_changed = ssbo_back_cache.sync_serial != sync_serial;
-            if ((!ssbo_has_indirect || !gpu_changed) &&
-                cbufs_unchanged(ssbo_back_cache.cbufs, ssbo_back_cache.gpu_serial,
-                                ssbo_back_cache.tracked_write_serial,
-                                ssbo_back_cache.cb_write_serial,
-                                ssbo_back_cache.draw_generation, ssbo_back_cache.uncache_gen,
-                                sync_changed)) {
-                if (!ssbo_has_indirect ||
-                    buffer_cache.AllGraphicsStorageCleanSince(
-                        ext_cpu_serial, ssbo_back_cache.tracked_write_serial,
-                        ssbo_back_cache.cb_write_serial)) {
-                    skip_storage_update = true;
-                    ssbo_back_cache.gpu_serial = gpu_serial;
-                    ssbo_back_cache.sync_serial = sync_serial;
-                    ssbo_back_cache.draw_generation = draw_gen;
-                    ssbo_back_cache.tracked_write_serial = tracked_write_serial;
-                    ssbo_back_cache.cb_write_serial = cb_write_serial;
-                }
+    const bool allow_ssbo_cache =
+        Settings::values.gpu_fence_behavior.GetValue() != Settings::GpuFenceBehavior::Accurate;
+    if (!has_any_ssbo && buffer_cache.GraphicsStorageBoundMask() == 0) {
+        skip_storage_update = true;
+    } else if (!has_any_ssbo && same_ssbo_pipeline) {
+        skip_storage_update = true;
+    } else if (has_any_ssbo && same_ssbo_pipeline && allow_ssbo_cache && ssbo_back_cache.valid &&
+               ssbo_back_cache.engine == maxwell3d && ssbo_back_cache.memory == gpu_memory &&
+               ssbo_back_cache.channel_id == channel_id &&
+               ssbo_back_cache.host_serial == host_serial &&
+               ssbo_back_cache.map_serial == map_serial &&
+               ssbo_back_cache.deletions == deletions &&
+               ssbo_back_cache.ext_cpu_serial == ext_cpu_serial &&
+               (!ssbo_has_indirect || ssbo_back_cache.sync_serial == sync_serial) &&
+               (!ssbo_uses_root_tables ||
+                ssbo_back_cache.root_tables_serial == root_tables_serial) &&
+               (!ssbo_has_indirect || !buffer_cache.Nx2HasOwed())) {
+        const bool gpu_changed = ssbo_back_cache.gpu_serial != gpu_serial;
+        const bool sync_changed = ssbo_back_cache.sync_serial != sync_serial;
+        if ((!ssbo_has_indirect || !gpu_changed) &&
+            cbufs_unchanged(ssbo_back_cache.cbufs, ssbo_back_cache.gpu_serial,
+                            ssbo_back_cache.tracked_write_serial, ssbo_back_cache.cb_write_serial,
+                            ssbo_back_cache.draw_generation, ssbo_back_cache.uncache_gen,
+                            sync_changed)) {
+            if (!ssbo_has_indirect ||
+                buffer_cache.AllGraphicsStorageCleanSince(ext_cpu_serial,
+                                                          ssbo_back_cache.tracked_write_serial,
+                                                          ssbo_back_cache.cb_write_serial)) {
+                skip_storage_update = true;
+                ssbo_back_cache.gpu_serial = gpu_serial;
+                ssbo_back_cache.sync_serial = sync_serial;
+                ssbo_back_cache.draw_generation = draw_gen;
+                ssbo_back_cache.tracked_write_serial = tracked_write_serial;
+                ssbo_back_cache.cb_write_serial = cb_write_serial;
             }
         }
     }
@@ -1421,19 +1434,13 @@ void GraphicsPipeline::ConfigureBack(bool is_indexed, BackHalf& half,
                 }
             }
         }
-        for (u32 sm = stages_present_mask; sm != 0; sm &= sm - 1) {
-            const size_t stage = static_cast<size_t>(std::countr_zero(sm));
-            const Shader::Info& info{stage_infos[stage]};
-            buffer_cache.UnbindGraphicsStorageBuffers(stage);
-            size_t ssbo_index{};
-            for (const auto& desc : info.storage_buffers_descriptors) {
-                ASSERT(desc.count == 1);
-                buffer_cache.BindGraphicsStorageBuffer(stage, ssbo_index, desc.cbuf_index,
-                                                       desc.cbuf_offset, desc.is_written,
-                                                       desc.indirect_offset,
-                                                       desc.is_bindless_cbuf);
-                ++ssbo_index;
-            }
+        for (u32 bm = buffer_cache.GraphicsStorageBoundMask(); bm != 0; bm &= bm - 1) {
+            buffer_cache.UnbindGraphicsStorageBuffers(static_cast<size_t>(std::countr_zero(bm)));
+        }
+        for (const FlatSsboDesc& sd : flat_ssbos) {
+            buffer_cache.BindGraphicsStorageBuffer(sd.stage, sd.ssbo_index, sd.cbuf_index,
+                                                   sd.cbuf_offset, (sd.flags & 1U) != 0,
+                                                   sd.indirect_offset, (sd.flags & 2U) != 0);
         }
         if (has_any_ssbo) {
             ssbo_back_cache.engine = maxwell3d;
@@ -1459,7 +1466,7 @@ void GraphicsPipeline::ConfigureBack(bool is_indexed, BackHalf& half,
         back_cache.host_serial == remap_host_serial && back_cache.map_serial == remap_serial &&
         back_cache.deletions == deletions && back_cache.ext_cpu_serial == ext_cpu_serial &&
         (!back_has_indirect_reads || back_cache.sync_serial == sync_serial) &&
-        back_cache.root_tables_serial == root_tables_serial &&
+        (!handle_uses_root_tables || back_cache.root_tables_serial == root_tables_serial) &&
         (!back_has_indirect_reads || !buffer_cache.Nx2HasOwed())) {
         const bool gpu_changed = back_cache.gpu_serial != gpu_serial;
         const bool sync_changed = back_cache.sync_serial != sync_serial;
@@ -1495,7 +1502,8 @@ void GraphicsPipeline::ConfigureBack(bool is_indexed, BackHalf& half,
         // races with guest CPU writes to dynamic cbufs/SSBOs after back-side fence releases.
         bool can_defer_handles = !handle_has_indirect_ssbo_ptr && handle_ssbo_stages_mask == 0 &&
                                  buffer_cache.runtime.HasRenderUniformPool();
-        static constexpr u32 MaxInlineHandleCbufBytes = 4096;
+        static constexpr u32 MaxInlineHandleCbufBytes = 16384;
+        u32 max_root_tables_bytes = 0;
         if (can_defer_handles) {
             for (u32 sm = handle_cbuf_stages_mask; sm != 0 && can_defer_handles; sm &= sm - 1) {
                 const size_t stage = static_cast<size_t>(std::countr_zero(sm));
@@ -1506,8 +1514,13 @@ void GraphicsPipeline::ConfigureBack(bool is_indexed, BackHalf& half,
                     const u32 slot = static_cast<u32>(std::countr_zero(bits));
                     const auto& cbuf = cbufs[slot];
                     if (slot == 17 && !cbuf.enabled && maxwell3d->root_tables.loaded) {
-                        can_defer_handles = false;
-                        break;
+                        const u32 rt_total =
+                            static_cast<u32>(sizeof(maxwell3d->root_tables.tables));
+                        const auto [r_begin, r_end] = handle_only_cbuf_ranges[stage][17];
+                        const u32 need =
+                            (r_begin < r_end && r_end <= rt_total) ? r_end : rt_total;
+                        max_root_tables_bytes = (std::max)(max_root_tables_bytes, need);
+                        continue;
                     }
                     if (!cbuf.enabled || cbuf.size == 0) {
                         continue;
@@ -1612,8 +1625,22 @@ void GraphicsPipeline::ConfigureBack(bool is_indexed, BackHalf& half,
                 }
             }
         }
+        if (can_defer_handles && max_root_tables_bytes != 0) {
+            const auto [alloc_dst, ring_offset] =
+                buffer_cache.runtime.AllocRenderInline(max_root_tables_bytes);
+            if (alloc_dst != nullptr) [[likely]] {
+                std::memcpy(alloc_dst, maxwell3d->root_tables.tables.data(),
+                            max_root_tables_bytes);
+                half.root_tables_ring_offset = ring_offset;
+                half.root_tables_size = static_cast<u16>(max_root_tables_bytes);
+            } else {
+                can_defer_handles = false;
+            }
+        }
         if (!can_defer_handles) {
             half.inline_cbuf_count = 0;
+            half.root_tables_ring_offset = 0;
+            half.root_tables_size = 0;
         }
         if (can_defer_handles) {
             half.handles_deferred = true;
@@ -1842,7 +1869,8 @@ void GraphicsPipeline::ConfigureBack(bool is_indexed, BackHalf& half,
         buffer_cache.BindHostGeometryBuffers(is_indexed);
     }
     buffer_cache.SetLastGraphicsStoragePipeline(this);
-    if (const u64 cur_del = buffer_cache.BufferDeletions(); cur_del != deletions) {
+    const u64 cur_del = buffer_cache.BufferDeletions();
+    if (cur_del != deletions) {
         back_cache.deletions = cur_del;
         ssbo_back_cache.deletions = cur_del;
     }
@@ -1860,10 +1888,11 @@ void GraphicsPipeline::ConfigureBack(bool is_indexed, BackHalf& half,
     }
     for (u32 sm = stages_present_mask; sm != 0; sm &= sm - 1) {
         const size_t stage = static_cast<size_t>(std::countr_zero(sm));
+        const bool is_last_stage = (sm & (sm - 1)) == 0;
         Profile::Scope scope{Profile::Zone::BindStageBuffers};
         const BufferArena::SideScope side;
         const size_t first = capture.UpdateCount();
-        buffer_cache.BindHostStageBuffers(stage);
+        buffer_cache.BindHostStageBuffers(stage, is_last_stage);
         half.stage_entries[stage] = static_cast<u16>(capture.UpdateCount() - first);
     }
     if (defer_uniforms) {
@@ -1963,45 +1992,58 @@ bool GraphicsPipeline::ConfigureRender(BackHalf& half,
             }
             const Shader::Info& info{stage_infos[stage]};
             const auto& cbufs{view.state.shader_stages[stage].const_buffers};
-            const auto cbuf_address{[&cbufs](u32 cbuf) -> VideoCommon::CbufBinding {
-                return cbuf < cbufs.size() && cbufs[cbuf].enabled
-                           ? VideoCommon::CbufBinding{cbufs[cbuf].address, cbufs[cbuf].size}
-                           : VideoCommon::CbufBinding{};
+            const auto cbuf_address{[&cbufs, &half, inline_base](u32 cbuf) -> VideoCommon::CbufBinding {
+                if (cbuf < cbufs.size() && cbufs[cbuf].enabled) {
+                    return VideoCommon::CbufBinding{cbufs[cbuf].address, cbufs[cbuf].size};
+                }
+                if (cbuf == 17 && half.root_tables_size != 0) {
+                    return VideoCommon::CbufBinding{0, half.root_tables_size,
+                                                    inline_base + half.root_tables_ring_offset};
+                }
+                return VideoCommon::CbufBinding{};
             }};
             const auto storage_base{[&](u32 binding) -> GPUVAddr {
                 if (binding >= info.storage_buffers_descriptors.size()) {
                     return 0;
                 }
                 const auto& desc = info.storage_buffers_descriptors[binding];
-                const GPUVAddr descriptor_addr = VideoCommon::ResolveCbufWordAddress(
-                    cbuf_address, desc.cbuf_index, desc.cbuf_offset, sizeof(u64));
-                if (descriptor_addr == 0) {
-                    return 0;
-                }
-                GPUVAddr base = read_u64(descriptor_addr);
+                GPUVAddr base = VideoCommon::ReadCbufValue<u64>(cbuf_address, desc.cbuf_index,
+                                                                desc.cbuf_offset, read_u64);
                 if (desc.is_bindless_cbuf) {
                     base = (base & 0x00001fffffffffffULL) << 4;
                 }
                 return base & storage_align_mask;
+            }};
+            const auto read_cbuf_word{[&](u32 cbuf_index, u32 offset) -> u32 {
+                if (cbuf_index == 17 && !cbufs[17].enabled) {
+                    if (half.root_tables_size != 0 && offset + sizeof(u32) <= half.root_tables_size) {
+                        u32 value;
+                        std::memcpy(&value, inline_base + half.root_tables_ring_offset + offset,
+                                    sizeof(value));
+                        return value;
+                    }
+                    return 0;
+                }
+                return read_u32(cbufs[cbuf_index].address + offset);
             }};
             const auto read_raw{[&](const auto& desc, u32 index) -> u32 {
                 if (desc.handle_program != ~0U) {
                     return VideoCommon::EvaluateTextureHandleCached(
                         info, desc.handle_program, cbuf_address, read_u32, storage_base, index);
                 }
-                ASSERT(cbufs[desc.cbuf_index].enabled);
-                const GPUVAddr addr{cbufs[desc.cbuf_index].address + desc.cbuf_offset +
-                                    (index << desc.size_shift)};
+                ASSERT(cbufs[desc.cbuf_index].enabled ||
+                       (desc.cbuf_index == 17 && half.root_tables_size != 0));
+                const u32 offset{desc.cbuf_offset + (index << desc.size_shift)};
                 if constexpr (std::is_same_v<decltype(desc), const Shader::TextureDescriptor&>) {
                     if (desc.has_secondary) {
-                        ASSERT(cbufs[desc.secondary_cbuf_index].enabled);
-                        const GPUVAddr separate_addr{cbufs[desc.secondary_cbuf_index].address +
-                                                     desc.secondary_cbuf_offset};
-                        return (read_u32(addr) << desc.shift_left) |
-                               (read_u32(separate_addr) << desc.secondary_shift_left);
+                        ASSERT(cbufs[desc.secondary_cbuf_index].enabled ||
+                               (desc.secondary_cbuf_index == 17 && half.root_tables_size != 0));
+                        return (read_cbuf_word(desc.cbuf_index, offset) << desc.shift_left) |
+                               (read_cbuf_word(desc.secondary_cbuf_index, desc.secondary_cbuf_offset)
+                                << desc.secondary_shift_left);
                     }
                 }
-                return read_u32(addr);
+                return read_cbuf_word(desc.cbuf_index, offset);
             }};
             u32 ptr_idx = stage_texture_ptr_base[stage];
             for (const auto& desc : info.texture_descriptors) {
@@ -2065,7 +2107,7 @@ bool GraphicsPipeline::ConfigureRender(BackHalf& half,
             for (auto& slot : render_image_cache->buckets[cache_bucket]) {
                 if (!slot.valid || slot.hash != handle_hash ||
                     slot.via_header_index != via_header_index ||
-                    slot.handles.size() != handle_count || slot.frame_tick != frame_tick ||
+                    slot.handles.size() != handle_count ||
                     slot.removal_serial != removal_serial || slot.scale_epoch != scale_epoch ||
                     slot.image_table != image_table || slot.image_changes != image_changes ||
                     slot.sampler_table != sampler_table ||
@@ -2086,6 +2128,10 @@ bool GraphicsPipeline::ConfigureRender(BackHalf& half,
                         continue;
                     }
                     slot.sampling_serial = sampling_serial;
+                }
+                if (slot.frame_tick != frame_tick) {
+                    texture_cache.TouchSampledViews(slot.views);
+                    slot.frame_tick = frame_tick;
                 }
                 slot.use_tick = ++render_image_cache->tick;
                 render_image_cache->misses = 0;
@@ -2137,7 +2183,8 @@ bool GraphicsPipeline::ConfigureRender(BackHalf& half,
             }
         }
         rescaling.Assign(hit_entry->rescaling);
-        buffer_cache.runtime.Arena().PlayDrawCommands(half.commands, half.ensure_vertex_mask);
+        buffer_cache.runtime.Arena().PlayDrawCommands(half.commands, half.ensure_vertex_mask,
+                                                      half.ensure_index);
         view_span = std::span<const VideoCommon::ImageViewInOut>{hit_entry->views.data(),
                                                                  hit_entry->views.size()};
     } else {
@@ -2266,10 +2313,16 @@ bool GraphicsPipeline::ConfigureRender(BackHalf& half,
                 render_image_cache->misses = 1;
             }
             auto& bucket = render_image_cache->buckets[cache_bucket];
-            RenderImageCacheEntry* target =
-                (!bucket[0].valid || (bucket[1].valid && bucket[0].use_tick <= bucket[1].use_tick))
-                    ? &bucket[0]
-                    : &bucket[1];
+            RenderImageCacheEntry* target = &bucket[0];
+            for (size_t w = 0; w < RenderImageCache::Ways; ++w) {
+                if (!bucket[w].valid) {
+                    target = &bucket[w];
+                    break;
+                }
+                if (bucket[w].use_tick < target->use_tick) {
+                    target = &bucket[w];
+                }
+            }
             target->valid = false;
             if (texture_cache.CaptureGraphicsImages(views, target->image_snapshot)) {
                 texture_cache.CaptureGraphicsSamplers(sampler_indices, samplers,
@@ -2296,7 +2349,8 @@ bool GraphicsPipeline::ConfigureRender(BackHalf& half,
                 }
             }
         }
-        buffer_cache.runtime.Arena().PlayDrawCommands(half.commands, half.ensure_vertex_mask);
+        buffer_cache.runtime.Arena().PlayDrawCommands(half.commands, half.ensure_vertex_mask,
+                                                      half.ensure_index);
         if (!BindSeparateSet(render_separate_refs)) {
             return false;
         }
@@ -2326,7 +2380,8 @@ bool GraphicsPipeline::ConfigureRender(BackHalf& half,
     }
     if (scheduler.CurrentTick() != resolve_tick) [[unlikely]] {
         buffer_cache.runtime.ExtendRenderUniformsTick(resolve_tick);
-        buffer_cache.runtime.Arena().BindDrawBuffersAgain(half.commands, half.ensure_vertex_mask);
+        buffer_cache.runtime.Arena().BindDrawBuffersAgain(half.commands, half.ensure_vertex_mask,
+                                                          half.ensure_index);
     }
     if (IsBuilt() && (!pipeline || build->Failed())) {
         return false;
@@ -2374,9 +2429,13 @@ KeptGraphicsStages GraphicsPipeline::TakeKeptStages() {
 }
 
 void GraphicsPipeline::AddTransition(GraphicsPipeline* transition) {
-    transition_hashes.push_back(QuickKeyHash(transition->key));
-    transition_keys.push_back(transition->key);
-    transitions.push_back(transition);
+    constexpr size_t MaxTransitions = 32;
+    const Transition entry{transition->quick_hash, transition};
+    if (transitions.size() >= MaxTransitions) {
+        transitions.back() = entry;
+    } else {
+        transitions.push_back(entry);
+    }
 }
 
 template <typename Spec>

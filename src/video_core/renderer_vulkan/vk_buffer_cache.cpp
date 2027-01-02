@@ -174,7 +174,9 @@ Buffer::Buffer(Buffer&& other) noexcept
       arena{other.arena}, buffer{std::move(other.buffer)}, views{std::move(other.views)},
       tracker{std::move(other.tracker)}, prev_tracker{std::move(other.prev_tracker)},
       device_address{other.device_address}, last_usage_tick{other.last_usage_tick},
-      prev_usage_tick{other.prev_usage_tick}, prev_not_free_gpu_tick{other.prev_not_free_gpu_tick},
+      prev_usage_tick{other.prev_usage_tick},
+      last_not_free_gpu_tick{other.last_not_free_gpu_tick},
+      prev_not_free_gpu_tick{other.prev_not_free_gpu_tick},
       last_tracked_offset{other.last_tracked_offset}, last_tracked_size{other.last_tracked_size},
       usage_prev{other.usage_prev},
       usage_next{other.usage_next}, last_upload_tick{other.last_upload_tick},
@@ -209,6 +211,7 @@ Buffer& Buffer::operator=(Buffer&& other) noexcept {
     device_address = other.device_address;
     last_usage_tick = other.last_usage_tick;
     prev_usage_tick = other.prev_usage_tick;
+    last_not_free_gpu_tick = other.last_not_free_gpu_tick;
     prev_not_free_gpu_tick = other.prev_not_free_gpu_tick;
     last_tracked_offset = other.last_tracked_offset;
     last_tracked_size = other.last_tracked_size;
@@ -237,6 +240,7 @@ void Buffer::MarkUsageWhole(u64 now) noexcept {
         const u64 mapped = arena->MappedFast(now);
         if (last_usage_tick <= mapped || (prev_usage_tick != 0 && prev_usage_tick <= mapped)) {
             if (arena->IsFreeFast(last_usage_tick, now)) {
+                last_not_free_gpu_tick = ~u64{0};
                 if (tracker_dirty) {
                     tracker.Reset();
                     tracker_dirty = false;
@@ -256,6 +260,8 @@ void Buffer::MarkUsageWhole(u64 now) noexcept {
                     prev_not_free_gpu_tick = ~u64{0};
                 }
             } else {
+                const u64 cur_gpu_tick = arena->GpuTickFast();
+                last_not_free_gpu_tick = cur_gpu_tick;
                 if (prev_usage_tick != 0) {
                     if (arena->IsFreeFast(prev_usage_tick, now)) {
                         if (prev_tracker_dirty) {
@@ -266,7 +272,7 @@ void Buffer::MarkUsageWhole(u64 now) noexcept {
                         prev_usage_tick = 0;
                         prev_not_free_gpu_tick = ~u64{0};
                     } else {
-                        prev_not_free_gpu_tick = arena->GpuTickFast();
+                        prev_not_free_gpu_tick = cur_gpu_tick;
                     }
                 }
                 if (prev_usage_tick == 0) {
@@ -283,7 +289,7 @@ void Buffer::MarkUsageWhole(u64 now) noexcept {
                     last_tracked_size[0] = 0;
                     last_tracked_size[1] = 0;
                     prev_usage_tick = last_usage_tick;
-                    prev_not_free_gpu_tick = arena->GpuTickFast();
+                    prev_not_free_gpu_tick = cur_gpu_tick;
                 }
             }
         }
@@ -303,6 +309,7 @@ void Buffer::MarkUsageSlow(u64 offset, u64 size, u64 now) noexcept {
         const u64 mapped = arena->MappedFast(now);
         if (last_usage_tick <= mapped || (prev_usage_tick != 0 && prev_usage_tick <= mapped)) {
             if (arena->IsFreeFast(last_usage_tick, now)) {
+                last_not_free_gpu_tick = ~u64{0};
                 if (tracker_dirty) {
                     tracker.Reset();
                     tracker_dirty = false;
@@ -322,6 +329,8 @@ void Buffer::MarkUsageSlow(u64 offset, u64 size, u64 now) noexcept {
                     prev_not_free_gpu_tick = ~u64{0};
                 }
             } else {
+                const u64 cur_gpu_tick = arena->GpuTickFast();
+                last_not_free_gpu_tick = cur_gpu_tick;
                 if (prev_usage_tick != 0) {
                     if (arena->IsFreeFast(prev_usage_tick, now)) {
                         if (prev_tracker_dirty) {
@@ -332,7 +341,7 @@ void Buffer::MarkUsageSlow(u64 offset, u64 size, u64 now) noexcept {
                         prev_usage_tick = 0;
                         prev_not_free_gpu_tick = ~u64{0};
                     } else {
-                        prev_not_free_gpu_tick = arena->GpuTickFast();
+                        prev_not_free_gpu_tick = cur_gpu_tick;
                     }
                 }
                 if (prev_usage_tick == 0) {
@@ -349,7 +358,7 @@ void Buffer::MarkUsageSlow(u64 offset, u64 size, u64 now) noexcept {
                     last_tracked_size[0] = 0;
                     last_tracked_size[1] = 0;
                     prev_usage_tick = last_usage_tick;
-                    prev_not_free_gpu_tick = arena->GpuTickFast();
+                    prev_not_free_gpu_tick = cur_gpu_tick;
                 }
             }
         }
@@ -382,6 +391,7 @@ void Buffer::ResetUsageTracking() noexcept {
     prev_whole_used = false;
     last_usage_tick = 0;
     prev_usage_tick = 0;
+    last_not_free_gpu_tick = ~u64{0};
     prev_not_free_gpu_tick = ~u64{0};
     last_tracked_offset[0] = ~u64{0};
     last_tracked_offset[1] = ~u64{0};
@@ -895,8 +905,8 @@ void BufferCacheRuntime::ResolveDeferredUniforms(
         }
         [[nodiscard]] bool IsStreamUniformAlive(const StreamUniformRef& ref) const noexcept {
             if (ref.stream_epoch0 != 0) [[likely]] {
-                return pool.IsStreamRangeReusable(ref.offset, ref.alloc_size, ref.stream_epoch0,
-                                                  ref.stream_epoch1);
+                return pool.IsStreamRangeReusableUnshared(ref.offset, ref.alloc_size,
+                                                          ref.stream_epoch0, ref.stream_epoch1);
             }
             return false;
         }
@@ -919,7 +929,7 @@ void BufferCacheRuntime::ResolveDeferredUniforms(
             }
         }
         std::span<u8> BindMappedUniformBuffer(size_t, u32, u32 size) {
-            const StagingBufferRef ref = pool.Request(size, MemoryUsage::Upload);
+            const StagingBufferRef ref = pool.RequestUnsharedStream(size);
             last_ref = StreamUniformRef{
                 .buffer = ref.buffer,
                 .device_address = ref.device_address,
@@ -933,12 +943,14 @@ void BufferCacheRuntime::ResolveDeferredUniforms(
         }
         void RebindStreamUniform(const StreamUniformRef& ref, u32 size) {
             if (ref.stream_epoch0 != 0) [[likely]] {
-                pool.TouchStreamRange(ref.offset, ref.alloc_size);
+                pool.TouchStreamRangeUnshared(ref.offset, ref.alloc_size,
+                                              master_semaphore.CurrentTick());
             }
             WriteEntry(ref, size);
         }
     };
 
+    static const bool ubo_keep_verify = std::getenv("EDEN_NX2_UBO_KEEP_VERIFY") != nullptr;
     StagingBufferPool& pool = *render_uniform_pool;
     RenderUniformRuntime render_runtime{pool, master_semaphore, use_descriptor_buffer};
     if (VideoCommon::UniformStreamReuseEnabled()) [[likely]] {
@@ -952,8 +964,65 @@ void BufferCacheRuntime::ResolveDeferredUniforms(
             last_render_reuse_channel = channel_id;
             last_render_reuse = reuse;
         }
-        for (const auto& u : uniforms) {
+        std::array<StreamUniformRef, 64> draw_refs;
+        std::array<u64, 64> draw_ticks;
+        std::array<const u8*, 64> draw_srcs;
+        const size_t num_uniforms = uniforms.size();
+        for (size_t u_idx = 0; u_idx < num_uniforms; ++u_idx) {
+            const auto& u = uniforms[u_idx];
+            if ((u.device_addr & VideoCommon::DEFERRED_STAGE_REUSE_BIT) != 0) [[likely]] {
+                u32 stage_mask = static_cast<u32>(u.device_addr & 0x3FFFFU);
+                u32 entry_idx = u.entry_index;
+                auto& stage_slots = reuse->slots[u.stage];
+                while (stage_mask != 0) {
+                    const u32 idx = static_cast<u32>(std::countr_zero(stage_mask));
+                    stage_mask &= stage_mask - 1;
+                    auto& slot = stage_slots[idx];
+                    render_runtime.target_entry = &entries[entry_idx++];
+                    if (slot.size != 0 && slot.ref.alloc_size >= slot.size &&
+                        VideoCommon::uniform_reuse_detail::StreamUniformSlotAlive(
+                            render_runtime, slot.ref, slot.tick)) [[likely]] {
+                        render_runtime.RebindStreamUniform(slot.ref, slot.size);
+                    } else {
+                        const std::span<u8> span =
+                            render_runtime.BindMappedUniformBuffer(u.stage, 0, slot.size);
+                        VideoCommon::uniform_reuse_detail::SmallBytesCopy(
+                            span.data(), slot.SavedBytesData(), slot.size);
+                        slot.ref = render_runtime.LastStreamUniformRef();
+                        slot.tick = render_runtime.CurrentTick();
+                    }
+                }
+                continue;
+            }
             render_runtime.target_entry = &entries[u.entry_index];
+            if ((u.device_addr & VideoCommon::DEFERRED_SAME_DRAW_BIT) != 0) {
+                const size_t src_idx = static_cast<size_t>(u.device_addr & 0x3FU);
+                const StreamUniformRef& sref = draw_refs[src_idx];
+                const u64 stick = draw_ticks[src_idx];
+                const u8* const ssrc = draw_srcs[src_idx];
+                render_runtime.RebindStreamUniform(sref, u.size);
+                if (u_idx < draw_refs.size()) {
+                    draw_refs[u_idx] = sref;
+                    draw_ticks[u_idx] = stick;
+                    draw_srcs[u_idx] = ssrc;
+                }
+                if ((u.device_addr & VideoCommon::DEFERRED_SAVE_SLOT_BIT) != 0 &&
+                    u.stage < VideoCommon::NUM_STAGES) {
+                    auto& slot = reuse->slots[u.stage][u.slot];
+                    slot.ref = sref;
+                    slot.tick = stick;
+                    slot.device_addr = u.device_addr;
+                    slot.size = u.size;
+                    if (ssrc != nullptr) [[unlikely]] {
+                        VideoCommon::uniform_reuse_detail::SmallBytesCopy(
+                            slot.EnsureBytesData(u.size), ssrc, u.size);
+                        slot.bytes_valid = true;
+                    } else {
+                        slot.bytes_valid = false;
+                    }
+                }
+                continue;
+            }
             if ((u.device_addr & VideoCommon::DEFERRED_REUSE_BIT) != 0) [[likely]] {
                 auto& slot = reuse->slots[u.stage][u.slot];
                 if (slot.size >= u.size && slot.ref.alloc_size >= u.size &&
@@ -968,16 +1037,153 @@ void BufferCacheRuntime::ResolveDeferredUniforms(
                     slot.ref = render_runtime.LastStreamUniformRef();
                     slot.tick = render_runtime.CurrentTick();
                 }
+                if (u_idx < draw_refs.size()) {
+                    draw_refs[u_idx] = slot.ref;
+                    draw_ticks[u_idx] = slot.tick;
+                    draw_srcs[u_idx] = slot.bytes_valid ? slot.SavedBytesData() : nullptr;
+                }
+                continue;
+            }
+            if ((u.device_addr & VideoCommon::DEFERRED_ADDR_REUSE_BIT) != 0) {
+                const size_t aidx =
+                    static_cast<size_t>(u.device_addr & VideoCommon::DEFERRED_ADDR_IDX_MASK);
+                auto& aslot = reuse->addr_slots[aidx];
+                if (aslot.size >= u.size && aslot.ref.alloc_size >= u.size &&
+                    VideoCommon::uniform_reuse_detail::StreamUniformSlotAlive(
+                        render_runtime, aslot.ref, aslot.tick)) [[likely]] {
+                    render_runtime.RebindStreamUniform(aslot.ref, u.size);
+                } else {
+                    const std::span<u8> span =
+                        render_runtime.BindMappedUniformBuffer(u.stage, 0, u.size);
+                    VideoCommon::uniform_reuse_detail::SmallBytesCopy(span.data(),
+                                                                      aslot.bytes.get(), u.size);
+                    aslot.ref = render_runtime.LastStreamUniformRef();
+                    aslot.tick = render_runtime.CurrentTick();
+                }
+                if (u_idx < draw_refs.size()) {
+                    draw_refs[u_idx] = aslot.ref;
+                    draw_ticks[u_idx] = aslot.tick;
+                    draw_srcs[u_idx] = aslot.bytes_valid ? aslot.bytes.get() : nullptr;
+                }
+                if ((u.device_addr & VideoCommon::DEFERRED_SAVE_SLOT_BIT) != 0 &&
+                    u.stage < VideoCommon::NUM_STAGES) {
+                    auto& slot = reuse->slots[u.stage][u.slot];
+                    slot.ref = aslot.ref;
+                    slot.tick = aslot.tick;
+                    slot.device_addr = u.device_addr;
+                    slot.size = u.size;
+                    if (aslot.bytes_valid) [[unlikely]] {
+                        VideoCommon::uniform_reuse_detail::SmallBytesCopy(
+                            slot.EnsureBytesData(u.size), aslot.bytes.get(), u.size);
+                        slot.bytes_valid = true;
+                    } else {
+                        slot.bytes_valid = false;
+                    }
+                }
+                continue;
+            }
+            if ((u.device_addr & VideoCommon::DEFERRED_ROOT_TABLES_REUSE_BIT) != 0) {
+                auto& rt = reuse->root_tables;
+                if (rt.size >= u.size && rt.ref.alloc_size >= u.size &&
+                    VideoCommon::uniform_reuse_detail::StreamUniformSlotAlive(render_runtime,
+                                                                              rt.ref, rt.tick))
+                    [[likely]] {
+                    render_runtime.RebindStreamUniform(rt.ref, u.size);
+                } else {
+                    const std::span<u8> span =
+                        render_runtime.BindMappedUniformBuffer(u.stage, 0, u.size);
+                    VideoCommon::uniform_reuse_detail::SmallBytesCopy(span.data(), rt.bytes.data(),
+                                                                      u.size);
+                    rt.ref = render_runtime.LastStreamUniformRef();
+                    rt.tick = render_runtime.CurrentTick();
+                }
+                continue;
+            }
+            if ((u.device_addr & VideoCommon::DEFERRED_ROOT_TABLES_INLINE_BIT) != 0) {
+                const u8* const src =
+                    inline_data.data() +
+                    static_cast<size_t>(u.device_addr & VideoCommon::DEFERRED_RING_OFFSET_MASK);
+                auto& rt = reuse->root_tables;
+                if ((u.device_addr & VideoCommon::DEFERRED_VERIFY_BIT) != 0) [[unlikely]] {
+                    static std::atomic<u32> rt_verify_mismatches{};
+                    if (rt.size < u.size ||
+                        !VideoCommon::uniform_reuse_detail::SmallBytesEqual(rt.bytes.data(), src,
+                                                                            u.size)) {
+                        if (rt_verify_mismatches.fetch_add(1, std::memory_order_relaxed) < 16) {
+                            LOG_ERROR(HW_GPU,
+                                      "Deferred root tables keep verify mismatch: stage {} size {} "
+                                      "(saved {})",
+                                      u.stage, u.size, rt.size);
+                        }
+                    }
+                }
+                const std::span<u8> span =
+                    render_runtime.BindMappedUniformBuffer(u.stage, 0, u.size);
+                VideoCommon::uniform_reuse_detail::SmallBytesCopy(span.data(), src, u.size);
+                VideoCommon::uniform_reuse_detail::SmallBytesCopy(rt.bytes.data(), src, u.size);
+                rt.ref = render_runtime.LastStreamUniformRef();
+                rt.tick = render_runtime.CurrentTick();
+                rt.size = u.size;
                 continue;
             }
             if ((u.device_addr & VideoCommon::DEFERRED_INLINE_BIT) != 0) {
                 const u8* const src =
                     inline_data.data() +
                     static_cast<size_t>(u.device_addr & VideoCommon::DEFERRED_RING_OFFSET_MASK);
+                const auto record_draw_ref = [&](const StreamUniformRef& ref, u64 tick,
+                                                 bool save_bytes = false) {
+                    if (u_idx < draw_refs.size()) {
+                        draw_refs[u_idx] = ref;
+                        draw_ticks[u_idx] = tick;
+                        draw_srcs[u_idx] =
+                            (save_bytes || ubo_keep_verify || ref.stream_epoch0 == 0) ? src
+                                                                                      : nullptr;
+                    }
+                };
+                const auto handle_addr_slot = [&](const StreamUniformRef& ref, u64 tick,
+                                                  bool force_save_bytes) {
+                    if ((u.device_addr & (VideoCommon::DEFERRED_VERIFY_ADDR_BIT |
+                                          VideoCommon::DEFERRED_SAVE_ADDR_BIT)) == 0) {
+                        return;
+                    }
+                    const size_t aidx = static_cast<size_t>(
+                        (u.device_addr >> VideoCommon::DEFERRED_ADDR_IDX_SHIFT) &
+                        VideoCommon::DEFERRED_ADDR_IDX_MASK);
+                    auto& aslot = reuse->addr_slots[aidx];
+                    if ((u.device_addr & VideoCommon::DEFERRED_VERIFY_ADDR_BIT) != 0) [[unlikely]] {
+                        static std::atomic<u32> addr_verify_mismatches{};
+                        if (aslot.size < u.size || !aslot.bytes_valid ||
+                            !VideoCommon::uniform_reuse_detail::SmallBytesEqual(aslot.bytes.get(),
+                                                                                src, u.size)) {
+                            if (addr_verify_mismatches.fetch_add(1, std::memory_order_relaxed) <
+                                16) {
+                                LOG_ERROR(HW_GPU,
+                                          "Deferred uniform addr reuse verify mismatch: stage {} "
+                                          "slot {} idx {} size {} (saved {})",
+                                          u.stage, u.slot, aidx, u.size, aslot.size);
+                            }
+                        }
+                    }
+                    if ((u.device_addr & VideoCommon::DEFERRED_SAVE_ADDR_BIT) != 0) {
+                        aslot.ref = ref;
+                        aslot.tick = tick;
+                        aslot.size = u.size;
+                        if (force_save_bytes || ubo_keep_verify || ref.stream_epoch0 == 0)
+                            [[unlikely]] {
+                            VideoCommon::uniform_reuse_detail::SmallBytesCopy(
+                                aslot.EnsureBytesData(u.size), src, u.size);
+                            aslot.bytes_valid = true;
+                        } else {
+                            aslot.bytes_valid = false;
+                        }
+                    }
+                };
                 if (u.stage >= VideoCommon::NUM_STAGES || u.size > RenderUniformReuse::MaxLargeBytes) {
                     const std::span<u8> span =
                         render_runtime.BindMappedUniformBuffer(0, 0, u.size);
                     std::memcpy(span.data(), src, u.size);
+                    record_draw_ref(render_runtime.LastStreamUniformRef(),
+                                    render_runtime.CurrentTick());
                     continue;
                 }
                 auto& slot = reuse->slots[u.stage][u.slot];
@@ -985,7 +1191,7 @@ void BufferCacheRuntime::ResolveDeferredUniforms(
                 if (u.size > RenderUniformReuse::MaxBytes) {
                     if ((u.device_addr & VideoCommon::DEFERRED_VERIFY_BIT) != 0) [[unlikely]] {
                         static std::atomic<u32> deferred_verify_mismatches{};
-                        if (slot.size < u.size ||
+                        if (slot.size < u.size || !slot.bytes_valid ||
                             std::memcmp(slot.SavedBytesData(), src, u.size) != 0) {
                             if (deferred_verify_mismatches.fetch_add(1, std::memory_order_relaxed) <
                                 16) {
@@ -999,20 +1205,30 @@ void BufferCacheRuntime::ResolveDeferredUniforms(
                     const std::span<u8> span =
                         render_runtime.BindMappedUniformBuffer(u.stage, 0, u.size);
                     std::memcpy(span.data(), src, u.size);
+                    const StreamUniformRef last_ref = render_runtime.LastStreamUniformRef();
+                    const u64 cur_tick = render_runtime.CurrentTick();
                     if (save_slot) {
-                        std::memcpy(slot.EnsureBytesData(u.size), src, u.size);
-                        slot.ref = render_runtime.LastStreamUniformRef();
-                        slot.tick = render_runtime.CurrentTick();
+                        slot.ref = last_ref;
+                        slot.tick = cur_tick;
                         slot.device_addr = u.device_addr;
                         slot.size = u.size;
+                        if (ubo_keep_verify || last_ref.stream_epoch0 == 0) [[unlikely]] {
+                            std::memcpy(slot.EnsureBytesData(u.size), src, u.size);
+                            slot.bytes_valid = true;
+                        } else {
+                            slot.bytes_valid = false;
+                        }
                     } else {
                         slot.size = 0;
+                        slot.bytes_valid = false;
                     }
+                    handle_addr_slot(last_ref, cur_tick, false);
+                    record_draw_ref(last_ref, cur_tick);
                     continue;
                 }
                 if ((u.device_addr & VideoCommon::DEFERRED_VERIFY_BIT) != 0) [[unlikely]] {
                     static std::atomic<u32> deferred_verify_mismatches{};
-                    if (slot.size < u.size ||
+                    if (slot.size < u.size || !slot.bytes_valid ||
                         !VideoCommon::uniform_reuse_detail::SmallBytesEqual(slot.SavedBytesData(),
                                                                             src, u.size)) {
                         if (deferred_verify_mismatches.fetch_add(1, std::memory_order_relaxed) <
@@ -1029,17 +1245,27 @@ void BufferCacheRuntime::ResolveDeferredUniforms(
                     const std::span<u8> span =
                         render_runtime.BindMappedUniformBuffer(u.stage, 0, u.size);
                     VideoCommon::uniform_reuse_detail::SmallBytesCopy(span.data(), src, u.size);
+                    const StreamUniformRef last_ref = render_runtime.LastStreamUniformRef();
+                    const u64 cur_tick = render_runtime.CurrentTick();
                     if (save_slot || slot.direct == 0) {
-                        VideoCommon::uniform_reuse_detail::SmallBytesCopy(slot.bytes.data(), src,
-                                                                          u.size);
-                        slot.ref = render_runtime.LastStreamUniformRef();
-                        slot.tick = render_runtime.CurrentTick();
+                        slot.ref = last_ref;
+                        slot.tick = cur_tick;
                         slot.device_addr = u.device_addr;
                         slot.size = u.size;
+                        if (slot.direct == 0 || ubo_keep_verify || last_ref.stream_epoch0 == 0)
+                            [[unlikely]] {
+                            VideoCommon::uniform_reuse_detail::SmallBytesCopy(slot.bytes.data(),
+                                                                              src, u.size);
+                            slot.bytes_valid = true;
+                        } else {
+                            slot.bytes_valid = false;
+                        }
                     }
+                    handle_addr_slot(last_ref, cur_tick, false);
+                    record_draw_ref(last_ref, cur_tick);
                     continue;
                 }
-                if (slot.size == u.size && slot.ref.alloc_size >= u.size &&
+                if (slot.size == u.size && slot.bytes_valid && slot.ref.alloc_size >= u.size &&
                     VideoCommon::uniform_reuse_detail::StreamUniformSlotAlive(
                         render_runtime, slot.ref, slot.tick) &&
                     VideoCommon::uniform_reuse_detail::SmallBytesEqual(slot.bytes.data(), src,
@@ -1047,34 +1273,47 @@ void BufferCacheRuntime::ResolveDeferredUniforms(
                     slot.misses = 0;
                     slot.direct_cap = RenderUniformReuse::DirectBinds;
                     render_runtime.RebindStreamUniform(slot.ref, u.size);
+                    handle_addr_slot(slot.ref, slot.tick, true);
+                    record_draw_ref(slot.ref, slot.tick, true);
                     continue;
                 }
                 const std::span<u8> span =
                     render_runtime.BindMappedUniformBuffer(u.stage, 0, u.size);
                 VideoCommon::uniform_reuse_detail::SmallBytesCopy(span.data(), src, u.size);
+                const StreamUniformRef last_ref = render_runtime.LastStreamUniformRef();
+                const u64 cur_tick = render_runtime.CurrentTick();
                 if (++slot.misses >= RenderUniformReuse::MissStreak) {
                     slot.direct = slot.direct_cap;
                     slot.direct_cap = (std::min<u16>)(
                         static_cast<u16>(slot.direct_cap * 2), RenderUniformReuse::DirectBindsMax);
                     slot.misses = 0;
                     if (save_slot) {
-                        VideoCommon::uniform_reuse_detail::SmallBytesCopy(slot.bytes.data(), src,
-                                                                          u.size);
-                        slot.ref = render_runtime.LastStreamUniformRef();
-                        slot.tick = render_runtime.CurrentTick();
+                        slot.ref = last_ref;
+                        slot.tick = cur_tick;
                         slot.device_addr = u.device_addr;
                         slot.size = u.size;
+                        if (ubo_keep_verify || last_ref.stream_epoch0 == 0) [[unlikely]] {
+                            VideoCommon::uniform_reuse_detail::SmallBytesCopy(slot.bytes.data(),
+                                                                              src, u.size);
+                            slot.bytes_valid = true;
+                        } else {
+                            slot.bytes_valid = false;
+                        }
                     } else {
                         slot.size = 0;
+                        slot.bytes_valid = false;
                     }
                 } else {
                     VideoCommon::uniform_reuse_detail::SmallBytesCopy(slot.bytes.data(), src,
                                                                       u.size);
-                    slot.ref = render_runtime.LastStreamUniformRef();
-                    slot.tick = render_runtime.CurrentTick();
+                    slot.ref = last_ref;
+                    slot.tick = cur_tick;
                     slot.device_addr = u.device_addr;
                     slot.size = u.size;
+                    slot.bytes_valid = true;
                 }
+                handle_addr_slot(last_ref, cur_tick, false);
+                record_draw_ref(last_ref, cur_tick);
                 continue;
             }
             if (u.size <= RenderUniformReuse::MaxBytes) [[likely]] {
@@ -1115,9 +1354,10 @@ void BufferCacheRuntime::ResolveDeferredUniforms(
         for (const auto& u : uniforms) {
             render_runtime.target_entry = &entries[u.entry_index];
             const std::span<u8> span = render_runtime.BindMappedUniformBuffer(u.stage, 0, u.size);
-            if ((u.device_addr >> 63) != 0) {
+            if ((u.device_addr & VideoCommon::DEFERRED_INLINE_BIT) != 0) {
                 const u8* const src =
-                    inline_data.data() + static_cast<size_t>(u.device_addr & 0x7FFFFFFFULL);
+                    inline_data.data() +
+                    static_cast<size_t>(u.device_addr & VideoCommon::DEFERRED_RING_OFFSET_MASK);
                 std::memcpy(span.data(), src, u.size);
             } else {
                 device_memory.ReadBlockUnsafe(u.device_addr, span.data(), u.size);
@@ -1269,13 +1509,16 @@ bool BufferCacheRuntime::CanReorderUpload(Buffer& buffer,
             prev_used = true;
         }
     }
+    const bool collecting = BufferArena::Collecting();
     bool reorder = !curr_used && !prev_used;
     bool refreshed_semaphore = false;
     if (!reorder && !curr_used && prev_used) {
         const auto prev_tick = arena.TickOf(buffer.PrevUsageTick());
         if (prev_tick) {
             refreshed_semaphore = true;
-            if (IsFreeNow(*prev_tick)) {
+            // Avoid synchronous vkGetSemaphoreCounterValue driver calls on GPUBack while
+            // collecting unlent draws; cached IsFree is strictly conservative.
+            if (collecting ? scheduler.IsFree(*prev_tick) : IsFreeNow(*prev_tick)) {
                 buffer.ResetPrevUsageTracking();
                 reorder = true;
             }
@@ -1287,7 +1530,7 @@ bool BufferCacheRuntime::CanReorderUpload(Buffer& buffer,
         // pass open. A use in the open command buffer carries its current tick, which is never
         // finished.
         const auto tick = arena.TickOf(buffer.LastUsageTick());
-        if (tick && IsFreeNow(*tick)) {
+        if (tick && (collecting ? scheduler.IsFree(*tick) : IsFreeNow(*tick))) {
             buffer.ResetUsageTracking();
             reorder = true;
         }
@@ -1295,8 +1538,9 @@ bool BufferCacheRuntime::CanReorderUpload(Buffer& buffer,
     // Whichever buffer the upload goes to, stamp its regions: a later upload to them stays in
     // order behind it, since the upload command buffer has no barrier between its copies and the
     // open command buffer runs after it.
+    const u64 now = arena.Now();
     for (const VideoCommon::BufferCopy& copy : copies) {
-        buffer.MarkUsage(copy.dst_offset, copy.size);
+        buffer.MarkUsageAt(copy.dst_offset, copy.size, now);
     }
     return reorder;
 }

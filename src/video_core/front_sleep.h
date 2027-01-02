@@ -22,8 +22,9 @@ public:
 
     struct For {
         u64 target;
-        bool idle;      ///< ...and until the back is quiet
-        bool on_engine; ///< the back's position rather than GPURender's
+        bool idle;         ///< ...and until the back is quiet
+        bool on_engine;    ///< the back's position rather than GPURender's
+        bool list_writers; ///< only GPUBack + list copies (not unrelated guest writes)
     };
 
     /// `over(For)`: whether the wait is over.
@@ -71,10 +72,11 @@ public:
 
 private:
     [[nodiscard]] static constexpr u64 Pack(const For& wait) {
-        return wait.target << 2 | (wait.idle ? 2 : 0) | (wait.on_engine ? 1 : 0);
+        return (wait.target << 3) | (wait.list_writers ? 4 : 0) | (wait.idle ? 2 : 0) |
+               (wait.on_engine ? 1 : 0);
     }
     [[nodiscard]] static constexpr For Unpack(u64 packed) {
-        return {packed >> 2, (packed & 2) != 0, (packed & 1) != 0};
+        return {packed >> 3, (packed & 2) != 0, (packed & 1) != 0, (packed & 4) != 0};
     }
 
     std::atomic<bool> waiting{};

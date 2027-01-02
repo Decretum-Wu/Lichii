@@ -2019,8 +2019,7 @@ void QueryCacheRuntime::SyncValues(std::span<SyncValuesType> values, VkBuffer ba
         if (group_copies.size() <= 1) {
             flat_copies.push_back(group_copies[0]);
         } else {
-            const auto copies = NonOverlappingQueryCopies(group_copies);
-            flat_copies.insert(flat_copies.end(), copies.begin(), copies.end());
+            AppendNonOverlappingQueryCopies(group_copies, flat_copies);
         }
         dst_groups.push_back(DstCopyGroup{
             .dst = impl->buffers_to_upload_to[i].first,
