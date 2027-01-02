@@ -900,6 +900,13 @@ GraphicsPipeline::GraphicsPipeline(
         return info.stores_global_memory || any_written(info.storage_buffers_descriptors) ||
                any_written(info.image_descriptors) || any_written(info.image_buffer_descriptors);
     });
+    mesh_samples = std::ranges::any_of(stage_infos, [](const Shader::Info& info) {
+        return (info.is_mesh || info.is_task) &&
+               !(info.texture_descriptors.empty() && info.image_descriptors.empty());
+    });
+    if (writes_storage && HoistsMeshDispatches()) {
+        mesh_stores = MeshStoreOrder::Make(stage_infos);
+    }
     texture_memo_eligible = std::ranges::all_of(stage_infos, [](const Shader::Info& info) {
         return info.texture_buffer_descriptors.empty() && info.image_buffer_descriptors.empty() &&
                info.image_descriptors.empty() &&
@@ -2292,7 +2299,7 @@ bool GraphicsPipeline::ConfigureRender(BackHalf& half,
     {
         Profile::Scope scope{Profile::Zone::RenderTargets};
         texture_cache.UpdateRenderTargets(false, 1, bounding_scissors);
-        mesh_reads_target = HoistsMeshDispatches() && scheduler.HasHoistSlot() &&
+        mesh_reads_target = HoistsMeshDispatches() && mesh_samples && scheduler.HasHoistSlot() &&
                             texture_cache.SamplesRenderTarget(view_span);
         const bool views_retired = bound_view_serial != texture_cache.ImageViewRemovalSerial();
         bool resolved_depth_feedback{};
@@ -3174,7 +3181,7 @@ bool GraphicsPipeline::ConfigureImpl(bool is_indexed, std::optional<PreparedBind
             sampled_views.insert(sampled_views.end(), view_span.begin() + cursor, view_span.end());
             sampled_span = {sampled_views.data(), sampled_views.size()};
         }
-        mesh_reads_target = HoistsMeshDispatches() && scheduler.HasHoistSlot() &&
+        mesh_reads_target = HoistsMeshDispatches() && mesh_samples && scheduler.HasHoistSlot() &&
                             texture_cache.SamplesRenderTarget(sampled_span);
         const bool views_retired = bound_view_serial != texture_cache.ImageViewRemovalSerial();
         const auto fragment_arrays = std::span(range_distinct.data(), range_distinct.size())
@@ -3435,7 +3442,7 @@ bool GraphicsPipeline::ConfigureDelta(bool is_indexed, std::optional<PreparedBin
         Profile::Scope scope{Profile::Zone::RenderTargets};
         texture_cache.UpdateRenderTargets(false, 1, bounding_scissors);
         const std::span<const VideoCommon::ImageViewInOut> view_span{delta_views};
-        mesh_reads_target = HoistsMeshDispatches() && scheduler.HasHoistSlot() &&
+        mesh_reads_target = HoistsMeshDispatches() && mesh_samples && scheduler.HasHoistSlot() &&
                             texture_cache.SamplesRenderTarget(view_span);
         const bool views_retired = bound_view_serial != texture_cache.ImageViewRemovalSerial();
         bool resolved_depth_feedback{};
@@ -3944,7 +3951,8 @@ bool GraphicsPipeline::ConfigureDraw(const RescalingPushConstant& rescaling,
             memory_barrier(VK_ACCESS_SHADER_WRITE_BIT,
                            VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT,
                            VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-                           VK_PIPELINE_STAGE_ALL_GRAPHICS_BIT);
+                           mesh_stores ? vk::PIPELINE_STAGE_GRAPHICS_COMPUTE_TRANSFER
+                                       : VkPipelineStageFlags{VK_PIPELINE_STAGE_ALL_GRAPHICS_BIT});
         };
         // Ending the render pass for every dispatch reopens it for every draw, which a tile
         // based GPU pays for with a load and a store of the targets. While the pass the previous
@@ -3952,9 +3960,13 @@ bool GraphicsPipeline::ConfigureDraw(const RescalingPushConstant& rescaling,
         // but draws of that pass was recorded since, and the dispatch reads none of what they
         // render, so it runs at the slot left before that pass and the pass stays open
         // (Scheduler::OpenHoistSlot). A program that writes buffers or images stays in its
-        // place: an earlier draw of the pass could read them.
-        const bool hoists{HoistsMeshDispatches() && !writes_storage};
-        if (hoists && IsBuilt() && !mesh_reads_target &&
+        // place if an earlier draw of the pass could read them (MeshStoreOrder). Mario Kart World
+        // draws one effect with 65 such programs a frame.
+        const bool hoists{HoistsMeshDispatches() && (!writes_storage || mesh_stores)};
+        const bool stores_in_order{!mesh_stores ||
+                                   (scheduler.HoistPassDrawsOnly(this) &&
+                                    !mesh_stores->WritesWhatPassReads(descriptor_data))};
+        if (hoists && IsBuilt() && !mesh_reads_target && stores_in_order &&
             scheduler.CanHoist(framebuffer)) {
             scheduler.Hoist(std::move(dispatch));
         } else {
@@ -3969,8 +3981,14 @@ bool GraphicsPipeline::ConfigureDraw(const RescalingPushConstant& rescaling,
             }
             scheduler.Record(std::move(dispatch));
             if (hoists) {
-                scheduler.OpenHoistSlot();
+                scheduler.OpenHoistSlot(this);
             }
+            if (mesh_stores) {
+                mesh_stores->BeginPass();
+            }
+        }
+        if (mesh_stores) {
+            mesh_stores->NoteDraw(descriptor_data);
         }
         pending_mesh_draws = std::move(draws_cell);
     }
@@ -4037,7 +4055,8 @@ void GraphicsPipeline::RecordMeshEmulationDraw() {
 
 void GraphicsPipeline::RecordBinding(const PreparedBinding& binding,
                                      const DescriptorUpdateEntry* descriptor_data) {
-    if (writes_storage) {
+    // What only the dispatch writes, it wrote before the pass.
+    if (writes_storage && !mesh_stores) {
         scheduler.NoteRenderPassStores();
     }
     if (!IsBuilt()) {
