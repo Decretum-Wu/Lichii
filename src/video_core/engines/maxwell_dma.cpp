@@ -711,6 +711,18 @@ void MaxwellDMA::CopyPitchToBlockLinear() {
     }
     if (dst_native) {
         memory_manager.FlushCaching();
+        memory_manager.NoteNativeGobWrite({.address = dst_addr,
+                                           .bytes_per_pixel = bytes_per_pixel,
+                                           .width = width,
+                                           .height = height,
+                                           .depth = depth,
+                                           .origin_x = x_offset,
+                                           .origin_y = y_offset,
+                                           .origin_z = z_offset,
+                                           .extent_x = x_elements,
+                                           .extent_y = lines,
+                                           .block_height = block_height,
+                                           .block_depth = block_depth});
         rasterizer->AccessAccelerateDMA().MarkNativeLayout(dst_addr, dst_size);
     }
 }

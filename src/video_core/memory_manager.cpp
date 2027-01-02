@@ -7,6 +7,7 @@
 #include <array>
 #include <atomic>
 #include <cstring>
+#include <utility>
 #ifdef ARCHITECTURE_x86_64
 #include <emmintrin.h>
 #endif
@@ -29,6 +30,7 @@
 #include "video_core/rasterizer_interface.h"
 #include "video_core/renderer_base.h"
 #include "video_core/texture_cache/util.h"
+#include "video_core/textures/decoders.h"
 
 namespace Tegra {
 bool MemoryManager::IsShuttingDown() const {
@@ -1646,6 +1648,100 @@ u8* MemoryManager::GetSpan(const GPUVAddr src_addr, const std::size_t size) {
         return memory.GetSpan(*dev_addr, size);
     }
     return nullptr;
+}
+
+void MemoryManager::AwaitGobOrder(u64 program_id) {
+    std::scoped_lock lock{gob_order_mutex};
+    if (gob_order_state.load(std::memory_order_relaxed) != GobOrderState::Assumed) {
+        return;
+    }
+    gob_order_program = program_id;
+    gob_order_state.store(GobOrderState::Awaited, std::memory_order_release);
+}
+
+void MemoryManager::NoteNativeGobWrite(const BlockLinearWrite& write) {
+    if (gob_order_state.load(std::memory_order_acquire) == GobOrderState::Settled &&
+        UsesNativeGobOrder()) {
+        return;
+    }
+    {
+        std::scoped_lock lock{gob_order_mutex};
+        const GobOrderState state = gob_order_state.load(std::memory_order_relaxed);
+        if (state == GobOrderState::Assumed) {
+            return;
+        }
+        if (state == GobOrderState::Awaited) {
+            // Bounds what SettleGobOrder holds at once.
+            constexpr u64 MaxNotedBytes = 256ULL << 20;
+            const u64 bytes = u64{write.extent_x} * write.bytes_per_pixel * write.extent_y;
+            if (native_gob_write_bytes + bytes > MaxNotedBytes) {
+                LOG_WARNING(HW_GPU,
+                            "Too many copies before the first texture header: if it asks for the "
+                            "Switch 1 GOB order, the one of {} bytes to {:#x} stays scrambled",
+                            bytes, write.address);
+                return;
+            }
+            native_gob_write_bytes += bytes;
+            native_gob_writes.push_back(write);
+            return;
+        }
+    }
+    // The order was settled while this copy was being written.
+    if (!UsesNativeGobOrder()) {
+        RewriteInMaxwellOrder({&write, 1}, true);
+    }
+}
+
+void MemoryManager::SettleGobOrder(bool maxwell) {
+    std::scoped_lock lock{gob_order_mutex};
+    if (gob_order_state.load(std::memory_order_relaxed) != GobOrderState::Awaited) {
+        return;
+    }
+    if (maxwell) {
+        maxwell_gob_order.store(true, std::memory_order_relaxed);
+        system.SetMaxwellGobProgram(gob_order_program);
+    }
+    gob_order_state.store(GobOrderState::Settled, std::memory_order_release);
+    const std::vector<BlockLinearWrite> writes = std::exchange(native_gob_writes, {});
+    if (maxwell) {
+        RewriteInMaxwellOrder(writes, false);
+    }
+}
+
+void MemoryManager::RewriteInMaxwellOrder(std::span<const BlockLinearWrite> writes,
+                                          bool invalidate) {
+    const auto surface_size = [](const BlockLinearWrite& write) {
+        return Texture::CalculateSize(true, write.bytes_per_pixel, write.width, write.height,
+                                      write.depth, write.block_height, write.block_depth);
+    };
+    // Every copy is read before any is written: they can share GOBs.
+    std::vector<std::vector<u8>> lines(writes.size());
+    std::vector<u8> surface;
+    for (size_t i = 0; i < writes.size(); ++i) {
+        const BlockLinearWrite& write = writes[i];
+        const u32 pitch = write.extent_x * write.bytes_per_pixel;
+        lines[i].resize(size_t{pitch} * write.extent_y);
+        surface.resize(surface_size(write));
+        ReadBlockUnsafe(write.address, surface.data(), surface.size());
+        Texture::UnswizzleSubrect(lines[i], surface, write.bytes_per_pixel, write.width,
+                                  write.height, write.depth, write.origin_x, write.origin_y,
+                                  write.extent_x, write.extent_y, write.block_height,
+                                  write.block_depth, pitch, true, write.origin_z);
+    }
+    for (size_t i = 0; i < writes.size(); ++i) {
+        const BlockLinearWrite& write = writes[i];
+        surface.resize(surface_size(write));
+        ReadBlockUnsafe(write.address, surface.data(), surface.size());
+        Texture::SwizzleSubrect(surface, lines[i], write.bytes_per_pixel, write.width, write.height,
+                                write.depth, write.origin_x, write.origin_y, write.extent_x,
+                                write.extent_y, write.block_height, write.block_depth,
+                                write.extent_x * write.bytes_per_pixel, false, write.origin_z);
+        if (invalidate) {
+            WriteBlock(write.address, surface.data(), surface.size());
+        } else {
+            WriteBlockUnsafe(write.address, surface.data(), surface.size());
+        }
+    }
 }
 
 } // namespace Tegra

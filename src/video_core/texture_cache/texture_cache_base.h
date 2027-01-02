@@ -837,6 +837,9 @@ private:
     template <typename StagingBuffer>
     void UploadImageContents(Image& image, StagingBuffer& staging_buffer);
 
+    /// Takes the GOB order of every block-linear surface from the first header that gives one
+    void SettleGobOrder(const TICEntry& config);
+
     /// Create a new image view from a guest descriptor
     [[nodiscard]] ImageViewId CreateImageView(const TICEntry& config, bool& retry);
 

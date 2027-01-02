@@ -6378,6 +6378,36 @@ void TextureCache<P>::UploadImageContents(Image& image, StagingBuffer& staging) 
 }
 
 template <class P>
+void TextureCache<P>::SettleGobOrder(const TICEntry& config) {
+    if (!gpu_memory->AwaitsGobOrder() || !config.IsBlockLinear()) {
+        return;
+    }
+    // The driver copies load_store_hint from a flag of the game's device, so one header speaks for
+    // every surface. Titles with an order per texture keep it.
+    const bool maxwell = config.load_store_hint != 0 && !UsesHintedMaxwellGob(program_id);
+    gpu_memory->SettleGobOrder(maxwell);
+    if (!maxwell) {
+        return;
+    }
+    LOG_INFO(HW_GPU,
+             "Program {:016X}: the first texture header asks for the Switch 1 GOB order, used for "
+             "every block-linear surface: raw={:016x}/{:016x}/{:016x}/{:016x}",
+             program_id, config.raw[0], config.raw[1], config.raw[2], config.raw[3]);
+    for (const auto [image_id, image] : slot_images) {
+        if (image->address_space != current_address_space || !image->info.native_tiling) {
+            continue;
+        }
+        image->info.native_tiling = false;
+        // What the GPU wrote has no order until it is written back. The rest was read from guest
+        // memory in the wrong one.
+        if (image->info.type != ImageType::Linear && !image->gpu_written &&
+            False(image->flags & ImageFlagBits::GpuModified)) {
+            MarkImageWritten(image_id, *image, image->cpu_addr, image->guest_size_bytes);
+        }
+    }
+}
+
+template <class P>
 ImageViewId TextureCache<P>::CreateImageView(const TICEntry& raw_config, bool& retry) {
     const bool native = gpu_memory->UsesNativeTiling();
     if (native && raw_config.format.Value() == Tegra::Texture::TextureFormat{} &&
@@ -6411,6 +6441,7 @@ ImageViewId TextureCache<P>::CreateImageView(const TICEntry& raw_config, bool& r
         buffer_views.push_back(view_id);
         return view_id;
     }
+    SettleGobOrder(config);
     const u64 layer_offset = u64{config.BaseLayer()} * info.layer_stride;
     const GPUVAddr image_gpu_addr = config.Address() - layer_offset;
     ImageId image_id{};

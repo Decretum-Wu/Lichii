@@ -334,6 +334,49 @@ TEST_CASE("Copies of a volume's slices use the GOB order the device asked for",
     }
 }
 
+TEST_CASE("Copies made before the GOB order is known end up in the order the game uses",
+          "[video_core][dma][dma_slices]") {
+    DmaFixture f;
+    using F = DmaFixture;
+    const bool maxwell = GENERATE(true, false);
+    CAPTURE(maxwell);
+    f.memory->EnableNativeTiling();
+    f.memory->AwaitGobOrder(0x040047700D540000ULL);
+    REQUIRE(f.memory->AwaitsGobOrder());
+
+    constexpr u32 pitch = F::LineBytes;
+    const std::vector<u8> first = Pattern(pitch * F::Lines);
+    std::vector<u8> second = first;
+    std::ranges::reverse(second);
+    std::ranges::copy(first, f.Bytes(F::Pitch));
+    // Two writes of the same lines and one of another slice.
+    f.CopyLines({F::Pitch, pitch, 0}, {F::BlockLinear, 0, 0});
+    f.UploadLines(second, 0);
+    f.UploadLines(first, 3);
+    f.memory->SettleGobOrder(maxwell);
+    CHECK_FALSE(f.memory->AwaitsGobOrder());
+    CHECK(f.memory->UsesNativeGobOrder() == !maxwell);
+    CHECK(f.system.MaxwellGobProgram() == (maxwell ? 0x040047700D540000ULL : 0));
+
+    f.native_gob_order = !maxwell;
+    const std::vector<u8> before = f.ReadVolume(F::BlockLinear);
+    for (u32 line = 0; line < F::Lines; ++line) {
+        CAPTURE(line);
+        CHECK(std::memcmp(&before[F::LineOffset(0, line)], &second[line * pitch], pitch) == 0);
+        CHECK(std::memcmp(&before[F::LineOffset(3, line)], &first[line * pitch], pitch) == 0);
+    }
+
+    // One that was still being written when the order was settled.
+    f.memory->NoteNativeGobWrite({.address = F::BlockLinear,
+                                  .bytes_per_pixel = 1,
+                                  .width = F::Width,
+                                  .height = F::Height,
+                                  .depth = F::Depth,
+                                  .extent_x = 64,
+                                  .extent_y = 8});
+    CHECK((f.ReadVolume(F::BlockLinear) == before) == !maxwell);
+}
+
 TEST_CASE("A DMA copy with a negative pitch takes its lines downwards",
           "[video_core][dma][dma_pitch]") {
     // The offset is the first line's, the highest in memory.

@@ -291,6 +291,7 @@ struct System::Impl {
           profile_manager{std::make_shared<Service::Account::ProfileManager>(profile_storage)} {}
 
     u64 program_id;
+    std::atomic<u64> maxwell_gob_program{};
 
     void EnsureFilesystem() {
         if (virtual_filesystem == nullptr) {
@@ -1371,6 +1372,14 @@ const Core::SpeedLimiter& System::SpeedLimiter() const {
 u64 System::GetApplicationProcessProgramID() const {
     const auto* const process = impl->kernel.ApplicationProcess();
     return process != nullptr ? process->GetProgramId() : 0;
+}
+
+u64 System::MaxwellGobProgram() const {
+    return impl->maxwell_gob_program.load(std::memory_order_relaxed);
+}
+
+void System::SetMaxwellGobProgram(u64 program_id) {
+    impl->maxwell_gob_program.store(program_id, std::memory_order_relaxed);
 }
 
 u64 System::GetProgramIdForProcessId(u64 process_id) const {

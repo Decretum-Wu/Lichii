@@ -2198,7 +2198,9 @@ inline std::optional<Nx2DecoderImageLayout> Nx2CheckedDecoderPool(const u32* pre
 // The GOB order the GPU reads the application's block-linear surfaces in.
 inline bool Nx2NativeGobOrder(Core::System& system) {
     const auto* const process = system.ApplicationProcess();
-    return process == nullptr || !Tegra::Texture::UsesMaxwellGobOrder(process->GetProgramId());
+    return process == nullptr ||
+           (!Tegra::Texture::UsesMaxwellGobOrder(process->GetProgramId()) &&
+            system.MaxwellGobProgram() != process->GetProgramId());
 }
 
 // Rewrites a decoder image holding a pitch-linear frame in the layout GPU reads use (RGBA,

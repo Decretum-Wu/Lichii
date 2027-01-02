@@ -81,12 +81,34 @@ public:
     }
     /// The channel's device asked for the Tegra X1's GOB order on all its block-linear surfaces.
     void UseMaxwellGobOrder() {
-        maxwell_gob_order = true;
+        maxwell_gob_order.store(true, std::memory_order_relaxed);
+        gob_order_state.store(GobOrderState::Settled, std::memory_order_release);
     }
+    /// The order is a flag of the game's device, which the GPU only sees as a bit of the texture
+    /// headers. Until the first one (SettleGobOrder), surfaces are taken to be in the console's
+    /// own order.
+    void AwaitGobOrder(u64 program_id);
+    bool AwaitsGobOrder() const {
+        return gob_order_state.load(std::memory_order_acquire) == GobOrderState::Awaited;
+    }
+    /// A copy of lines the CPU wrote to a block-linear surface.
+    struct BlockLinearWrite {
+        GPUVAddr address;
+        u32 bytes_per_pixel;
+        u32 width, height, depth;
+        u32 origin_x, origin_y, origin_z;
+        u32 extent_x, extent_y;
+        u32 block_height, block_depth;
+    };
+    /// Notes a copy written in the console's own order, for SettleGobOrder to write again.
+    void NoteNativeGobWrite(const BlockLinearWrite& write);
+    /// Ends AwaitGobOrder. With the X1's order, rewrites the noted copies in it without
+    /// telling the caches: the texture cache, which calls this, loads its images again.
+    void SettleGobOrder(bool maxwell);
     /// Whether block-linear surfaces are in the console's own GOB order. UsesNativeTiling is true
     /// for every Switch 2 channel, whichever order its surfaces have.
     bool UsesNativeGobOrder() const {
-        return native_tiling && !maxwell_gob_order;
+        return native_tiling && !maxwell_gob_order.load(std::memory_order_relaxed);
     }
     bool IsShuttingDown() const;
 
@@ -429,7 +451,15 @@ private:
     boost::container::small_vector<std::pair<DAddr, std::size_t>, 32> page_stash2{};
 
     bool native_tiling{};
-    bool maxwell_gob_order{};
+    enum class GobOrderState : u8 { Assumed, Awaited, Settled };
+    void RewriteInMaxwellOrder(std::span<const BlockLinearWrite> writes, bool invalidate);
+
+    std::atomic<bool> maxwell_gob_order{};
+    std::atomic<GobOrderState> gob_order_state{GobOrderState::Assumed};
+    std::mutex gob_order_mutex;
+    u64 gob_order_program{};
+    std::vector<BlockLinearWrite> native_gob_writes;
+    u64 native_gob_write_bytes{};
     /// What this address space maps, for a GPU trace that starts later (gpu_trace/recorder.h).
     VideoCommon::GpuTrace::MapLog trace_maps;
     mutable std::mutex guard;

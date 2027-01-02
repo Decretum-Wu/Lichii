@@ -171,21 +171,38 @@ void State::ProcessData(std::span<const u8> read_buffer) {
             true, bytes_per_pixel, width, regs.dest.height, regs.dest.depth,
             regs.dest.BlockHeight(), regs.dest.BlockDepth());
 
-        Tegra::Memory::GpuGuestMemoryScoped<u8,
-                                            Tegra::Memory::GuestMemoryFlags::SafeReadCachedWrite>
-            tmp(memory_manager, address, dst_size, &tmp_buffer);
-
         // The slice of a volume the lines start in; one the surface doesn't have is ignored.
         const u32 origin_z = regs.dest.layer < regs.dest.depth ? regs.dest.layer : 0;
         if (origin_z != 0) {
             // Lines wider than the surface would end past the last slice.
             x_elements = (std::min)(x_elements, width - (std::min)(x_offset, width));
         }
-        Tegra::Texture::SwizzleSubrect(tmp, read_buffer, bytes_per_pixel, width, regs.dest.height,
-                                       regs.dest.depth, x_offset, regs.dest.y, x_elements,
-                                       regs.line_count, regs.dest.BlockHeight(),
-                                       regs.dest.BlockDepth(), regs.line_length_in,
-                                       memory_manager.UsesNativeGobOrder(), origin_z);
+        const bool native_gobs = memory_manager.UsesNativeGobOrder();
+        {
+            Tegra::Memory::GpuGuestMemoryScoped<
+                u8, Tegra::Memory::GuestMemoryFlags::SafeReadCachedWrite>
+                tmp(memory_manager, address, dst_size, &tmp_buffer);
+            Tegra::Texture::SwizzleSubrect(tmp, read_buffer, bytes_per_pixel, width,
+                                           regs.dest.height, regs.dest.depth, x_offset,
+                                           regs.dest.y, x_elements, regs.line_count,
+                                           regs.dest.BlockHeight(), regs.dest.BlockDepth(),
+                                           regs.line_length_in, native_gobs, origin_z);
+        }
+        if (native_gobs && x_offset < width && regs.dest.y < regs.dest.height) {
+            memory_manager.NoteNativeGobWrite(
+                {.address = address,
+                 .bytes_per_pixel = bytes_per_pixel,
+                 .width = width,
+                 .height = regs.dest.height,
+                 .depth = regs.dest.depth,
+                 .origin_x = x_offset,
+                 .origin_y = regs.dest.y,
+                 .origin_z = origin_z,
+                 .extent_x = (std::min)(x_elements, width - x_offset),
+                 .extent_y = (std::min)(regs.line_count, regs.dest.height - regs.dest.y),
+                 .block_height = regs.dest.BlockHeight(),
+                 .block_depth = regs.dest.BlockDepth()});
+        }
     }
 }
 

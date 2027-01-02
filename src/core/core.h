@@ -396,6 +396,10 @@ public:
 
     [[nodiscard]] u64 GetApplicationProcessProgramID() const;
 
+    /// The program whose texture headers asked for the Tegra X1's GOB order, 0 for none.
+    [[nodiscard]] u64 MaxwellGobProgram() const;
+    void SetMaxwellGobProgram(u64 program_id);
+
     [[nodiscard]] u64 GetProgramIdForProcessId(u64 process_id) const;
 
     [[nodiscard]] u64 ResolveCallerProgramId(u64 process_id) const;
