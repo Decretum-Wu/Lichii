@@ -34,6 +34,7 @@
 #include "video_core/renderer_metal/metal_host_shims.h"
 #include "common/scope_exit.h"
 #include "common/settings.h"
+#include "common/large_stack.h"
 #include "common/thread_worker.h"
 #include "video_core/async_translate.h"
 #include "video_core/dirty_flags.h"
@@ -1149,7 +1150,7 @@ void PipelineCache::LoadDiskResources(u64 title_id, std::stop_token stop_loading
                     return;
                 }
                 std::unique_ptr<ComputePipeline> pipeline;
-                InAutoreleasePool([&] {
+                Common::RunOnLargeStack([&] { InAutoreleasePool([&] {
                     std::optional<StageProgram> program = worker->Compute(key.unique_hash, env_);
                     if (!program) {
                         return;
@@ -1157,7 +1158,7 @@ void PipelineCache::LoadDiskResources(u64 title_id, std::stop_token stop_loading
                     pipeline = std::make_unique<ComputePipeline>(key, std::move(*program));
                     pipeline->SetArchive(&archive);
                     static_cast<void>(pipeline->State(device));
-                });
+                }); });
                 std::scoped_lock lock{state.mutex};
                 if (pipeline) {
                     compute_cache.insert_or_assign(key, std::move(pipeline));
@@ -1228,7 +1229,7 @@ void PipelineCache::LoadDiskResources(u64 title_id, std::stop_token stop_loading
                 }
                 std::unique_ptr<GraphicsPipeline> pipeline;
                 size_t made = 0;
-                InAutoreleasePool([&] {
+                Common::RunOnLargeStack([&] { InAutoreleasePool([&] {
                     boost::container::static_vector<Shader::Environment*, MaxPrograms> env_ptrs;
                     for (VideoCommon::FileEnvironment& env : envs_) {
                         env_ptrs.push_back(&env);
@@ -1264,7 +1265,7 @@ void PipelineCache::LoadDiskResources(u64 title_id, std::stop_token stop_loading
                     for (RenderPipelineDesc desc : *descs) {
                         made += pipeline->RenderState(device, desc) != nullptr ? 1 : 0;
                     }
-                });
+                }); });
                 std::scoped_lock lock{state.mutex};
                 if (pipeline) {
                     // The states made from here on are new ones: they go to the states file.

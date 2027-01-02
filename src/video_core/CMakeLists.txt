@@ -1048,7 +1048,7 @@ if (ENABLE_METAL)
         SKIP_PRECOMPILE_HEADERS ON
         COMPILE_OPTIONS "-xobjective-c++;-fobjc-arc")
     target_link_libraries(video_core PRIVATE spirv-cross-msl "-framework Metal"
-                          "-weak_framework MetalFX" "-framework QuartzCore" "-framework Foundation")
+                          "-framework QuartzCore" "-framework Foundation")
     target_compile_definitions(video_core PUBLIC LICHII_METAL_RENDERER)
 elseif (LICHII_METAL_COMPILE_CHECK)
     add_library(video_core_metal_check OBJECT ${METAL_RENDERER_CXX_SOURCES})

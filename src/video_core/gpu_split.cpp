@@ -225,6 +225,12 @@ void GpuSplit::MaybeStart(Core::System& system_) {
         LOG_INFO(HW_GPU, "GPU render follower: unsupported on this renderer or driver");
         ResetLendStats();
         Nx2LendStats::SetEnabled(false);
+        // EDEN_NX2_SPLIT_SOFT_RELEASE=1: unmet acquires wait without a drain or a forced fence
+        // release here too, as with the render follower.
+        const char* const soft = std::getenv("EDEN_NX2_SPLIT_SOFT_RELEASE");
+        soft_release_e = soft != nullptr && soft[0] == '1';
+        soft_releases = 0;
+        LOG_INFO(HW_GPU, "GPU split soft fence releases: {}", soft_release_e ? "on" : "off");
     } else if (render_requested) {
         // EDEN_NX2_RENDER_SPIN_US: how long each side polls before it parks (0 parks at once).
         const char* const spin = std::getenv("EDEN_NX2_RENDER_SPIN_US");
@@ -472,7 +478,8 @@ void GpuSplit::MaybeStart(Core::System& system_) {
         ResetLendStats();
         Nx2LendStats::SetEnabled(false);
     }
-    back_thread = std::jthread([this](std::stop_token stop_token) { BackLoop(stop_token); });
+    back_thread = Common::StartPipelineBuildingThread(
+        [this](std::stop_token stop_token) { BackLoop(stop_token); });
     active = true;
     const char* jit = std::getenv("EDEN_NX2_MME_JIT");
     front_macros = mode == '2' && (jit == nullptr || jit[0] != '0');

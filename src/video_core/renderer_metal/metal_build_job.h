@@ -10,6 +10,7 @@
 #include <mutex>
 #include <utility>
 
+#include "common/large_stack.h"
 #include "common/logging.h"
 
 #ifdef __APPLE__
@@ -76,25 +77,27 @@ public:
         if (claimed.exchange(true, std::memory_order_acq_rel)) {
             return false;
         }
-        {
-            std::scoped_lock lock{mutex};
-            builder_thread = CurrentThreadHandle();
-        }
-        condition.notify_all();
-        try {
-            task(context);
-        } catch (const std::exception& exception) {
-            LOG_ERROR(Render_Metal, "Metal: pipeline build failed: {}", exception.what());
-        } catch (...) {
-            LOG_ERROR(Render_Metal, "Metal: pipeline build failed with an unknown exception");
-        }
-        task = {};
-        {
-            std::scoped_lock lock{mutex};
-            builder_thread = nullptr;
-            done.store(true, std::memory_order_release);
-        }
-        condition.notify_all();
+        Common::RunOnLargeStack([&] {
+            {
+                std::scoped_lock lock{mutex};
+                builder_thread = CurrentThreadHandle();
+            }
+            condition.notify_all();
+            try {
+                task(context);
+            } catch (const std::exception& exception) {
+                LOG_ERROR(Render_Metal, "Metal: pipeline build failed: {}", exception.what());
+            } catch (...) {
+                LOG_ERROR(Render_Metal, "Metal: pipeline build failed with an unknown exception");
+            }
+            task = {};
+            {
+                std::scoped_lock lock{mutex};
+                builder_thread = nullptr;
+                done.store(true, std::memory_order_release);
+            }
+            condition.notify_all();
+        });
         return true;
     }
 

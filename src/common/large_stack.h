@@ -12,9 +12,8 @@
 #include <type_traits>
 #include <utility>
 
-#if defined(_WIN32)
 #include <thread>
-#else
+#if !defined(_WIN32)
 #include <pthread.h>
 #endif
 
@@ -158,6 +157,23 @@ template <typename Fn>
     static_cast<void>(state.release());
     result.active = true;
     return result;
+#endif
+}
+
+/// A thread that may build a pipeline itself. macOS gives std::jthread 512 KiB, which translating
+/// one overflows, and no way to ask for more; elsewhere the default is enough.
+#if defined(__APPLE__)
+using PipelineBuildingThread = LargeStackThread;
+#else
+using PipelineBuildingThread = std::jthread;
+#endif
+
+template <typename Fn>
+[[nodiscard]] PipelineBuildingThread StartPipelineBuildingThread(Fn&& fn) {
+#if defined(__APPLE__)
+    return StartThreadWithStack(DefaultLargeStackSize, std::forward<Fn>(fn));
+#else
+    return std::jthread(std::forward<Fn>(fn));
 #endif
 }
 

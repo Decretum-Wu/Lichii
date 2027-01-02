@@ -24,6 +24,7 @@
 #include "common/alignment.h"
 #include "common/cityhash.h"
 #include "common/logging.h"
+#include "video_core/buffer_cache/buffer_cache.h"
 #include "video_core/renderer_metal/metal_host_shims.h"
 #include "common/scope_exit.h"
 #include "common/settings.h"
@@ -8964,6 +8965,10 @@ void RasterizerMetal::SignalReference() {
 
 void RasterizerMetal::ReleaseFences(bool force) {
     fence_manager.WaitPendingFences(force);
+}
+
+void RasterizerMetal::KickPendingFences() {
+    fence_manager.KickPendingFences();
 }
 
 void RasterizerMetal::FlushAndInvalidateRegion(DAddr addr, u64 size,

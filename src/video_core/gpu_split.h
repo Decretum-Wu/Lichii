@@ -19,6 +19,7 @@
 #include <unordered_map>
 #include <utility>
 
+#include "common/large_stack.h"
 #include "common/common_types.h"
 #include "common/container/unordered_map.h"
 #include "common/spin_recursive_mutex.h"
@@ -2284,7 +2285,7 @@ private:
     /// it equals published_local, the back waits for the words the front holds (Commit). Port of
     /// the publish part of 62db242b34 (jpkto, PR #805).
     alignas(128) std::atomic<u64> back_idle_at{~u64{0}};
-    std::jthread back_thread;
+    Common::PipelineBuildingThread back_thread;
 };
 
 } // namespace VideoCommon

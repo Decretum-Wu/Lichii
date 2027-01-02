@@ -13,6 +13,7 @@
 #include <thread>
 #include <variant>
 
+#include "common/large_stack.h"
 #include "common/bounded_threadsafe_queue.h"
 #include "common/polyfill_thread.h"
 #include "video_core/dma_pusher.h"
@@ -151,7 +152,7 @@ private:
     Core::System& system;
     VideoCore::RasterizerInterface* rasterizer = nullptr;
     SynchState state;
-    std::jthread thread;
+    Common::PipelineBuildingThread thread;
 };
 
 } // namespace VideoCommon::GPUThread

@@ -23,7 +23,6 @@
 #include <pthread.h>
 
 #import <Metal/Metal.h>
-#import <MetalFX/MetalFX.h>
 #import <QuartzCore/CAMetalLayer.h>
 #include <fmt/format.h>
 
@@ -40,6 +39,7 @@
 #include "video_core/nx2_perf.h"
 #ifdef HAS_RESHADE
 #endif
+#include "video_core/post_processing/fx_chain.h"
 #include "video_core/renderer_metal/metal_bridge.h"
 #include "video_core/renderer_metal/metal_coverage.h"
 #include "video_core/renderer_metal/metal_device.h"
@@ -114,246 +114,6 @@ fragment float4 present_fragment(PresentOut in [[stage_in]], texture2d<float> sr
     return src.sample(smp, in.uv);
 }
 )";
-
-/// MetalFX spatial upscaling of the first layer (the MetalFxSpatial scaling filter), on the
-/// renderer's own textures and command buffer.
-class SpatialUpscaler {
-public:
-    /// The upscaled picture (output_width x output_height, the drawable's format), or nullptr
-    /// when MetalFX can't run (the layer is presented as it is). When `direct_target` is
-    /// compatible with MetalFX's output requirements, encodes directly into it and sets
-    /// `wrote_direct`.
-    TextureHandle Upscale(const Device& device, Scheduler& scheduler, TextureHandle source,
-                          const std::array<s32, 4>& source_rect, u32 output_width,
-                          u32 output_height, TextureHandle direct_target = nullptr,
-                          bool* wrote_direct = nullptr) {
-        if (wrote_direct != nullptr) {
-            *wrote_direct = false;
-        }
-        if (device_unsupported || source == nullptr || output_width == 0 || output_height == 0) {
-            return nullptr;
-        }
-        if (@available(iOS 16.0, macOS 13.0, *)) {
-            const u32 input_width = static_cast<u32>(std::abs(source_rect[2] - source_rect[0]));
-            const u32 input_height = static_cast<u32>(std::abs(source_rect[3] - source_rect[1]));
-            // MetalFX spatial only upscales strictly larger outputs; 1:1, downscales and tiny
-            // transient crops fall back for the frame without disabling future frames.
-            if (input_width == 0 || input_height == 0 || output_width <= input_width ||
-                output_height <= input_height) {
-                return nullptr;
-            }
-            const id<MTLTexture> src_tex = AsTexture(source);
-            if (src_tex == nil) {
-                return nullptr;
-            }
-            const MTLPixelFormat src_format = src_tex.pixelFormat;
-            const MTLPixelFormat format = SupportedInputFormat(src_format);
-            if (format == MTLPixelFormatInvalid) {
-                return nullptr;
-            }
-            if (scaler == nil || input_width != in_width || input_height != in_height ||
-                output_width != out_width || output_height != out_height ||
-                format != in_format) {
-                if (!Prepare(device, scheduler, format, input_width, input_height, output_width,
-                             output_height)) {
-                    return nullptr;
-                }
-            }
-            id<MTLFXSpatialScaler> spatial = scaler;
-            const bool can_use_src_directly =
-                format == src_format && source_rect[0] == 0 && source_rect[1] == 0 &&
-                source_rect[2] == static_cast<s32>(input_width) &&
-                source_rect[3] == static_cast<s32>(input_height) &&
-                src_tex.width == input_width && src_tex.height == input_height &&
-                src_tex.storageMode == MTLStorageModePrivate &&
-                (src_tex.usage & spatial.colorTextureUsage) == spatial.colorTextureUsage;
-            id<MTLTexture> color_input = src_tex;
-            if (!can_use_src_directly) {
-                if (!EnsureInputTexture(device, scheduler, format, input_width, input_height,
-                                        spatial.colorTextureUsage)) {
-                    return nullptr;
-                }
-                // The crop (with its flips) into an input of exactly its size.
-                const bool copied = scheduler.Blit(BlitPass{
-                    .src = source,
-                    .src_rect = source_rect,
-                    .dst = {.texture = (__bridge void*)input},
-                    .dst_format = static_cast<u32>(format),
-                    .dst_rect = {0, 0, static_cast<s32>(input_width),
-                                 static_cast<s32>(input_height)},
-                    .dst_width = input_width,
-                    .dst_height = input_height,
-                    .linear = format != src_format,
-                    .keep_dst = false,
-                });
-                if (!copied) {
-                    return nullptr;
-                }
-                color_input = input;
-            }
-            id<MTLTexture> dst_tex = direct_target != nullptr ? AsTexture(direct_target) : nil;
-            const bool can_write_direct =
-                dst_tex != nil && dst_tex != color_input && dst_tex.width == output_width &&
-                dst_tex.height == output_height &&
-                dst_tex.pixelFormat == static_cast<MTLPixelFormat>(DrawableFormat()) &&
-                dst_tex.storageMode == MTLStorageModePrivate &&
-                (dst_tex.usage & spatial.outputTextureUsage) == spatial.outputTextureUsage;
-            if (!can_write_direct &&
-                !EnsureOutputTexture(device, scheduler, output_width, output_height,
-                                     spatial.outputTextureUsage)) {
-                return nullptr;
-            }
-            const id<MTLCommandBuffer> command_buffer =
-                (__bridge id<MTLCommandBuffer>)scheduler.CommandBuffer();
-            if (command_buffer == nil) {
-                return nullptr;
-            }
-            id<MTLTexture> color_output = can_write_direct ? dst_tex : output;
-            spatial.colorTexture = color_input;
-            spatial.outputTexture = color_output;
-            spatial.inputContentWidth = input_width;
-            spatial.inputContentHeight = input_height;
-            @try {
-                [spatial encodeToCommandBuffer:command_buffer];
-            } @catch (NSException* exception) {
-                const char* const reason = exception.reason.UTF8String;
-                LOG_WARNING(Render_Metal, "MetalFX spatial: encoding raised: {}",
-                            reason != nullptr ? reason : "no reason");
-                scaler = nil;
-                return nullptr;
-            }
-            if (can_write_direct && wrote_direct != nullptr) {
-                *wrote_direct = true;
-            }
-            return (__bridge void*)color_output;
-        }
-        device_unsupported = true;
-        return nullptr;
-    }
-
-private:
-    static MTLPixelFormat SupportedInputFormat(MTLPixelFormat format) noexcept {
-        switch (format) {
-        case MTLPixelFormatRGBA8Unorm:
-        case MTLPixelFormatRGBA8Unorm_sRGB:
-        case MTLPixelFormatBGRA8Unorm:
-        case MTLPixelFormatBGRA8Unorm_sRGB:
-        case MTLPixelFormatRGB10A2Unorm:
-        case MTLPixelFormatRGBA16Float:
-        case MTLPixelFormatRG11B10Float:
-            return format;
-        default:
-            // Any other displayable format blits cleanly into RGBA16Float for MetalFX.
-            return format != MTLPixelFormatInvalid ? MTLPixelFormatRGBA16Float
-                                                   : MTLPixelFormatInvalid;
-        }
-    }
-
-    static id<MTLTexture> MakePrivateTexture(const Device& device, u32 width, u32 height,
-                                             MTLPixelFormat texture_format,
-                                             MTLTextureUsage usage) {
-        MTLTextureDescriptor* texture =
-            [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:texture_format
-                                                               width:width
-                                                              height:height
-                                                           mipmapped:NO];
-        texture.storageMode = MTLStorageModePrivate;
-        texture.usage = usage;
-        return [device.GetDevice() newTextureWithDescriptor:texture];
-    }
-
-    bool EnsureInputTexture(const Device& device, Scheduler& scheduler, MTLPixelFormat format,
-                            u32 input_width, u32 input_height, MTLTextureUsage scaler_usage) {
-        if (input != nil && input.width == input_width && input.height == input_height &&
-            input.pixelFormat == format) {
-            return true;
-        }
-        if (input != nil) {
-            scheduler.Finish();
-        }
-        input = MakePrivateTexture(device, input_width, input_height, format,
-                                   scaler_usage | MTLTextureUsageRenderTarget |
-                                       MTLTextureUsageShaderRead);
-        return input != nil;
-    }
-
-    bool EnsureOutputTexture(const Device& device, Scheduler& scheduler, u32 output_width,
-                             u32 output_height, MTLTextureUsage scaler_usage) {
-        const MTLPixelFormat out_fmt = static_cast<MTLPixelFormat>(DrawableFormat());
-        if (output != nil && output.width == output_width && output.height == output_height &&
-            output.pixelFormat == out_fmt) {
-            return true;
-        }
-        if (output != nil) {
-            scheduler.Finish();
-        }
-        output = MakePrivateTexture(device, output_width, output_height, out_fmt,
-                                    scaler_usage | MTLTextureUsageShaderRead);
-        return output != nil;
-    }
-
-    bool Prepare(const Device& device, Scheduler& scheduler, MTLPixelFormat format,
-                 u32 input_width, u32 input_height, u32 output_width,
-                 u32 output_height) API_AVAILABLE(ios(16.0), macos(13.0)) {
-        if (![MTLFXSpatialScalerDescriptor supportsDevice:device.GetDevice()]) {
-            LOG_WARNING(Render_Metal, "MetalFX spatial: not supported on this GPU");
-            device_unsupported = true;
-            return false;
-        }
-        if (input != nil || output != nil) {
-            scheduler.Finish();
-            input = nil;
-            output = nil;
-        }
-        MTLFXSpatialScalerDescriptor* descriptor = [[MTLFXSpatialScalerDescriptor alloc] init];
-        descriptor.inputWidth = input_width;
-        descriptor.inputHeight = input_height;
-        descriptor.outputWidth = output_width;
-        descriptor.outputHeight = output_height;
-        descriptor.colorTextureFormat = format;
-        descriptor.outputTextureFormat = static_cast<MTLPixelFormat>(DrawableFormat());
-        // The present chain is in display (gamma) space.
-        descriptor.colorProcessingMode = MTLFXSpatialScalerColorProcessingModePerceptual;
-        id<MTLFXSpatialScaler> spatial = nil;
-        @try {
-            spatial = [descriptor newSpatialScalerWithDevice:device.GetDevice()];
-        } @catch (NSException* exception) {
-            const char* const reason = exception.reason.UTF8String;
-            LOG_WARNING(Render_Metal, "MetalFX spatial: creating scaler {}x{} -> {}x{} raised: {}",
-                        input_width, input_height, output_width, output_height,
-                        reason != nullptr ? reason : "no reason");
-            spatial = nil;
-        }
-        if (spatial == nil) {
-            if (warned_sizes < 8) {
-                ++warned_sizes;
-                LOG_WARNING(Render_Metal, "MetalFX spatial: no scaler for {}x{} -> {}x{}",
-                            input_width, input_height, output_width, output_height);
-            }
-            return false;
-        }
-        scaler = spatial;
-        in_width = input_width;
-        in_height = input_height;
-        out_width = output_width;
-        out_height = output_height;
-        in_format = format;
-        LOG_INFO(Render_Metal, "MetalFX spatial: {}x{} -> {}x{}", input_width, input_height,
-                 output_width, output_height);
-        return true;
-    }
-
-    id scaler = nil;
-    id<MTLTexture> input = nil;
-    id<MTLTexture> output = nil;
-    u32 in_width{};
-    u32 in_height{};
-    u32 out_width{};
-    u32 out_height{};
-    u32 warned_sizes{};
-    MTLPixelFormat in_format{MTLPixelFormatInvalid};
-    bool device_unsupported{};
-};
 
 /// Host code addresses as "image+offset" (the offsets symbolicate against the image's dSYM).
 std::string DescribeFrames(void* const* frames, int count) {
@@ -505,7 +265,6 @@ struct RendererMetal::Impl {
         Service::android::PixelFormat format{};
     };
     std::vector<MemoryLayer> memory_layers;
-    SpatialUpscaler spatial;
     PresentPasses present{device, scheduler};
 #ifdef HAS_RESHADE
     PostProcess post_process{device, scheduler};
@@ -740,32 +499,7 @@ bool RendererMetal::Impl::DrawLayers(std::span<const Tegra::FramebufferConfig> f
         }
         const s32 src_width = std::abs(src_rect[2] - src_rect[0]);
         const s32 src_height = std::abs(src_rect[3] - src_rect[1]);
-        bool spatial_upscaled = false;
-        if (!drawn && apply_filters && !already_upscaled && !is_applet &&
-            filter == Settings::ScalingFilter::MetalFxSpatial) {
-            const u32 out_width = screen.right - screen.left;
-            const u32 out_height = screen.bottom - screen.top;
-            const bool full_target = target.texture != nullptr && target.level == 0 &&
-                                     target.slice == 0 && target.depth_plane == 0 &&
-                                     target_format == DrawableFormat() && screen.left == 0 &&
-                                     screen.top == 0 && out_width == layout.width &&
-                                     out_height == layout.height;
-            bool wrote_direct = false;
-            if (TextureHandle upscaled =
-                    spatial.Upscale(device, scheduler, texture, src_rect, out_width, out_height,
-                                    full_target ? target.texture : nullptr, &wrote_direct)) {
-                if (wrote_direct) {
-                    drawn = true;
-                    continue;
-                }
-                texture = upscaled;
-                src_rect = {0, 0, static_cast<s32>(out_width),
-                            static_cast<s32>(out_height)};
-                linear = false;
-                spatial_upscaled = true;
-            }
-        }
-        if (passes_enabled && !spatial_upscaled && PresentPasses::HasWindowShader(filter) &&
+        if (passes_enabled && PresentPasses::HasWindowShader(filter) &&
             present.DrawWindow(
                 passes_source, filter, target, target_format,
                 {layout.width, layout.height},
@@ -974,15 +708,9 @@ bool RendererMetal::Impl::SubmitAsyncPresent(
     const size_t slot_idx = next_async_slot;
     next_async_slot = (next_async_slot + 1) % AsyncPresentSlots;
     {
-        const auto wait_start = std::chrono::steady_clock::now();
         std::unique_lock lock{async_sync->mutex};
         if (async_sync->slot_busy[slot_idx]) {
             async_sync->free_cv.wait(lock, [&] { return !async_sync->slot_busy[slot_idx]; });
-            const u64 waited = static_cast<u64>(
-                std::chrono::duration_cast<std::chrono::nanoseconds>(
-                    std::chrono::steady_clock::now() - wait_start)
-                    .count());
-            VideoCommon::SplitStats::AddPresentBlock(waited);
         }
     }
     AsyncSlot& slot = async_slots[slot_idx];
@@ -1103,7 +831,6 @@ void RendererMetal::Composite(std::span<const Tegra::FramebufferConfig> framebuf
                     std::chrono::duration_cast<std::chrono::nanoseconds>(
                         std::chrono::steady_clock::now() - drawable_start)
                         .count());
-                VideoCommon::SplitStats::AddPresentBlock(waited);
                 impl->NoteDrawableWait(waited);
             }
             if (drawable != nil) {
@@ -1269,12 +996,6 @@ void RendererMetal::Composite(std::span<const Tegra::FramebufferConfig> framebuf
         }
         if (!pacing.empty()) {
             LOG_INFO(Render_Metal, "Metal pacing: {}", pacing);
-        }
-        if (const auto memo = impl->rasterizer.TakeBindMemoCounts(); memo.hits + memo.misses != 0) {
-            LOG_INFO(Render_Metal,
-                     "Metal binding memo: {} bindings from the memo, {} resolved ({} draws or "
-                     "dispatches resolved all again)",
-                     memo.hits, memo.misses, memo.full_resolves);
         }
         if (const u64 draw_flushes = impl->rasterizer.TakeDrawFlushes(); draw_flushes != 0) {
             LOG_INFO(Render_Metal, "Metal: {} command buffers committed every so many draws "
