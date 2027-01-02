@@ -4155,7 +4155,7 @@ bool RasterizerMetal::PrepareDraw(GraphicsPipeline& pipeline, bool is_indexed, u
         rt_draw_memo.segment_serial == scheduler.SegmentSerial() &&
         rt_draw_memo.binding_clock == BindingClock() &&
         (cur_rt_written_mask & ~rt_draw_memo.written_mask) == 0 &&
-        texture_cache.TargetsStayPrepared(cur_rt_written_mask);
+        texture_cache.KeepTargetsPrepared(cur_rt_written_mask);
     // A program that picks its viewport can use every scissor, other draws use the first
     // (TextureCache::NextAttachmentlessSize).
     const bool picks_viewport = std::ranges::any_of(programs, [](const StageProgram* program) {

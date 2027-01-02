@@ -4872,7 +4872,7 @@ bool TextureCache<P>::RenderTargetsDirty() const noexcept {
 }
 
 template <class P>
-bool TextureCache<P>::TargetsStayPrepared(u32 written_mask) const noexcept {
+bool TextureCache<P>::KeepTargetsPrepared(u32 written_mask) noexcept {
     if (RenderTargetsDirty() || has_failed_render_target || prepare_log != nullptr ||
         !async_overlap_downloads.empty()) {
         return false;
@@ -4887,11 +4887,17 @@ bool TextureCache<P>::TargetsStayPrepared(u32 written_mask) const noexcept {
             continue;
         }
         const Image& image = slot_images[image_id];
-        const bool written = ((written_mask >> index) & 1) != 0;
         if ((image.flags & (pending | ImageFlagBits::GpuModified)) != ImageFlagBits::GpuModified ||
             image.info.forced_flushed || image.newest_alias_tick > image.modification_tick ||
-            (written && !image.aliased_images.empty()) || image.storage_written_levels != 0) {
+            image.storage_written_levels != 0) {
             return false;
+        }
+    }
+    for (u32 mask = rt_active_mask & written_mask; mask != 0; mask &= mask - 1) {
+        const u32 index = static_cast<u32>(std::countr_zero(mask));
+        const ImageId image_id = index < NUM_RT ? rt_image_id[index] : rt_depth_image_id;
+        if (image_id && image_id != NULL_IMAGE_ID) {
+            MarkModification(slot_images[image_id]);
         }
     }
     return true;
