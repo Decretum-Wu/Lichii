@@ -423,6 +423,21 @@ TEST_CASE("Finished shaders: the older shader stays until the driver's cache is 
     CHECK(session.Find(vertex, after, other).match == Match::Older);
 }
 
+TEST_CASE("Finished shaders: no older shader where the driver would compile it again too",
+          "[video_core][finished]") {
+    const TempDir dir;
+    const Emitted vertex = Vertex();
+    const Emitted before = Fragment();
+    {
+        Session session{dir};
+        session.Store(vertex, before);
+    }
+    Session session{dir};
+    session.store.DriverLostResults();
+    CHECK(session.Find(vertex, before).match == Match::Same);
+    CHECK(session.Find(vertex, Fragment({.other_math = true})).match == Match::None);
+}
+
 TEST_CASE("Finished shaders: an unsafe older shader is never given", "[video_core][finished]") {
     const TempDir dir;
     const Emitted vertex = Vertex();

@@ -81,6 +81,12 @@ public:
 
     [[nodiscard]] static DriverBlobOptions DefaultOptions();
 
+    /// The driver's results are gone, so an older shader would take as long as the new one: Find
+    /// gives none from now on. Call before the first Find.
+    void DriverLostResults() noexcept {
+        older_helps = false;
+    }
+
     /// Compares what is stored with this build's translation of every stage of the pipeline.
     [[nodiscard]] Found Find(const FinishedKey& key, std::span<const FinishedStage> now);
 
@@ -126,6 +132,7 @@ private:
     [[nodiscard]] std::optional<std::vector<u32>> FindModule(u64 hash);
 
     const u64 settings;
+    bool older_helps{true};
     DriverBlobStore blobs;
     mutable std::mutex mutex;
     /// Records moved in this session, which the file may not hold yet

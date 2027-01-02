@@ -166,6 +166,9 @@ FinishedShaders::Found FinishedShaders::Find(const FinishedKey& key,
         same.fetch_add(1, std::memory_order_relaxed);
         return {.match = Match::Same};
     }
+    if (!older_helps) {
+        return {};
+    }
     Found found{.match = Match::Older};
     for (size_t index = 0; index < now.size() && found.match == Match::Older; ++index) {
         const StoredStage& stage = record->stages[index];

@@ -1828,6 +1828,7 @@ void PipelineCache::LoadDiskResources(u64 title_id, std::stop_token stop_loading
         vulkan_pipeline_cache =
             LoadVulkanPipelineCache(vulkan_pipeline_cache_filename, CACHE_VERSION);
         if (!vulkan_pipeline_cache_restored) {
+            pipeline_updates->Shaders().DriverLostResults();
             // The precache progress names builds the lost cache held. Dropped before the empty
             // cache is saved, which would make the progress readable again at the next boot.
             std::error_code ec;
