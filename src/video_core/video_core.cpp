@@ -30,6 +30,9 @@
 #include "video_core/nx2_refused_shaders.h"
 #include "video_core/nx2_stutter_trace.h"
 #include "video_core/renderer_base.h"
+#ifdef LICHII_METAL_RENDERER
+#include "video_core/renderer_metal/renderer_metal.h"
+#endif
 #include "video_core/renderer_null/renderer_null.h"
 #include "video_core/renderer_vulkan/renderer_vulkan.h"
 #include "video_core/video_core.h"
@@ -43,6 +46,15 @@ std::unique_ptr<VideoCore::RendererBase> CreateRenderer(Core::System& system, Co
         return std::make_unique<Vulkan::RendererVulkan>(emu_window, device_memory, gpu, std::move(context));
     case Settings::RendererBackend::Null:
         return std::make_unique<Null::RendererNull>(emu_window, gpu, std::move(context));
+    case Settings::RendererBackend::Metal:
+#ifdef LICHII_METAL_RENDERER
+        return std::make_unique<Metal::RendererMetal>(emu_window, device_memory, gpu,
+                                                      std::move(context));
+#else
+        LOG_WARNING(HW_GPU, "This build has no Metal renderer, using Vulkan");
+        return std::make_unique<Vulkan::RendererVulkan>(emu_window, device_memory, gpu,
+                                                        std::move(context));
+#endif
     default:
         return nullptr;
     }

@@ -959,3 +959,103 @@ if (LICHII_ENABLE_VTX_HLE)
     add_dependencies(video_core nvn_translation_epoch vtx_notices)
     target_sources(video_core PRIVATE ${NVN_TRANSLATION_EPOCH_SOURCE})
 endif()
+
+# The native Metal renderer, selectable next to Vulkan on Apple Silicon Macs.
+cmake_dependent_option(ENABLE_METAL "Build the native Metal renderer (experimental)" ON "APPLE;NOT IOS" OFF)
+option(LICHII_METAL_COMPILE_CHECK "Compile the Metal renderer's C++ part without Metal (check)" OFF)
+set(METAL_RENDERER_CXX_SOURCES
+    renderer_metal/metal_buffer_cache.cpp
+    renderer_metal/metal_buffer_cache_base.cpp
+    renderer_metal/metal_coverage.cpp
+    renderer_metal/metal_draw_desc.cpp
+    renderer_metal/metal_fence_manager.cpp
+    renderer_metal/metal_formats.cpp
+    renderer_metal/metal_frame_dump.cpp
+    renderer_metal/metal_geometry.cpp
+    renderer_metal/metal_index_convert.cpp
+    renderer_metal/metal_ocarina.cpp
+    renderer_metal/metal_pipeline_cache.cpp
+    renderer_metal/metal_pipeline_check.cpp
+    renderer_metal/metal_pipeline_files.cpp
+    renderer_metal/metal_pipeline_translate.cpp
+    renderer_metal/metal_post_process.cpp
+    renderer_metal/metal_present.cpp
+    renderer_metal/metal_raster_expand.cpp
+    renderer_metal/metal_raster_patch.cpp
+    renderer_metal/metal_rasterizer.cpp
+    renderer_metal/metal_shader_translate.cpp
+    renderer_metal/metal_staging_buffer_pool.cpp
+    renderer_metal/metal_texture_cache.cpp
+    renderer_metal/metal_texture_cache_base.cpp
+)
+if (ENABLE_METAL OR LICHII_METAL_COMPILE_CHECK)
+    AddJsonPackage(spirv-cross)
+endif()
+if (ENABLE_METAL)
+    set(METAL_RENDERER_SOURCES
+    renderer_metal/metal_archive.mm
+    renderer_metal/metal_device.mm
+    renderer_metal/metal_graphics.mm
+    renderer_metal/metal_object.mm
+    renderer_metal/metal_resources.mm
+    renderer_metal/metal_scheduler.mm
+    renderer_metal/metal_swapchain.mm
+    renderer_metal/renderer_metal.mm
+)
+    target_sources(video_core PRIVATE
+        ${METAL_RENDERER_SOURCES}
+        ${METAL_RENDERER_CXX_SOURCES}
+    renderer_metal/metal_archive.h
+    renderer_metal/metal_bridge.h
+    renderer_metal/metal_buffer_cache.h
+    renderer_metal/metal_build_job.h
+    renderer_metal/metal_condition.h
+    renderer_metal/metal_coverage.h
+    renderer_metal/metal_device.h
+    renderer_metal/metal_draw_desc.h
+    renderer_metal/metal_fence_manager.h
+    renderer_metal/metal_formats.h
+    renderer_metal/metal_frame_dump.h
+    renderer_metal/metal_geometry.h
+    renderer_metal/metal_graphics.h
+    renderer_metal/metal_index_convert.h
+    renderer_metal/metal_indirect.h
+    renderer_metal/metal_mesh_indirect.h
+    renderer_metal/metal_object.h
+    renderer_metal/metal_ocarina.h
+    renderer_metal/metal_pipeline_cache.h
+    renderer_metal/metal_pipeline_files.h
+    renderer_metal/metal_pipeline_translate.h
+    renderer_metal/metal_post_process.h
+    renderer_metal/metal_present.h
+    renderer_metal/metal_raster_expand.h
+    renderer_metal/metal_raster_patch.h
+    renderer_metal/metal_rasterizer.h
+    renderer_metal/metal_recorder.h
+    renderer_metal/metal_resources.h
+    renderer_metal/metal_scheduler.h
+    renderer_metal/metal_shader_translate.h
+    renderer_metal/metal_staging_buffer_pool.h
+    renderer_metal/metal_swapchain.h
+    renderer_metal/metal_switches.h
+    renderer_metal/metal_texture_cache.h
+    renderer_metal/metal_work_policy.h
+    renderer_metal/metal_xfb.h
+    renderer_metal/renderer_metal.h
+)
+    set_source_files_properties(${METAL_RENDERER_SOURCES} PROPERTIES
+        LANGUAGE CXX
+        SKIP_PRECOMPILE_HEADERS ON
+        COMPILE_OPTIONS "-xobjective-c++;-fobjc-arc")
+    target_link_libraries(video_core PRIVATE spirv-cross-msl "-framework Metal"
+                          "-weak_framework MetalFX" "-framework QuartzCore" "-framework Foundation")
+    target_compile_definitions(video_core PUBLIC LICHII_METAL_RENDERER)
+elseif (LICHII_METAL_COMPILE_CHECK)
+    add_library(video_core_metal_check OBJECT ${METAL_RENDERER_CXX_SOURCES})
+    target_link_libraries(video_core_metal_check PRIVATE video_core spirv-cross-msl)
+    if (TARGET reshadefx::reshadefx)
+        target_link_libraries(video_core_metal_check PRIVATE reshadefx::reshadefx)
+    endif()
+    add_dependencies(video_core_metal_check host_shaders)
+    target_include_directories(video_core_metal_check PRIVATE ${HOST_SHADERS_INCLUDE})
+endif()

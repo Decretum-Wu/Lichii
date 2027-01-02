@@ -35,6 +35,7 @@
 #include "video_core/nx2_fast_draw.h"
 #include "video_core/nx2_profile.h"
 #include "video_core/oot_network.h"
+#include "video_core/pipeline_cache_policy.h"
 #include "video_core/shader_cache.h"
 #include "video_core/shader_cache_v2/cache.h"
 #include "video_core/shader_cache_v2/records.h"
@@ -214,6 +215,22 @@ void ShaderCache::ClearAsyncTranslationCallbacks() {
     for (const auto& activity : active) {
         activity->ClearCancelCallback();
     }
+}
+
+u64 VertexAttributeMaskOf(const Shader::Environment& env) {
+    const Shader::Stage stage{env.ShaderStage()};
+    if (stage == Shader::Stage::Task || stage == Shader::Stage::Mesh) {
+        return 0;
+    }
+    if (stage != Shader::Stage::VertexB || !env.IsNativeProgram()) {
+        return ~u64{0};
+    }
+    std::array<std::array<bool, 4>, Tegra::Engines::Maxwell3D::Regs::NumVertexAttributes>
+        input_generic{};
+    for (size_t index = 0; index < input_generic.size(); ++index) {
+        input_generic[index] = env.SPH().vtg.InputGeneric(index);
+    }
+    return VertexAttributeMask(input_generic);
 }
 
 void ShaderCache::InvalidateRegion(VAddr addr, size_t size) {
@@ -930,6 +947,7 @@ std::shared_ptr<const ShaderInfo> ShaderCache::MakeShaderInfo(GenericEnvironment
         info->size_bytes = env.ReadSizeBytes();
     }
     info->has_coverage_mask = env.HasCoverageMask();
+    info->vertex_attribute_mask = VertexAttributeMaskOf(env);
     info->lowered_native = env.LoweredNative();
     if (const auto record = env.TakeProgramRecord(); record && shader_cache_v2) {
         shader_cache_v2->RecordProgram(*record);

@@ -198,7 +198,9 @@ void GpuSplit::MaybeStart(Core::System& system_) {
         }
         return;
     }
-    if (Settings::values.renderer_backend.GetValue() != Settings::RendererBackend::Vulkan) {
+    if (const auto backend = Settings::values.renderer_backend.GetValue();
+        backend != Settings::RendererBackend::Vulkan &&
+        backend != Settings::RendererBackend::Metal) {
         return;
     }
     started_accuracy = accuracy;

@@ -140,6 +140,7 @@ ENUM(VramUsageMode, Conservative, Aggressive);
 enum class RendererBackend : u32 {
     Vulkan = 1,
     Null = 2,
+    Metal = 5,
 };
 template <>
 inline std::vector<std::pair<std::string_view, RendererBackend>>
@@ -147,6 +148,7 @@ EnumMetadata<RendererBackend>::Canonicalizations() {
     return {
         {"Vulkan", RendererBackend::Vulkan},
         {"Null", RendererBackend::Null},
+        {"Metal", RendererBackend::Metal},
     };
 }
 template <>
@@ -159,7 +161,7 @@ inline RendererBackend EnumMetadata<RendererBackend>::GetFirst() {
 }
 template <>
 inline RendererBackend EnumMetadata<RendererBackend>::GetLast() {
-    return RendererBackend::Null;
+    return RendererBackend::Metal;
 }
 ENUM(GpuAccuracy, Low, High);
 ENUM(DmaAccuracy, Default, Unsafe, Safe);

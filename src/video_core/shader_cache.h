@@ -48,9 +48,15 @@ struct ShaderInfo {
     u64 unique_hash{};
     size_t size_bytes{};
     bool has_coverage_mask{};
+    /// Generic inputs a native vertex program reads, two bits each as in
+    /// FixedPipelineState::attribute_types. None for task and mesh programs, all set otherwise.
+    u64 vertex_attribute_mask{~u64{0}};
     /// Lowered code of a native program, reused when its pipelines are built.
     std::shared_ptr<const LoweredNativeCode> lowered_native;
 };
+
+/// ShaderInfo::vertex_attribute_mask of the program in `env` (a runtime or a disk environment).
+[[nodiscard]] u64 VertexAttributeMaskOf(const Shader::Environment& env);
 
 /// A program of the current draw or dispatch, read back from GPU memory for a frame dump.
 struct CapturedProgram {

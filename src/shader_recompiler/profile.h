@@ -143,6 +143,13 @@ struct Profile {
     u64 min_ssbo_alignment{};
     u32 max_user_clip_distances{};
 
+    /// FP32/FP16 adds and multiplies marked NoContraction are written as fma(1, a, b) and
+    /// fma(a, b, -0), rounded once as NoContraction asks. SPIRV-Cross's MSL backend writes a plain
+    /// fma() for them instead of a call to an optnone helper.
+    bool fp_no_contraction_as_fma{};
+    /// Fragment and compute stages drop NoContraction; the position-computing stages keep it.
+    bool fp_contraction_in_fragment_compute{};
+
     bool SupportsSubgroupStage(Stage stage) const {
         return (supported_subgroup_stages & (1u << static_cast<u32>(stage))) != 0;
     }

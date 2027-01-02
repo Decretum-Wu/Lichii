@@ -678,6 +678,8 @@ extern "C" SDL_AppResult SDL_AppInit(void **appstate, int argc, char **argv) {
     state->system.ApplySettings();
 
     switch (Settings::values.renderer_backend.GetValue()) {
+    // The Vulkan window hands the renderer its view's CAMetalLayer on Apple.
+    case Settings::RendererBackend::Metal:
     case Settings::RendererBackend::Vulkan:
         state->emu_window = std::make_unique<EmuWindow_SDL3_VK>(&state->input_subsystem, state->system, lp.fullscreen, lp.display_index);
         break;

@@ -770,6 +770,7 @@ bool GRenderWindow::InitRenderTarget() {
     first_frame = false;
 
     switch (Settings::values.renderer_backend.GetValue()) {
+    case Settings::RendererBackend::Metal:
     case Settings::RendererBackend::Vulkan:
         if (!InitializeVulkan())
             return false;

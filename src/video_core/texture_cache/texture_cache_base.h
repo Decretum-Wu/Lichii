@@ -556,6 +556,10 @@ public:
         return &slot_framebuffers[id];
     }
 
+    [[nodiscard]] bool HasNoRenderTargets() const noexcept {
+        return rt_active_mask == 0;
+    }
+
     [[nodiscard]] u64 RenderTargetsSerial() const noexcept {
         return render_targets_serial;
     }
