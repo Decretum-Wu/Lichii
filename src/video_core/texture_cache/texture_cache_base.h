@@ -1097,7 +1097,7 @@ private:
     /// with, so SweepBufferViews drops those above the limit, BUFFER_VIEW_BATCH or more at a time:
     /// each sweep makes the texture memos resolve again.
     static constexpr size_t BUFFER_VIEW_BATCH = 1024;
-    static constexpr u64 BUFFER_VIEW_IDLE_FRAMES = 8;
+    static constexpr u64 BUFFER_VIEW_IDLE_FRAMES = 32;
     std::deque<ImageViewId> buffer_views;
     size_t buffer_view_limit = 16384;
     u64 image_structure_serial = 0;

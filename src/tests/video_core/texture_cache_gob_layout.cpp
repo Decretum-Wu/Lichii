@@ -5013,11 +5013,15 @@ TEST_CASE("Texture buffers streamed through new addresses don't keep their old v
     }
 }
 
-TEST_CASE("Texture buffer views that every frame reads stay, however many there are",
+TEST_CASE("Texture buffer views that the game keeps reading stay, however many there are",
           "[video_core][texture_cache][buffer_views]") {
     using VideoCommon::ImageViewInOut;
     constexpr u32 count = 40000;
     constexpr GPUVAddr pool = 0x800000;
+    // All of them every frame, or a part that comes back after 20 frames.
+    const u32 period = GENERATE(1u, 20u);
+    const u32 part = count / period;
+    CAPTURE(period);
     Fixture f{0x200000};
     auto& cache = *f.cache;
     f.memory->Map(pool, 0x10000, 0x200000, Tegra::PTEKind::PITCH, true);
@@ -5032,9 +5036,9 @@ TEST_CASE("Texture buffer views that every frame reads stay, however many there 
     }
     cache.FillImageViews(views, false, false);
     const auto first = views;
-    for (u32 frame = 0; frame < 32; ++frame) {
+    for (u32 frame = 0; frame < 100; ++frame) {
         cache.TickFrame();
-        cache.FillImageViews(views, false, false);
+        cache.FillImageViews(std::span{views}.subspan((frame % period) * part, part), false, false);
     }
     CHECK(std::ranges::equal(views, first, {}, &ImageViewInOut::id, &ImageViewInOut::id));
 }
