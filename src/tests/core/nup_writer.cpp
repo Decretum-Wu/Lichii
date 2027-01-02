@@ -601,6 +601,156 @@ TEST_CASE("A NUP add-on package without any folder is still listed",
     CHECK(ListedNupAddOns(bytes, ProgramId) == std::vector<u64>{900});
 }
 
+namespace {
+
+// A package record of a packed NUP, for the layouts that other packers write.
+size_t PackageRecord(const std::string& bytes, u64 title_id, u32 version = 0) {
+    const auto toc = Le(bytes, 8, 8);
+    for (u64 i = 0; i < Le(bytes, toc + 4, 4); ++i) {
+        const auto record = toc + 0x30 + i * 0x40;
+        if (Le(bytes, record, 8) == title_id && Le(bytes, record + 0x14, 4) == version) {
+            return record;
+        }
+    }
+    FAIL("no such package");
+    return 0;
+}
+
+void SealToc(std::string& bytes) {
+    const auto hash =
+        Sha256(std::string_view{bytes}.substr(Le(bytes, 8, 8), Le(bytes, 0x10, 8)));
+    std::copy(hash.begin(), hash.end(), bytes.begin() + 0x18);
+}
+
+std::vector<std::string> DescribedPackages(const std::string& bytes) {
+    return Loader::AppLoader_NUP{std::make_shared<FileSys::VectorVfsFile>(
+                                     std::vector<u8>(bytes.begin(), bytes.end()), "game.nup")}
+        .DescribePackages();
+}
+
+} // namespace
+
+TEST_CASE("Every NUP package is logged with its use, and an add-on goes by its ID",
+          "[nup][nup-content][nup-upgrade]") {
+    constexpr u64 Switch1Application = 0x0100ABCD00010000ULL;
+    constexpr u64 Pack = Switch1Application + 0x1000 + 900;
+    TempDir tmp;
+    const auto root = tmp.path / "dump";
+    Put(root / "base/exefs/main", "main");
+    Put(root / "base/exefs/main.npdm", EditionNpdm(TitleId, true));
+    Put(root / "base/romfs/base.bin", "base");
+    Put(root / "updates/65536/exefs/main", "old");
+    Put(root / "updates/65536/exefs/main.npdm", EditionNpdm(TitleId, true));
+    Put(root / "updates/131072/exefs/main", "new");
+    Put(root / "updates/131072/exefs/main.npdm", EditionNpdm(TitleId, true));
+    Put(root / "dlc/0100ABCD0001112C/0/romfs/a.bin", "300");
+    Put(root / "dlc/0100ABCD00011384/0/romfs/pack.bin", "pack");
+    Put(root / "dlc/0100ABCD00021384/0/romfs/pack.bin", "other");
+    const auto archive = tmp.path / "game.nup";
+    REQUIRE(FileSys::Nup::PackDump(root, archive) == FileSys::Nup::PackResult::Success);
+    auto bytes = ReadAll(archive);
+    const auto restore = Settings::values.disabled_addons;
+    SCOPE_EXIT {
+        Settings::values.disabled_addons = restore;
+    };
+    const auto line_of = [&](std::string_view package) {
+        std::vector<std::string> found;
+        for (const auto& line : DescribedPackages(bytes)) {
+            if (line.find(package) != std::string::npos) {
+                found.push_back(line);
+            }
+        }
+        REQUIRE(found.size() == 1);
+        return found[0];
+    };
+    const auto ends_with = [&](std::string_view package, std::string_view use) {
+        const auto line = line_of(package);
+        INFO(line);
+        CHECK(line.ends_with(use));
+    };
+
+    SECTION("as packed") {
+        CHECK(DescribedPackages(bytes).size() == 6);
+        ends_with("base 0400ABCD00010000 v0", ": used: the base of the program that boots");
+        ends_with("update 0400ABCD00010000 v65536", ": not used: update v131072 is");
+        ends_with("update 0400ABCD00010000 v131072", ": used: its program boots");
+        ends_with("add-on 0100ABCD0001112C", ": used as add-on 300");
+        ends_with("add-on 0100ABCD00011384 v0, ExeFS: none, RomFS: 1 file(s), 4 bytes, "
+                  "in all: 1 file(s), 4 bytes in [romfs]",
+                  ": used as add-on 900");
+        ends_with("add-on 0100ABCD00021384",
+                  ": not used: it is not an add-on of 0400ABCD00010000");
+        CHECK(ListedNupAddOns(bytes, TitleId) == std::vector<u64>{300, 900});
+    }
+    SECTION("stored under another kind, as nupmngr splits them") {
+        const auto record = PackageRecord(bytes, Pack);
+        for (const char kind : {'\0', '\1', '\3', '\5'}) {
+            bytes[record + 0x18] = kind;
+            SealToc(bytes);
+            CHECK(ListedNupAddOns(bytes, TitleId) == std::vector<u64>{300, 900});
+            const auto line = line_of("0100ABCD00011384");
+            CHECK(line.find(fmt::format("add-on (stored as kind {}) 0100ABCD00011384",
+                                        static_cast<int>(kind))) != std::string::npos);
+        }
+    }
+    SECTION("a package of an unknown kind is no add-on") {
+        bytes[PackageRecord(bytes, TitleId, 65536) + 0x18] = 3;
+        SealToc(bytes);
+        NupContainer container{std::make_shared<FileSys::VectorVfsFile>(
+            std::vector<u8>(bytes.begin(), bytes.end()), "game.nup")};
+        CHECK(container.GetStatus() != Loader::ResultStatus::Success);
+        CHECK(DescribedPackages(bytes).empty());
+    }
+    SECTION("files beside the RomFS folder") {
+        const auto packed = PackageRecord(bytes, Pack);
+        const auto toc = Le(bytes, 8, 8);
+        const auto romfs = toc + 0x30 + Le(bytes, toc + 4, 4) * 0x40 +
+                           Le(bytes, packed + 0x10, 4) * 0x18;
+        const auto pool = toc + Le(bytes, toc + 0x18, 8);
+        // Names are shared, so the folder gets that of the file next to it.
+        for (const auto& file : RawFiles(bytes)) {
+            if (file.name == "pack.bin") {
+                const auto name = bytes.find("pack.bin", pool) - pool;
+                std::memcpy(bytes.data() + romfs, &name, 4);
+                const u32 length = 8;
+                std::memcpy(bytes.data() + romfs + 4, &length, 4);
+            }
+        }
+        std::fill_n(bytes.begin() + static_cast<std::ptrdiff_t>(packed) + 0x10, 4,
+                    static_cast<char>(0xFF));
+        SealToc(bytes);
+        ends_with("add-on 0100ABCD00011384 v0, ExeFS: none, RomFS: none, "
+                  "in all: 1 file(s), 4 bytes in [pack.bin]",
+                  ": used as add-on 900");
+        CHECK(ListedNupAddOns(bytes, TitleId) == std::vector<u64>{300, 900});
+    }
+    SECTION("under the Switch 2 program's own ID") {
+        bytes[PackageRecord(bytes, Pack) + 7] = 4;
+        SealToc(bytes);
+        ends_with("add-on 0400ABCD00011384", ": used as add-on 900");
+        ends_with("add-on 0100ABCD0001112C",
+                  ": not used: the add-ons under 0400ABCD00010000 come first");
+    }
+    SECTION("the same title ID twice") {
+        const auto record = PackageRecord(bytes, Switch1Application + 0x1000 + 300);
+        std::memcpy(bytes.data() + record, &Pack, sizeof(Pack));
+        SealToc(bytes);
+        const auto lines = DescribedPackages(bytes);
+        CHECK(std::ranges::count_if(lines, [](const std::string& line) {
+                  return line.ends_with("has the same title ID");
+              }) == 1);
+    }
+    SECTION("DLC switched off") {
+        Settings::values.disabled_addons[TitleId] = {"DLC"};
+        ends_with("add-on 0100ABCD00011384", ": not used: DLC is switched off in Add-Ons");
+    }
+    SECTION("the newest update switched off") {
+        Settings::values.disabled_addons[TitleId] = {"Update@131072"};
+        ends_with("v131072", ": not used: switched off in Add-Ons");
+        ends_with("v65536", ": used: its program boots");
+    }
+}
+
 TEST_CASE("Control data names a Switch 2 Edition's upgrade packs", "[file_sys][aoc]") {
     // Animal Crossing: New Horizons - Nintendo Switch 2 Edition 3.0.3 has these bytes at 0x3448.
     std::vector<u8> bytes(sizeof(FileSys::RawNACP));

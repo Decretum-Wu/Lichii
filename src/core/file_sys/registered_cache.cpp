@@ -1840,19 +1840,7 @@ bool ManualContentProvider::AddEntriesFromContainer(VirtualFile file, bool only_
         if (nup.GetStatus() != Loader::ResultStatus::Success) {
             return false;
         }
-        const auto& packages = nup.GetPackages();
-        std::map<u64, std::size_t> newest;
-        for (std::size_t i = 0; i < packages.size(); ++i) {
-            const auto& package = packages[i];
-            if (package.kind != NupContainer::PackageKind::Addon ||
-                (base_program_id && !IsAddOnOf(package.title_id, *base_program_id))) {
-                continue;
-            }
-            const auto [it, inserted] = newest.try_emplace(package.title_id, i);
-            if (!inserted && package.version > packages[it->second].version) {
-                it->second = i;
-            }
-        }
+        const auto newest = nup.FindAddOns(base_program_id);
         for (const auto& [title_id, index] : newest) {
             const auto content = AddLooseAddOn(title_id, nup.GetRomFSDir(index));
             if (observer && observer->entry) {

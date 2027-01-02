@@ -60,8 +60,14 @@ static std::vector<u64> AccumulateAOCTitleIDs(Core::System& system) {
         std::remove_if(
             add_on_content.begin(), add_on_content.end(),
             [&rcu](u64 tid) {
-                return rcu.GetEntry(tid, FileSys::ContentRecordType::Data)->GetStatus() !=
-                       Loader::ResultStatus::Success;
+                const auto status =
+                    rcu.GetEntry(tid, FileSys::ContentRecordType::Data)->GetStatus();
+                if (status == Loader::ResultStatus::Success) {
+                    return false;
+                }
+                LOG_WARNING(Service_AOC, "Add-on {:016X} is left out, it cannot be read: {}", tid,
+                            Loader::GetResultStatusString(status));
+                return true;
             }),
         add_on_content.end());
     return add_on_content;
@@ -88,15 +94,24 @@ static std::vector<u16> ReadUpgradePackIndices(Core::System& system, u64 program
 
 std::vector<u32> IAddOnContentManager::ListCallerAddOns(const ClientProcessId& process_id) {
     const u64 program_id = system.ResolveCallerProgramId(*process_id);
+    const bool dlc_disabled = IsCallerDlcDisabled(system, process_id);
+    const auto ids = dlc_disabled ? std::vector<u64>{}
+                                  : FileSys::GetAddOnContent(program_id, add_on_content);
     std::vector<u32> out;
-    if (!IsCallerDlcDisabled(system, process_id)) {
-        for (const u64 title_id : FileSys::GetAddOnContent(program_id, add_on_content)) {
-            out.push_back(static_cast<u32>(FileSys::GetAOCID(title_id)));
-        }
+    for (const u64 title_id : ids) {
+        out.push_back(static_cast<u32>(FileSys::GetAOCID(title_id)));
     }
     if (auto state = std::pair{program_id, out}; logged_add_ons != state) {
         LOG_INFO(Service_AOC, "{:016X} has {} add-on(s): [{}]", program_id, out.size(),
                  fmt::join(out, ", "));
+        for (const u64 title_id : add_on_content) {
+            if (FileSys::IsAddOnOf(title_id, program_id) &&
+                std::ranges::find(ids, title_id) == ids.end()) {
+                LOG_INFO(Service_AOC, "Add-on {:016X} is not listed: {}", title_id,
+                         dlc_disabled ? "DLC is switched off in Add-Ons"
+                                      : "the add-ons under the program's own ID come first");
+            }
+        }
         for (const u32 pack : ReadUpgradePackIndices(system, program_id)) {
             LOG_INFO(Service_AOC, "Switch 2 Edition upgrade pack (add-on {}) of {:016X}: {}", pack,
                      program_id, std::ranges::find(out, pack) != out.end() ? "present" : "missing");

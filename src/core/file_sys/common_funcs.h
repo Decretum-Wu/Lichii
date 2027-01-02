@@ -84,6 +84,16 @@ constexpr u64 NON_BASE_APPLICATION_TITLE_ID_MASK = 0x1800;
 }
 
 /**
+ * Whether a title ID is an add-on's. Programs and their updates never have this bit set.
+ *
+ * @param title_id The title ID.
+ * @returns Whether the title ID is in an application's add-on range.
+ */
+[[nodiscard]] constexpr bool IsAddOnTitleID(u64 title_id) {
+    return IsApplicationTitleID(title_id) && (title_id & AOC_TITLE_ID_OFFSET) != 0;
+}
+
+/**
  * Whether an add-on belongs to a program's application. A Switch 2 Edition's add-ons can keep the
  * Switch 1 application's ID.
  *

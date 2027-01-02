@@ -151,6 +151,12 @@ std::unique_ptr<FileSys::NACP> BuildNacp(const NupContainer::PackageInfo& base,
     return nacp;
 }
 
+bool IsDlcDisabled(u64 title_id) {
+    const auto& disabled = Settings::values.disabled_addons;
+    const auto it = disabled.find(title_id);
+    return it != disabled.end() && std::ranges::find(it->second, "DLC") != it->second.end();
+}
+
 } // namespace
 
 AppLoader_NUP::AppLoader_NUP(FileSys::VirtualFile file_, std::optional<std::size_t> launch_index)
@@ -304,6 +310,9 @@ AppLoader::LoadResult AppLoader_NUP::Load(Kernel::KProcess& process, Core::Syste
     if (nup->GetStatus() != ResultStatus::Success) {
         return {nup->GetStatus(), {}};
     }
+    for (const auto& line : DescribePackages()) {
+        LOG_INFO(Loader, "{}", line);
+    }
     if (!has_program || secondary_loader == nullptr) {
         return {ResultStatus::ErrorNUPNoBasePackage, {}};
     }
@@ -338,6 +347,69 @@ AppLoader::LoadResult AppLoader_NUP::Load(Kernel::KProcess& process, Core::Syste
     return result;
 }
 
+std::vector<std::string> AppLoader_NUP::DescribePackages() const {
+    if (nup->GetStatus() != ResultStatus::Success) {
+        return {};
+    }
+    const auto& packages = nup->GetPackages();
+    const auto add_ons = nup->FindAddOns(base_title_id);
+    std::vector<u64> add_on_ids;
+    for (const auto& [title_id, index] : add_ons) {
+        add_on_ids.push_back(title_id);
+    }
+    const u64 add_on_base = FileSys::GetAddOnApplicationID(base_title_id, add_on_ids);
+    const auto romfs_update = FindRomFSUpdatePackage();
+
+    const auto use = [&](std::size_t index) -> std::string {
+        const auto& package = packages[index];
+        if (!has_program) {
+            return "not used: no package has a usable ExeFS";
+        }
+        if (package.kind == NupContainer::PackageKind::Addon) {
+            const auto it = add_ons.find(package.title_id);
+            if (it == add_ons.end()) {
+                return fmt::format("not used: it is not an add-on of {:016X}", base_title_id);
+            }
+            if (it->second != index) {
+                return fmt::format("not used: package {} has the same title ID", it->second + 1);
+            }
+            if (FileSys::GetBaseTitleID(package.title_id) != add_on_base) {
+                return fmt::format("not used: the add-ons under {:016X} come first", add_on_base);
+            }
+            if (IsDlcDisabled(base_title_id) ||
+                IsDlcDisabled(FileSys::GetBaseTitleID(base_title_id))) {
+                return "not used: DLC is switched off in Add-Ons";
+            }
+            return fmt::format("used as add-on {}", FileSys::GetAOCID(package.title_id));
+        }
+        if (index == boot_program_package) {
+            return "used: its program boots";
+        }
+        if (package.kind == NupContainer::PackageKind::Base) {
+            return index == boot_base_package ? "used: the base of the program that boots"
+                                              : "not booted: another package's program is";
+        }
+        if (index == romfs_update) {
+            return "used: the update of the program that boots";
+        }
+        if (index == boot_update_package) {
+            return "not used: it updates another program";
+        }
+        if (boot_update_package && package.version <= packages[*boot_update_package].version) {
+            return fmt::format("not used: update v{} is",
+                               packages[*boot_update_package].version);
+        }
+        return "not used: switched off in Add-Ons";
+    };
+
+    std::vector<std::string> lines;
+    for (std::size_t i = 0; i < packages.size(); ++i) {
+        lines.push_back(fmt::format("NUP package {} of {}: {}: {}", i + 1, packages.size(),
+                                    nup->DescribePackage(i), use(i)));
+    }
+    return lines;
+}
+
 void AppLoader_NUP::RegisterContent(FileSys::ManualContentProvider& provider) const {
     const auto& packages = nup->GetPackages();
     const auto addon_count = std::ranges::count(packages, NupContainer::PackageKind::Addon,
@@ -361,9 +433,7 @@ ResultStatus AppLoader_NUP::VerifyIntegrity(
     return nup->VerifyIntegrity(std::move(progress_callback));
 }
 
-ResultStatus AppLoader_NUP::ReadRomFS(FileSys::VirtualFile& out_file) {
-    auto base_romfs =
-        boot_base_package ? nup->GetRomFSDir(*boot_base_package) : FileSys::VirtualDir{};
+std::optional<std::size_t> AppLoader_NUP::FindRomFSUpdatePackage() const {
     auto update_index = boot_update_package;
     if (update_index && boot_base_package && *update_index != boot_program_package) {
         const auto& packages = nup->GetPackages();
@@ -377,6 +447,13 @@ ResultStatus AppLoader_NUP::ReadRomFS(FileSys::VirtualFile& out_file) {
             update_index.reset();
         }
     }
+    return update_index;
+}
+
+ResultStatus AppLoader_NUP::ReadRomFS(FileSys::VirtualFile& out_file) {
+    auto base_romfs =
+        boot_base_package ? nup->GetRomFSDir(*boot_base_package) : FileSys::VirtualDir{};
+    const auto update_index = FindRomFSUpdatePackage();
     const auto update_romfs =
         update_index ? nup->GetRomFSDir(*update_index) : FileSys::VirtualDir{};
     if (base_romfs && update_romfs && *update_index == boot_program_package &&
@@ -401,15 +478,10 @@ ResultStatus AppLoader_NUP::ReadRomFS(FileSys::VirtualFile& out_file) {
             : nup->GetPackageSubdirectory(boot_program_package,
                                           fmt::format("{}/romfs", embedded_program_path));
     auto merged = FileSys::NupContainer::MergeShadowDirs(base_romfs, update_romfs);
-    const auto dlc_disabled = [](u64 id) {
-        const auto& disabled = Settings::values.disabled_addons;
-        const auto it = disabled.find(id);
-        return it != disabled.end() && std::ranges::find(it->second, "DLC") != it->second.end();
-    };
     const auto upgrade_program_id = switch2_program_id.value_or(0);
-    if (upgrade_program_id != 0 && !dlc_disabled(base_title_id) &&
-        !dlc_disabled(upgrade_program_id) &&
-        !dlc_disabled(FileSys::GetBaseTitleID(upgrade_program_id))) {
+    if (upgrade_program_id != 0 && !IsDlcDisabled(base_title_id) &&
+        !IsDlcDisabled(upgrade_program_id) &&
+        !IsDlcDisabled(FileSys::GetBaseTitleID(upgrade_program_id))) {
         if (const auto pack = nup->FindUpgradePack(upgrade_program_id)) {
             merged = FileSys::NupContainer::MergeShadowDirs(merged, nup->GetRomFSDir(*pack));
             LOG_INFO(Loader, "NUP upgrade pack {:016X} included in the program RomFS",
