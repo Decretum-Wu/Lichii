@@ -175,6 +175,13 @@ bool IsVulkan() {
     return Settings::values.renderer_backend.GetValue() == Settings::RendererBackend::Vulkan;
 }
 
+/// The renderers that can dump a frame's passes.
+bool CanCaptureFrames() {
+    const auto backend = Settings::values.renderer_backend.GetValue();
+    return backend == Settings::RendererBackend::Vulkan ||
+           backend == Settings::RendererBackend::Metal;
+}
+
 /// Waits for a future in short slices so a stopping server does not wait out the timeout.
 template <typename T>
 bool WaitReady(const std::atomic<bool>& stop, std::future<T>& future,
@@ -493,8 +500,8 @@ json LogFilter(ToolState& state, const json& params) {
 }
 
 json CaptureFrame(ToolState& state, const json& params) {
-    if (!IsVulkan()) {
-        throw std::runtime_error{"frame capture needs the Vulkan renderer"};
+    if (!CanCaptureFrames()) {
+        throw std::runtime_error{"frame capture needs the Vulkan or Metal renderer"};
     }
     const u64 id = ++state.captures;
     const auto directory = state.dump_directory / fmt::format("capture-{}-{:03}", state.session, id);

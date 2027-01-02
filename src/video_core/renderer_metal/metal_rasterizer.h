@@ -56,6 +56,8 @@ public:
                        const Tegra::DMA::BufferOperand& dst) override;
     bool BufferToImage(const Tegra::DMA::ImageCopy& copy_info, const Tegra::DMA::BufferOperand& src,
                        const Tegra::DMA::ImageOperand& dst) override;
+    bool UsesMaxwellGobLayout(GPUVAddr address, size_t size) override;
+    void MarkNativeLayout(GPUVAddr address, size_t size) override;
 
 private:
     template <bool IS_IMAGE_UPLOAD>
@@ -122,6 +124,9 @@ public:
     VideoCore::RasterizerDownloadArea GetFlushArea(DAddr addr, u64 size) override;
     void PrepareRegionWrite(DAddr addr, u64 size, VideoCommon::CacheType which) override;
     void InnerInvalidation(std::span<const std::pair<DAddr, std::size_t>> sequences) override;
+    void InvalidateInlineData(std::span<const std::pair<DAddr, std::size_t>> sequences) override;
+    void InvalidateConstantBufferData(
+        std::span<const std::pair<DAddr, std::size_t>> sequences) override;
     void OnCacheInvalidations(std::span<const std::pair<DAddr, u64>> ranges) override;
     bool TryCacheInvalidation(DAddr addr, u64 size) override;
     void InvalidateGPUCache() override;
@@ -245,6 +250,10 @@ public:
     }
 
 private:
+    /// The caches' part of the GPU's own writes to guest memory.
+    void InvalidateCachedWrites(std::span<const std::pair<DAddr, std::size_t>> sequences,
+                                bool constant_buffer_data, bool skips_buffers);
+
     /// What a tessellation pipeline's vertex kernel runs over: vertices from `first` or, with an
     /// index_size (2 or 4; 8-bit indices are widened to 4), `count` indices from first_index;
     /// and instances. PrepareDraw finds index_buffer and index_offset.

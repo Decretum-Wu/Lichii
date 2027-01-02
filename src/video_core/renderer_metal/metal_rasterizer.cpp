@@ -371,6 +371,16 @@ bool AccelerateDMA::BufferToImage(const Tegra::DMA::ImageCopy& copy_info,
     return DmaBufferImageCopy<true>(copy_info, buffer_operand, image_operand);
 }
 
+bool AccelerateDMA::UsesMaxwellGobLayout(GPUVAddr address, size_t size) {
+    std::scoped_lock lock{texture_cache.mutex};
+    return texture_cache.UsesMaxwellGobLayoutAt(address, size);
+}
+
+void AccelerateDMA::MarkNativeLayout(GPUVAddr address, size_t size) {
+    std::scoped_lock lock{texture_cache.mutex};
+    texture_cache.MarkNativeOrderAt(address, size);
+}
+
 RasterizerMetal::RasterizerMetal(Tegra::GPU& gpu_,
                                  Tegra::MaxwellDeviceMemoryManager& device_memory_,
                                  const Device& device_, Scheduler& scheduler_)
@@ -4042,6 +4052,8 @@ bool RasterizerMetal::PrepareDraw(GraphicsPipeline& pipeline, bool is_indexed, u
                                   tsc_limit, via_header_index, true};
         }
     }
+    // No delta of what changed since the last draw: every constant buffer is streamed again.
+    buffer_cache.BeginGraphicsUniforms(nullptr);
     buffer_cache.SetUniformBuffersState(pipeline.UniformMasks(use_native_uniforms),
                                         &pipeline.UniformSizes(use_native_uniforms));
     for (size_t s = 0; s < 5; ++s) {
@@ -7708,6 +7720,9 @@ void RasterizerMetal::DispatchCompute() {
         }
     };
 
+    buffer_cache.TakeStrayWrites([this](DAddr device_addr, size_t size) {
+        texture_cache.ForgetBufferContents(device_addr, size);
+    });
     buffer_cache.SetComputeUniformBufferState(info.constant_buffer_mask,
                                               &pipeline->UniformSizes());
     buffer_cache.UnbindComputeStorageBuffers();
@@ -8762,14 +8777,30 @@ void RasterizerMetal::InnerInvalidation(
         RasterizerInterface::InnerInvalidation(sequences);
         return;
     }
-    if (Settings::SkipCpuInnerInvalidation()) {
+    InvalidateCachedWrites(sequences, false, Settings::SkipCpuInnerInvalidation());
+}
+
+void RasterizerMetal::InvalidateInlineData(
+    std::span<const std::pair<DAddr, std::size_t>> sequences) {
+    if (!CachePathsEnabled()) {
+        RasterizerInterface::InvalidateInlineData(sequences);
         return;
     }
-    if (pending_reports_count.load(std::memory_order_relaxed) != 0) {
-        for (const auto& [addr, size] : sequences) {
-            InvalidatePendingReports(addr, size);
-        }
+    InvalidateCachedWrites(sequences, false, false);
+}
+
+void RasterizerMetal::InvalidateConstantBufferData(
+    std::span<const std::pair<DAddr, std::size_t>> sequences) {
+    if (!CachePathsEnabled()) {
+        RasterizerInterface::InvalidateConstantBufferData(sequences);
+        return;
     }
+    InvalidateCachedWrites(sequences, true, Settings::SkipCpuInnerInvalidation());
+}
+
+void RasterizerMetal::InvalidateCachedWrites(
+    std::span<const std::pair<DAddr, std::size_t>> sequences, bool constant_buffer_data,
+    bool skips_buffers) {
     // Each lock once for the batch; the texture and shader caches only where they ever held
     // something (page_filter).
     const auto any = [&](const VideoCommon::PageFilter& filter) {
@@ -8780,16 +8811,41 @@ void RasterizerMetal::InnerInvalidation(
         }
         return false;
     };
+    // Even with skip_cpu_inner_invalidation, as on Vulkan: images engines write in software reach
+    // the texture cache only through here.
     if (any(texture_cache.page_filter)) {
         std::scoped_lock lock{texture_cache.mutex};
         for (const auto& [addr, size] : sequences) {
             texture_cache.WriteMemory(addr, size);
+            if (skips_buffers) {
+                texture_cache.ForgetBufferContents(addr, size);
+            }
+        }
+    }
+    if (skips_buffers) {
+        return;
+    }
+    if (pending_reports_count.load(std::memory_order_relaxed) != 0) {
+        for (const auto& [addr, size] : sequences) {
+            InvalidatePendingReports(addr, size);
+        }
+    }
+    boost::container::small_vector<std::pair<DAddr, std::size_t>, 16> applied;
+    for (const auto& range : sequences) {
+        if (!constant_buffer_data ||
+            buffer_cache.ConstantDataReachesBuffers(range.first, range.second)) {
+            applied.push_back(range);
         }
     }
     {
         std::scoped_lock lock{buffer_cache.mutex};
+        if (!applied.empty()) {
+            buffer_cache.ClaimCpuWrites(applied);
+            for (const auto& [addr, size] : applied) {
+                buffer_cache.WriteMemory(addr, size, true, true);
+            }
+        }
         for (const auto& [addr, size] : sequences) {
-            buffer_cache.WriteMemory(addr, size);
             InvalidateConvertedIndicesAddr(addr, size);
         }
     }
