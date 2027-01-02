@@ -539,7 +539,10 @@ public:
     ///                          gets a framebuffer cut to them (AttachmentlessRenderArea,
     ///                          NextAttachmentlessSize); 0, for a clear or anything that is not a
     ///                          bounded draw, needs the full surface clip.
-    void UpdateRenderTargets(bool is_clear, u32 clear_layers = 1, u32 bounding_scissors = 0);
+    /// `written_mask`: the targets this draw writes (bit NUM_RT: depth). Only those count as modified,
+    /// so an image aliasing one that is only tested needs no copy.
+    void UpdateRenderTargets(bool is_clear, u32 clear_layers = 1, u32 bounding_scissors = 0,
+                             u32 written_mask = ~0U);
 
     /// Find a framebuffer with the currently bound render targets
     /// UpdateRenderTargets should be called before this
@@ -995,7 +998,8 @@ private:
     void DropImageView(ImageViewId image_view_id);
 
     /// One pass of UpdateRenderTargets.
-    void PrepareRenderTargets(bool is_clear, u32 clear_layers, u32 bounding_scissors);
+    void PrepareRenderTargets(bool is_clear, u32 clear_layers, u32 bounding_scissors,
+                              u32 written_mask);
 
     /// Drops and binds again every render target whose host view creation failed.
     void RetryFailedRenderTargets();

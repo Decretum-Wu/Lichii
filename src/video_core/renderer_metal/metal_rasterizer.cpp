@@ -4184,7 +4184,7 @@ bool RasterizerMetal::PrepareDraw(GraphicsPipeline& pipeline, bool is_indexed, u
     if (skipped_rt_update) {
         pre_fb = rt_draw_memo.fb;
     } else {
-        texture_cache.UpdateRenderTargets(false, 1, bounding_scissors);
+        texture_cache.UpdateRenderTargets(false, 1, bounding_scissors, cur_rt_written_mask);
         const bool no_rt = texture_cache.HasNoRenderTargets();
         pre_fb = texture_cache.GetFramebuffer();
         if (!no_rt && pre_fb != nullptr) {
@@ -4238,7 +4238,7 @@ bool RasterizerMetal::PrepareDraw(GraphicsPipeline& pipeline, bool is_indexed, u
         rt_reupdated = true;
         rt_draw_memo.valid = false;
         ResolveStageBindings(false, has_storage_images, views, sampler_handles, samplers);
-        texture_cache.UpdateRenderTargets(false, 1, bounding_scissors);
+        texture_cache.UpdateRenderTargets(false, 1, bounding_scissors, cur_rt_written_mask);
         pre_fb = texture_cache.GetFramebuffer();
         if (pre_fb != nullptr) {
             pre_targets_storage = build_targets(*pre_fb);

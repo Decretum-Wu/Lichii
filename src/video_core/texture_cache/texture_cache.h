@@ -3125,15 +3125,17 @@ bool TextureCache<P>::RescaleRenderTargets() {
 }
 
 template <class P>
-void TextureCache<P>::UpdateRenderTargets(bool is_clear, u32 clear_layers, u32 bounding_scissors) {
+void TextureCache<P>::UpdateRenderTargets(bool is_clear, u32 clear_layers, u32 bounding_scissors,
+                                          u32 written_mask) {
     do {
         alias_refused_scale = false;
-        PrepareRenderTargets(is_clear, clear_layers, bounding_scissors);
+        PrepareRenderTargets(is_clear, clear_layers, bounding_scissors, written_mask);
     } while (alias_refused_scale);
 }
 
 template <class P>
-void TextureCache<P>::PrepareRenderTargets(bool is_clear, u32 clear_layers, u32 bounding_scissors) {
+void TextureCache<P>::PrepareRenderTargets(bool is_clear, u32 clear_layers, u32 bounding_scissors,
+                                           u32 written_mask) {
     VideoCommon::GpuSplit::RenderOwned("TextureCache::UpdateRenderTargets");
     using namespace VideoCommon::Dirty;
     struct ClearingScope {
@@ -3147,6 +3149,7 @@ void TextureCache<P>::PrepareRenderTargets(bool is_clear, u32 clear_layers, u32 
     clearing_render_targets = is_clear;
     drawing_render_targets = !is_clear;
     clear_layer_count = clear_layers;
+    const auto writes = [written_mask](size_t index) { return ((written_mask >> index) & 1) != 0; };
     auto& flags = maxwell3d->dirty.flags;
     const s32 rt_layer_override =
         (!is_clear && maxwell3d->regs.rt_layer.control ==
@@ -3189,25 +3192,25 @@ void TextureCache<P>::PrepareRenderTargets(bool is_clear, u32 clear_layers, u32 
                 if ((image.flags & rt_fast_mask) == ImageFlagBits::GpuModified &&
                     !image.info.forced_flushed && image.aliased_images.empty() &&
                     image.overlapping_images.empty() && image.first_written_frame != 0 &&
-                    image.storage_written_levels == 0) [[likely]] {
+                    image.storage_written_levels == 0 && writes(index)) [[likely]] {
                     image.modification_tick = ++modification_tick;
                     if (image.last_lru_tick != frame_tick) [[unlikely]] {
                         image.last_lru_tick = frame_tick;
                         lru_cache.Touch(image.lru_index, frame_tick);
                     }
                 } else {
-                    PrepareImage(image_id, true, false);
+                    PrepareImage(image_id, writes(index), false);
                 }
             }
             return;
         }
         for (size_t index = 0; index < NUM_RT; ++index) {
             ImageViewId& color_buffer_id = render_targets.color_buffer_ids[index];
-            PrepareImageView(color_buffer_id, true,
+            PrepareImageView(color_buffer_id, writes(index),
                              is_clear && IsFullClear(color_buffer_id, static_cast<u32>(index)));
         }
         const ImageViewId depth_buffer_id = render_targets.depth_buffer_id;
-        PrepareImageView(depth_buffer_id, true,
+        PrepareImageView(depth_buffer_id, writes(NUM_RT),
                          is_clear && IsFullClear(depth_buffer_id, ClearDepthSlot));
         if (is_clear) {
             NoteClearedWhole();
@@ -3225,12 +3228,12 @@ void TextureCache<P>::PrepareRenderTargets(bool is_clear, u32 clear_layers, u32 
 
     for (size_t index = 0; index < NUM_RT; ++index) {
         ImageViewId& color_buffer_id = render_targets.color_buffer_ids[index];
-        PrepareImageView(color_buffer_id, true,
+        PrepareImageView(color_buffer_id, writes(index),
                          is_clear && IsFullClear(color_buffer_id, static_cast<u32>(index)));
     }
     const ImageViewId depth_buffer_id = render_targets.depth_buffer_id;
 
-    PrepareImageView(depth_buffer_id, true,
+    PrepareImageView(depth_buffer_id, writes(NUM_RT),
                      is_clear && IsFullClear(depth_buffer_id, ClearDepthSlot));
     if (is_clear) {
         NoteClearedWhole();
@@ -4887,7 +4890,9 @@ bool TextureCache<P>::KeepTargetsPrepared(u32 written_mask) noexcept {
             continue;
         }
         const Image& image = slot_images[image_id];
-        if ((image.flags & (pending | ImageFlagBits::GpuModified)) != ImageFlagBits::GpuModified ||
+        const bool written = ((written_mask >> index) & 1) != 0;
+        if (True(image.flags & pending) ||
+            (written && False(image.flags & ImageFlagBits::GpuModified)) ||
             image.info.forced_flushed || image.newest_alias_tick > image.modification_tick ||
             image.storage_written_levels != 0) {
             return false;
