@@ -14,6 +14,7 @@
 
 #include "common/alignment.h"
 #include "common/assert.h"
+#include "common/cityhash.h"
 #include "common/logging.h"
 #include "core/core.h"
 #include "core/hle/kernel/k_page_table.h"
@@ -1650,12 +1651,34 @@ u8* MemoryManager::GetSpan(const GPUVAddr src_addr, const std::size_t size) {
     return nullptr;
 }
 
+namespace {
+/// Whether two copies to the same surface can have written the same bytes.
+bool MayShareLines(const MemoryManager::BlockLinearWrite& a,
+                   const MemoryManager::BlockLinearWrite& b) {
+    if (a.address != b.address) {
+        return false;
+    }
+    if (a.bytes_per_pixel != b.bytes_per_pixel || a.width != b.width || a.height != b.height) {
+        return true;
+    }
+    if (u64{a.origin_x} + a.extent_x <= b.origin_x || u64{b.origin_x} + b.extent_x <= a.origin_x) {
+        return false;
+    }
+    // Lines past the bottom of a slice go on in the next one.
+    if (u64{a.origin_y} + a.extent_y > a.height || u64{b.origin_y} + b.extent_y > b.height) {
+        return true;
+    }
+    return a.origin_z == b.origin_z && u64{a.origin_y} + a.extent_y > b.origin_y &&
+           u64{b.origin_y} + b.extent_y > a.origin_y;
+}
+} // Anonymous namespace
+
 void MemoryManager::AwaitGobOrder(u64 program_id) {
     std::scoped_lock lock{gob_order_mutex};
     if (gob_order_state.load(std::memory_order_relaxed) != GobOrderState::Assumed) {
         return;
     }
-    gob_order_program = program_id;
+    gob_order_program.store(program_id, std::memory_order_relaxed);
     gob_order_state.store(GobOrderState::Awaited, std::memory_order_release);
 }
 
@@ -1671,9 +1694,13 @@ void MemoryManager::NoteNativeGobWrite(const BlockLinearWrite& write) {
             return;
         }
         if (state == GobOrderState::Awaited) {
+            const u64 bytes = u64{write.extent_x} * write.bytes_per_pixel * write.extent_y;
+            native_gob_write_bytes -=
+                bytes * std::erase_if(native_gob_writes, [&write](const NotedWrite& earlier) {
+                    return earlier.write == write;
+                });
             // Bounds what SettleGobOrder holds at once.
             constexpr u64 MaxNotedBytes = 256ULL << 20;
-            const u64 bytes = u64{write.extent_x} * write.bytes_per_pixel * write.extent_y;
             if (native_gob_write_bytes + bytes > MaxNotedBytes) {
                 LOG_WARNING(HW_GPU,
                             "Too many copies before the first texture header: if it asks for the "
@@ -1681,14 +1708,25 @@ void MemoryManager::NoteNativeGobWrite(const BlockLinearWrite& write) {
                             bytes, write.address);
                 return;
             }
+            const auto hash_of = [this](const BlockLinearWrite& noted) {
+                const std::vector<u8> lines = ReadNativeLines(noted);
+                return Common::CityHash64(reinterpret_cast<const char*>(lines.data()),
+                                          lines.size());
+            };
+            // An earlier copy to the surface may have lost some of its lines to this one.
+            for (NotedWrite& earlier : native_gob_writes) {
+                if (MayShareLines(earlier.write, write)) {
+                    earlier.hash = hash_of(earlier.write);
+                }
+            }
             native_gob_write_bytes += bytes;
-            native_gob_writes.push_back(write);
+            native_gob_writes.push_back({write, hash_of(write)});
             return;
         }
     }
     // The order was settled while this copy was being written.
     if (!UsesNativeGobOrder()) {
-        RewriteInMaxwellOrder({&write, 1}, true);
+        WriteMaxwellLines(write, ReadNativeLines(write), true);
     }
 }
 
@@ -1699,48 +1737,57 @@ void MemoryManager::SettleGobOrder(bool maxwell) {
     }
     if (maxwell) {
         maxwell_gob_order.store(true, std::memory_order_relaxed);
-        system.SetMaxwellGobProgram(gob_order_program);
+        system.SetMaxwellGobProgram(GobOrderProgram());
     }
     gob_order_state.store(GobOrderState::Settled, std::memory_order_release);
-    const std::vector<BlockLinearWrite> writes = std::exchange(native_gob_writes, {});
-    if (maxwell) {
-        RewriteInMaxwellOrder(writes, false);
+    const std::vector<NotedWrite> noted = std::exchange(native_gob_writes, {});
+    if (!maxwell) {
+        return;
+    }
+    // Every copy is read before any is written: they can share GOBs.
+    std::vector<std::vector<u8>> lines(noted.size());
+    for (size_t i = 0; i < noted.size(); ++i) {
+        std::vector<u8> read = ReadNativeLines(noted[i].write);
+        if (Common::CityHash64(reinterpret_cast<const char*>(read.data()), read.size()) ==
+            noted[i].hash) {
+            lines[i] = std::move(read);
+        }
+    }
+    for (size_t i = 0; i < noted.size(); ++i) {
+        if (!lines[i].empty()) {
+            WriteMaxwellLines(noted[i].write, lines[i], false);
+        }
     }
 }
 
-void MemoryManager::RewriteInMaxwellOrder(std::span<const BlockLinearWrite> writes,
-                                          bool invalidate) {
-    const auto surface_size = [](const BlockLinearWrite& write) {
-        return Texture::CalculateSize(true, write.bytes_per_pixel, write.width, write.height,
-                                      write.depth, write.block_height, write.block_depth);
-    };
-    // Every copy is read before any is written: they can share GOBs.
-    std::vector<std::vector<u8>> lines(writes.size());
-    std::vector<u8> surface;
-    for (size_t i = 0; i < writes.size(); ++i) {
-        const BlockLinearWrite& write = writes[i];
-        const u32 pitch = write.extent_x * write.bytes_per_pixel;
-        lines[i].resize(size_t{pitch} * write.extent_y);
-        surface.resize(surface_size(write));
-        ReadBlockUnsafe(write.address, surface.data(), surface.size());
-        Texture::UnswizzleSubrect(lines[i], surface, write.bytes_per_pixel, write.width,
-                                  write.height, write.depth, write.origin_x, write.origin_y,
-                                  write.extent_x, write.extent_y, write.block_height,
-                                  write.block_depth, pitch, true, write.origin_z);
-    }
-    for (size_t i = 0; i < writes.size(); ++i) {
-        const BlockLinearWrite& write = writes[i];
-        surface.resize(surface_size(write));
-        ReadBlockUnsafe(write.address, surface.data(), surface.size());
-        Texture::SwizzleSubrect(surface, lines[i], write.bytes_per_pixel, write.width, write.height,
-                                write.depth, write.origin_x, write.origin_y, write.extent_x,
-                                write.extent_y, write.block_height, write.block_depth,
-                                write.extent_x * write.bytes_per_pixel, false, write.origin_z);
-        if (invalidate) {
-            WriteBlock(write.address, surface.data(), surface.size());
-        } else {
-            WriteBlockUnsafe(write.address, surface.data(), surface.size());
-        }
+std::vector<u8> MemoryManager::ReadNativeLines(const BlockLinearWrite& write) {
+    const u32 pitch = write.extent_x * write.bytes_per_pixel;
+    std::vector<u8> lines(size_t{pitch} * write.extent_y);
+    std::vector<u8> surface(Texture::CalculateSize(true, write.bytes_per_pixel, write.width,
+                                                   write.height, write.depth, write.block_height,
+                                                   write.block_depth));
+    ReadBlockUnsafe(write.address, surface.data(), surface.size());
+    Texture::UnswizzleSubrect(lines, surface, write.bytes_per_pixel, write.width, write.height,
+                              write.depth, write.origin_x, write.origin_y, write.extent_x,
+                              write.extent_y, write.block_height, write.block_depth, pitch, true,
+                              write.origin_z);
+    return lines;
+}
+
+void MemoryManager::WriteMaxwellLines(const BlockLinearWrite& write, std::span<const u8> lines,
+                                      bool invalidate) {
+    std::vector<u8> surface(Texture::CalculateSize(true, write.bytes_per_pixel, write.width,
+                                                   write.height, write.depth, write.block_height,
+                                                   write.block_depth));
+    ReadBlockUnsafe(write.address, surface.data(), surface.size());
+    Texture::SwizzleSubrect(surface, lines, write.bytes_per_pixel, write.width, write.height,
+                            write.depth, write.origin_x, write.origin_y, write.extent_x,
+                            write.extent_y, write.block_height, write.block_depth,
+                            write.extent_x * write.bytes_per_pixel, false, write.origin_z);
+    if (invalidate) {
+        WriteBlock(write.address, surface.data(), surface.size());
+    } else {
+        WriteBlockUnsafe(write.address, surface.data(), surface.size());
     }
 }
 

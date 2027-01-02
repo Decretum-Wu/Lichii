@@ -189,6 +189,10 @@ void State::ProcessData(std::span<const u8> read_buffer) {
                                            regs.line_length_in, native_gobs, origin_z);
         }
         if (native_gobs && x_offset < width && regs.dest.y < regs.dest.height) {
+            // Lines past the bottom of a slice go on in the next one.
+            const u64 lines = (std::min)(u64{regs.line_count},
+                                         u64{regs.dest.height - regs.dest.y} *
+                                             (regs.dest.depth - origin_z));
             memory_manager.NoteNativeGobWrite(
                 {.address = address,
                  .bytes_per_pixel = bytes_per_pixel,
@@ -199,7 +203,7 @@ void State::ProcessData(std::span<const u8> read_buffer) {
                  .origin_y = regs.dest.y,
                  .origin_z = origin_z,
                  .extent_x = (std::min)(x_elements, width - x_offset),
-                 .extent_y = (std::min)(regs.line_count, regs.dest.height - regs.dest.y),
+                 .extent_y = static_cast<u32>(lines),
                  .block_height = regs.dest.BlockHeight(),
                  .block_depth = regs.dest.BlockDepth()});
         }

@@ -179,10 +179,10 @@ struct DmaFixture {
     bool native_gob_order{};
 
     /// An inline upload of lines of LineBytes to (OriginX, OriginY) of the Volume at BlockLinear.
-    void UploadLines(std::span<const u8> source, u32 layer) {
+    void UploadLines(std::span<const u8> source, u32 layer, u32 lines = Lines) {
         Tegra::Engines::Upload::Registers regs{};
         regs.line_length_in = LineBytes;
-        regs.line_count = Lines;
+        regs.line_count = lines;
         regs.dest.address_low = static_cast<u32>(BlockLinear);
         regs.dest.block_height.Assign(BlockHeight);
         regs.dest.block_depth.Assign(BlockDepth);
@@ -375,6 +375,47 @@ TEST_CASE("Copies made before the GOB order is known end up in the order the gam
                                   .extent_x = 64,
                                   .extent_y = 8});
     CHECK((f.ReadVolume(F::BlockLinear) == before) == !maxwell);
+}
+
+TEST_CASE("An upload across slices is rewritten whole when the GOB order becomes known",
+          "[video_core][dma][dma_slices]") {
+    DmaFixture f;
+    using F = DmaFixture;
+    f.memory->EnableNativeTiling();
+    f.memory->AwaitGobOrder(0x040047700D540000ULL);
+    constexpr u32 lines = F::SliceLines + F::Lines;
+    const std::vector<u8> source = Pattern(F::LineBytes * lines);
+    f.UploadLines(source, 1, lines);
+    f.memory->SettleGobOrder(true);
+    const std::vector<u8> volume = f.ReadVolume(F::BlockLinear);
+    for (u32 line = 0; line < lines; ++line) {
+        CAPTURE(line);
+        CHECK(std::memcmp(&volume[F::LineOffset(1, line)], &source[line * F::LineBytes],
+                          F::LineBytes) == 0);
+    }
+}
+
+TEST_CASE("Memory that was reused since a copy keeps its bytes when the GOB order becomes known",
+          "[video_core][dma][dma_slices]") {
+    DmaFixture f;
+    using F = DmaFixture;
+    f.memory->EnableNativeTiling();
+    f.memory->AwaitGobOrder(0x040047700D540000ULL);
+    f.UploadLines(Pattern(F::LineBytes * F::Lines), 0);
+    const std::vector<u8> reused = Pattern(F::VolumeBytes());
+    SECTION("the guest wrote it") {
+        std::ranges::copy(reused, f.Bytes(F::BlockLinear));
+    }
+    SECTION("the address maps other memory") {
+        // The memory of Pitch.
+        std::ranges::copy(reused, f.Bytes(F::Pitch));
+        f.memory->Map(F::BlockLinear, 0x10000, 0x10000, Tegra::PTEKind::GENERIC_16BX2, true);
+        f.memory->SettleGobOrder(true);
+        CHECK(std::ranges::equal(std::span{f.Bytes(F::Pitch), reused.size()}, reused));
+        return;
+    }
+    f.memory->SettleGobOrder(true);
+    CHECK(std::ranges::equal(std::span{f.Bytes(F::BlockLinear), reused.size()}, reused));
 }
 
 TEST_CASE("A DMA copy with a negative pitch takes its lines downwards",

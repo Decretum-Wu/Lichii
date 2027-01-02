@@ -4012,6 +4012,20 @@ TEST_CASE("The first texture header gives an unlisted Switch 2 game's GOB order"
     channel.memory_manager = f.memory.get();
     channel.Init(f.system, program_id);
     CHECK(f.memory->UsesNativeGobOrder());
+    // A second address space of the game, from before the order is known.
+    const auto second = std::make_shared<Tegra::MemoryManager>(f.system, f.device, 32, 1ULL << 31,
+                                                               16);
+    Tegra::Control::ChannelState second_channel{3};
+    second_channel.memory_manager = second.get();
+    second_channel.Init(f.system, program_id);
+    f.cache->CreateChannel(second_channel);
+    f.cache->BindToChannel(f.state.bind_id);
+    SCOPE_EXIT {
+        f.cache->BindToChannel(f.state.bind_id);
+        f.cache->EraseChannel(second_channel.bind_id);
+    };
+    const bool read_back_before = GENERATE(false, true);
+    CAPTURE(read_back_before);
 
     constexpr u32 width = 320;
     constexpr u32 height = 180;
@@ -4066,6 +4080,9 @@ TEST_CASE("The first texture header gives an unlisted Switch 2 game's GOB order"
     REQUIRE(target);
     REQUIRE(Access::Image(*f.cache, target).guest_size_bytes == guest_size);
     Access::WriteGpu(*f.cache, target, drawn);
+    if (read_back_before) {
+        f.cache->DownloadMemory(target_cpu, guest_size);
+    }
     const auto art_image = Access::FindOrInsert(
         *f.cache, VideoCommon::ImageInfo{header(art_addr, false)}, art_addr, retry);
     REQUIRE(art_image);
@@ -4076,6 +4093,8 @@ TEST_CASE("The first texture header gives an unlisted Switch 2 game's GOB order"
     CHECK(Access::ImageForView(*f.cache, header(target_addr, maxwell)) == target);
     CHECK(f.memory->UsesNativeTiling());
     CHECK(f.memory->UsesNativeGobOrder() == !maxwell);
+    CHECK(second->UsesNativeGobOrder() == !maxwell);
+    CHECK_FALSE(second->AwaitsGobOrder());
 
     CHECK(Access::ImageForView(*f.cache, header(art_addr, maxwell)) == art_image);
     Access::PrepareRead(*f.cache, art_image);

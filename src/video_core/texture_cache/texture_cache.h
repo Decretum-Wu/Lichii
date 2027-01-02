@@ -6385,7 +6385,24 @@ void TextureCache<P>::SettleGobOrder(const TICEntry& config) {
     // The driver copies load_store_hint from a flag of the game's device, so one header speaks for
     // every surface. Titles with an order per texture keep it.
     const bool maxwell = config.load_store_hint != 0 && !UsesHintedMaxwellGob(program_id);
+    // The game's other address spaces have the same device.
+    boost::container::small_vector<size_t, 4> settled{current_address_space};
+    boost::container::small_vector<std::shared_ptr<Tegra::MemoryManager>, 4> others;
+    if (const u64 program = gpu_memory->GobOrderProgram(); program != 0) {
+        std::scoped_lock lock{config_mutex};
+        for (const auto& [id, ref] : address_spaces) {
+            std::shared_ptr<Tegra::MemoryManager> memory = ref.owner.lock();
+            if (id != current_address_space && memory && memory->AwaitsGobOrder() &&
+                memory->GobOrderProgram() == program) {
+                settled.push_back(id);
+                others.push_back(std::move(memory));
+            }
+        }
+    }
     gpu_memory->SettleGobOrder(maxwell);
+    for (const auto& memory : others) {
+        memory->SettleGobOrder(maxwell);
+    }
     if (!maxwell) {
         return;
     }
@@ -6394,15 +6411,23 @@ void TextureCache<P>::SettleGobOrder(const TICEntry& config) {
              "every block-linear surface: raw={:016x}/{:016x}/{:016x}/{:016x}",
              program_id, config.raw[0], config.raw[1], config.raw[2], config.raw[3]);
     for (const auto [image_id, image] : slot_images) {
-        if (image->address_space != current_address_space || !image->info.native_tiling) {
+        if (!image->info.native_tiling ||
+            std::ranges::find(settled, image->address_space) == settled.end()) {
             continue;
         }
         image->info.native_tiling = false;
-        // What the GPU wrote has no order until it is written back. The rest was read from guest
-        // memory in the wrong one.
-        if (image->info.type != ImageType::Linear && !image->gpu_written &&
-            False(image->flags & ImageFlagBits::GpuModified)) {
+        if (image->info.type == ImageType::Linear ||
+            True(image->flags & ImageFlagBits::GpuModified)) {
+            // What the GPU wrote has no order until it is written back.
+            continue;
+        }
+        if (!image->gpu_written) {
+            // Read from guest memory in the wrong order.
             MarkImageWritten(image_id, *image, image->cpu_addr, image->guest_size_bytes);
+        } else if (False(image->flags & ImageFlagBits::CpuModified) &&
+                   image->cpu_replaced_layers.empty() && image->cpu_replaced_ranges.empty()) {
+            // Written back in the wrong order: due again.
+            MarkModification(*image);
         }
     }
 }

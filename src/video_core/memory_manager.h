@@ -91,6 +91,9 @@ public:
     bool AwaitsGobOrder() const {
         return gob_order_state.load(std::memory_order_acquire) == GobOrderState::Awaited;
     }
+    u64 GobOrderProgram() const {
+        return gob_order_program.load(std::memory_order_relaxed);
+    }
     /// A copy of lines the CPU wrote to a block-linear surface.
     struct BlockLinearWrite {
         GPUVAddr address;
@@ -99,10 +102,12 @@ public:
         u32 origin_x, origin_y, origin_z;
         u32 extent_x, extent_y;
         u32 block_height, block_depth;
+
+        bool operator==(const BlockLinearWrite&) const = default;
     };
     /// Notes a copy written in the console's own order, for SettleGobOrder to write again.
     void NoteNativeGobWrite(const BlockLinearWrite& write);
-    /// Ends AwaitGobOrder. With the X1's order, rewrites the noted copies in it without
+    /// Ends AwaitGobOrder. With the X1's order, rewrites the noted copies that are still there, without
     /// telling the caches: the texture cache, which calls this, loads its images again.
     void SettleGobOrder(bool maxwell);
     /// Whether block-linear surfaces are in the console's own GOB order. UsesNativeTiling is true
@@ -452,13 +457,19 @@ private:
 
     bool native_tiling{};
     enum class GobOrderState : u8 { Assumed, Awaited, Settled };
-    void RewriteInMaxwellOrder(std::span<const BlockLinearWrite> writes, bool invalidate);
+    struct NotedWrite {
+        BlockLinearWrite write;
+        u64 hash; ///< Of the lines: memory that was given other contents since is left alone
+    };
+    std::vector<u8> ReadNativeLines(const BlockLinearWrite& write);
+    void WriteMaxwellLines(const BlockLinearWrite& write, std::span<const u8> lines,
+                           bool invalidate);
 
     std::atomic<bool> maxwell_gob_order{};
     std::atomic<GobOrderState> gob_order_state{GobOrderState::Assumed};
     std::mutex gob_order_mutex;
-    u64 gob_order_program{};
-    std::vector<BlockLinearWrite> native_gob_writes;
+    std::atomic<u64> gob_order_program{};
+    std::vector<NotedWrite> native_gob_writes;
     u64 native_gob_write_bytes{};
     /// What this address space maps, for a GPU trace that starts later (gpu_trace/recorder.h).
     VideoCommon::GpuTrace::MapLog trace_maps;
