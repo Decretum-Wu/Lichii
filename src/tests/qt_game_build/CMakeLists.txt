@@ -15,7 +15,8 @@ find_package(Qt6 REQUIRED COMPONENTS Widgets Test)
 # The real launcher widgets, without the emulator or a user profile.
 set(fixtures "${CMAKE_CURRENT_BINARY_DIR}/fixtures")
 set(game_list_header "${CMAKE_CURRENT_SOURCE_DIR}/../../qt_common/game_list/game_list_p.h")
-set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${game_list_header}")
+# qt_big_picture_nav already configures again when this header changes. Saying so twice, through two
+# paths to one file, is an error in Ninja.
 file(STRINGS "${game_list_header}" roles REGEX "static constexpr int .*Role = (Qt::UserRole|SortRole) \\+ [0-9]+;")
 list(JOIN roles "\n" roles)
 file(GENERATE OUTPUT "${fixtures}/qt_common/game_list/game_list_p.h" CONTENT
