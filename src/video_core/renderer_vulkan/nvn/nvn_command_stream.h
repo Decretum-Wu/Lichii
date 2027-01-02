@@ -9,11 +9,17 @@
 
 #include "video_core/vulkan_common/vulkan_wrapper.h"
 
+namespace Vulkan {
+class ComputeBufferCopy;
+}
+
 namespace Vulkan::Nvn {
 
 class CommandStream {
 public:
-    explicit CommandStream(const vk::DeviceDispatch& direct);
+    /// With copier, small buffer copies go through it in place of vkCmdCopyBuffer.
+    explicit CommandStream(const vk::DeviceDispatch& direct,
+                           const ComputeBufferCopy* copier = nullptr);
     ~CommandStream();
     CommandStream(const CommandStream&) = delete;
     CommandStream& operator=(const CommandStream&) = delete;
@@ -23,6 +29,19 @@ public:
     [[nodiscard]] static bool Active();
     static void Defer(void (*fn)(void*, void*), void* first, void* second);
     static void Kick();
+
+    /// Keeps copies as transfers while it lives: a compute copy replaces the compute pipeline,
+    /// descriptors and push constants that are already bound for the next dispatch.
+    class KeepComputeState {
+    public:
+        KeepComputeState();
+        ~KeepComputeState();
+        KeepComputeState(const KeepComputeState&) = delete;
+        KeepComputeState& operator=(const KeepComputeState&) = delete;
+
+    private:
+        const ComputeBufferCopy* saved{};
+    };
 
     [[nodiscard]] static bool QueueTemplate(const vk::DeviceDispatch& direct, VkCommandBuffer cmd,
                                             VkDescriptorUpdateTemplate update_template,

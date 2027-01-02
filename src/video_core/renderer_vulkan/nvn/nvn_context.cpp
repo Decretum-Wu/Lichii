@@ -418,6 +418,9 @@ Context::Impl::Impl(const Device& device_, std::mutex& submit_mutex_,
             costsplit.reset();
         }
     }
+    if (device.IsMoltenVK()) {
+        buffer_copy = ComputeBufferCopy::Create(device);
+    }
     draw_resources = std::make_unique<DrawResources>(*this);
 }
 
@@ -428,7 +431,7 @@ void Context::Impl::AllocatorDeleter::operator()(VmaAllocator handle) const {
 void Context::Impl::StartWorkers() {
     replay_thread = std::thread([this] {
         Common::SetCurrentThreadName("NvnReplay");
-        CommandStream stream{dld};
+        CommandStream stream{dld, buffer_copy.get()};
         ReplayMain();
     });
     if (options.background_backing) {

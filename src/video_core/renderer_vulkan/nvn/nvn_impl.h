@@ -69,6 +69,7 @@
 #include "video_core/vulkan_common/vulkan_device.h"
 #include "video_core/vulkan_common/vulkan_memory_allocator.h"
 #include "video_core/buffer_cache/raw_coverage.h"
+#include "video_core/renderer_vulkan/vk_compute_buffer_copy.h"
 #include "video_core/renderer_vulkan/vk_raw_coverage.h"
 
 namespace Common {
@@ -1140,6 +1141,7 @@ struct Context::Impl {
     std::unordered_map<u64, std::shared_ptr<Texture>> textures;
     std::unordered_map<u64, VC::SamplerDesc> samplers;
     std::unordered_map<u64, std::shared_ptr<VC::ProgramDesc>> programs;
+    std::unique_ptr<ComputeBufferCopy> buffer_copy;
     std::unique_ptr<DrawResources> draw_resources;
     UniformSnapshotTracker uniform_snapshots;
     struct PendingPoolWrite {

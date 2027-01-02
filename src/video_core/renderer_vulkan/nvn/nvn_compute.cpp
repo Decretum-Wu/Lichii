@@ -28,6 +28,7 @@
 #include "video_core/nvn/shader/nvn_driver_layout.h"
 #include "video_core/nvn/timestamp_mode.h"
 #include "video_core/nvn_draw_probe.h"
+#include "video_core/renderer_vulkan/nvn/nvn_command_stream.h"
 #include "video_core/renderer_vulkan/nvn/nvn_draw.h"
 #include "video_core/renderer_vulkan/nvn/nvn_backing_log.h"
 #include "video_core/renderer_vulkan/nvn/nvn_sparse.h"
@@ -906,6 +907,7 @@ void DrawContext::Dispatch(const VC::DispatchPayload& p) {
 
     if (indirect) {
         if (arguments.pool != nullptr && arguments.pool->backing == Pool::Backing::Mirror) {
+            const CommandStream::KeepComputeState keep;
             host->HostUploadRange(*arguments.pool, arguments.pool_offset, 3 * sizeof(u32));
         }
         host->HostFlushBarrier();

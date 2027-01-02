@@ -87,6 +87,9 @@ bool IsLayered(TexTarget target) {
 
 vk::Buffer Context::Impl::CreateHostBuffer(VkDeviceSize size, VkBufferUsageFlags usage,
                                            MemoryUsage usage_hint, AllocationKind kind) const {
+    if (usage & (VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT)) {
+        usage |= ComputeBufferCopy::BufferUsage(buffer_copy.get());
+    }
     return allocator->CreateBuffer(
         VkBufferCreateInfo{
             .sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,

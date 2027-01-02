@@ -19,6 +19,7 @@
 #include "common/progress_counter.h"
 #include "common/thread.h"
 #include "video_core/renderer_vulkan/nvn/nvn_debug.h"
+#include "video_core/renderer_vulkan/vk_compute_buffer_copy.h"
 
 namespace Vulkan::Nvn {
 
@@ -30,6 +31,7 @@ constexpr size_t CHUNKS = 32;
 constexpr size_t CHUNK_SIZE = 16 * 1024;
 constexpr size_t MAX_DATA = CHUNK_SIZE / 2;
 constexpr size_t MIN_BATCH = 4 * 1024;
+constexpr VkDeviceSize MAX_COMPUTE_COPY = 1024 * 1024;
 constexpr size_t Align(size_t bytes) {
     return (bytes + 7) & ~size_t{7};
 }
@@ -162,6 +164,8 @@ struct CommandStream::Impl {
     static inline thread_local Impl* current{};
     const DispatchTable& direct;
     DispatchTable commands;
+    const ComputeBufferCopy* copier{};
+    bool has_copier{};
     size_t template_bytes{};
     RecordingQueue queue;
 
@@ -198,6 +202,23 @@ struct CommandStream::Impl {
     static void VKAPI_CALL CopyBuffer(VkCommandBuffer cmd, VkBuffer src, VkBuffer dst, u32 count,
                                       const VkBufferCopy* regions) {
         constexpr u32 limit = static_cast<u32>(MAX_DATA / sizeof(VkBufferCopy));
+        if (const auto* const copier = current->copier; copier && count <= limit) {
+            VkDeviceSize bytes = 0;
+            for (u32 i = 0; i < count; ++i) {
+                bytes += regions[i].size;
+            }
+            if (bytes <= MAX_COMPUTE_COPY) {
+                const auto* const direct = &current->direct;
+                auto* data = current->queue.Record(
+                    [=](const std::byte* p) {
+                        copier->Copy(vk::CommandBuffer{cmd, *direct}, src, dst,
+                                     {reinterpret_cast<const VkBufferCopy*>(p), count});
+                    },
+                    count * sizeof(VkBufferCopy));
+                Copy(data, regions, count);
+                return;
+            }
+        }
         if (count > limit) {
             for (u32 first = 0; first < count; first += limit) {
                 Array<&DispatchTable::vkCmdCopyBuffer>((std::min)(limit, count - first),
@@ -381,6 +402,26 @@ struct CommandStream::Impl {
         Copy(dst, b, count_b);
     }
 
+    /// A barrier that orders transfers also orders the copies made by compute.
+    template <typename T>
+    static void NameComputeCopies(T& barrier) {
+        if (barrier.srcStageMask & VK_PIPELINE_STAGE_2_TRANSFER_BIT) {
+            barrier.srcStageMask |= VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
+        }
+        if (barrier.dstStageMask & VK_PIPELINE_STAGE_2_TRANSFER_BIT) {
+            barrier.dstStageMask |= VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
+        }
+        if (barrier.srcAccessMask & VK_ACCESS_2_TRANSFER_WRITE_BIT) {
+            barrier.srcAccessMask |= VK_ACCESS_2_SHADER_WRITE_BIT;
+        }
+        if (barrier.dstAccessMask & VK_ACCESS_2_TRANSFER_READ_BIT) {
+            barrier.dstAccessMask |= VK_ACCESS_2_SHADER_READ_BIT;
+        }
+        if (barrier.dstAccessMask & VK_ACCESS_2_TRANSFER_WRITE_BIT) {
+            barrier.dstAccessMask |= VK_ACCESS_2_SHADER_WRITE_BIT;
+        }
+    }
+
     static void VKAPI_CALL Barrier(VkCommandBuffer cmd, const VkDependencyInfo* deps) {
         const auto fn = current->direct.vkCmdPipelineBarrier2;
         const size_t buffers = deps->memoryBarrierCount * sizeof(VkMemoryBarrier2);
@@ -416,8 +457,15 @@ struct CommandStream::Impl {
                 fn(cmd, &info);
             },
             bytes);
+        auto* const memory = reinterpret_cast<VkMemoryBarrier2*>(dst);
+        auto* const buffer = reinterpret_cast<VkBufferMemoryBarrier2*>(dst + buffers);
         Copy(dst, deps->pMemoryBarriers, deps->memoryBarrierCount);
         Copy(dst, deps->pBufferMemoryBarriers, deps->bufferMemoryBarrierCount);
+        if (current->has_copier) {
+            std::for_each_n(memory, deps->memoryBarrierCount, NameComputeCopies<VkMemoryBarrier2>);
+            std::for_each_n(buffer, deps->bufferMemoryBarrierCount,
+                            NameComputeCopies<VkBufferMemoryBarrier2>);
+        }
         Copy(dst, deps->pImageMemoryBarriers, deps->imageMemoryBarrierCount);
     }
 
@@ -507,7 +555,8 @@ struct CommandStream::Impl {
         }
     }
 
-    explicit Impl(const DispatchTable& dld) : direct{dld}, commands{dld} {
+    Impl(const DispatchTable& dld, const ComputeBufferCopy* copier_)
+        : direct{dld}, commands{dld}, copier{copier_}, has_copier{copier_ != nullptr} {
         const auto set = [this]<typename F>(F DispatchTable::* field, std::type_identity_t<F> fn) {
             if (direct.*field) {
                 commands.*field = fn;
@@ -550,10 +599,10 @@ struct CommandStream::Impl {
     }
 };
 
-CommandStream::CommandStream(const vk::DeviceDispatch& direct) {
+CommandStream::CommandStream(const vk::DeviceDispatch& direct, const ComputeBufferCopy* copier) {
     ASSERT(!Impl::current);
     try {
-        impl = std::make_unique<Impl>(direct);
+        impl = std::make_unique<Impl>(direct, copier);
         Impl::current = impl.get();
     } catch (const std::system_error& error) {
         LOG_WARNING(Render_Vulkan, "[nvn] Recording Vulkan commands inline ({})", error.what());
@@ -593,6 +642,18 @@ void CommandStream::Defer(void (*fn)(void*, void*), void* first, void* second) {
 void CommandStream::Kick() {
     if (auto* const stream = Impl::current) {
         stream->queue.Kick();
+    }
+}
+
+CommandStream::KeepComputeState::KeepComputeState() {
+    if (auto* const stream = Impl::current) {
+        saved = std::exchange(stream->copier, nullptr);
+    }
+}
+
+CommandStream::KeepComputeState::~KeepComputeState() {
+    if (auto* const stream = Impl::current) {
+        stream->copier = saved;
     }
 }
 
