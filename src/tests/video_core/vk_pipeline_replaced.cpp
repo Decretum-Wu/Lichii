@@ -31,6 +31,7 @@
 #include "tests/video_core/vulkan_test_device.h"
 #include "video_core/host1x/gpu_device_memory_manager.h"
 #include "video_core/memory_manager.h"
+#include "video_core/nx2_fast_draw.h"
 #include "video_core/renderer_null/null_rasterizer.h"
 #include "video_core/renderer_vulkan/blit_image.h"
 #include "video_core/renderer_vulkan/vk_buffer_cache.h"
@@ -141,6 +142,9 @@ struct Harness {
         device_memory.UnregisterProcess(asid);
         system.Kernel().UnregisterKernelObject(&*process);
         Settings::values.use_asynchronous_shaders.SetValue(async_shaders);
+        VideoCommon::Nx2FastDraw::g_dynamic_vertex_input = vertex_input;
+        VideoCommon::Nx2FastDraw::g_dynamic_vertex_streams = vertex_streams;
+        VideoCommon::Nx2FastDraw::g_dynamic_state_mask = state_mask;
     }
 
     /// Puts a vertex program at `offset`; `variant` changes its code.
@@ -190,6 +194,10 @@ struct Harness {
     // First: the test skips here without a driver, before anything is changed.
     VideoCore::Tests::VulkanTestDevice test;
     const bool async_shaders = Settings::values.use_asynchronous_shaders.GetValue();
+    // What a pipeline cache tells the whole process about its device's dynamic state
+    const bool vertex_input = VideoCommon::Nx2FastDraw::g_dynamic_vertex_input;
+    const bool vertex_streams = VideoCommon::Nx2FastDraw::g_dynamic_vertex_streams;
+    const u8 state_mask = VideoCommon::Nx2FastDraw::g_dynamic_state_mask;
     ScopedSystemTestContext context;
     Core::System system;
     Core::DeviceMemory physical;
