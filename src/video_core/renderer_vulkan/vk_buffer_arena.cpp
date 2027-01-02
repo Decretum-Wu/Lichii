@@ -608,20 +608,21 @@ void BufferArena::Exec(const CopyBody& body, std::span<const VkBufferCopy> span)
         return;
     }
     scheduler.RecordWithArray<VkBufferCopy>(
-        span, [src = body.src, dst = body.dst, barrier = body.barrier](
-                  std::span<const VkBufferCopy> copies) {
-            return [src, dst, copies, barrier](vk::CommandBuffer cmdbuf) {
+        span, [src = body.src, dst = body.dst, barrier = body.barrier,
+               copier = scheduler.CacheBufferCopy()](std::span<const VkBufferCopy> copies) {
+            return [src, dst, copies, barrier, copier](vk::CommandBuffer cmdbuf) {
                 if (barrier) {
-                    cmdbuf.PipelineBarrier(vk::PIPELINE_STAGE_GRAPHICS_COMPUTE_TRANSFER,
-                                           VK_PIPELINE_STAGE_TRANSFER_BIT, 0, COPY_READ_BARRIER);
+                    ComputeBufferCopy::Barrier(cmdbuf, copier,
+                                               vk::PIPELINE_STAGE_GRAPHICS_COMPUTE_TRANSFER,
+                                               VK_PIPELINE_STAGE_TRANSFER_BIT, COPY_READ_BARRIER);
                 }
-                cmdbuf.CopyBuffer(src, dst, copies);
+                ComputeBufferCopy::Record(cmdbuf, copier, src, dst, copies);
                 if (barrier) {
                     // Later transfers too: a reordered upload of the same bytes in a later
                     // submission has no barrier of its own before it.
-                    cmdbuf.PipelineBarrier(VK_PIPELINE_STAGE_TRANSFER_BIT,
-                                           vk::PIPELINE_STAGE_GRAPHICS_COMPUTE_TRANSFER, 0,
-                                           COPY_WRITE_BARRIER);
+                    ComputeBufferCopy::Barrier(cmdbuf, copier, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                                               vk::PIPELINE_STAGE_GRAPHICS_COMPUTE_TRANSFER,
+                                               COPY_WRITE_BARRIER);
                 }
             };
         });
@@ -630,18 +631,19 @@ void BufferArena::Exec(const CopyBody& body, std::span<const VkBufferCopy> span)
 void BufferArena::Exec(const BarrierBody& body, std::span<const u8>) {
     switch (body.barrier) {
     case Barrier::PreCopy:
-        scheduler.Record([](vk::CommandBuffer cmdbuf) {
-            cmdbuf.PipelineBarrier(vk::PIPELINE_STAGE_GRAPHICS_COMPUTE_TRANSFER,
-                                   VK_PIPELINE_STAGE_TRANSFER_BIT, 0, COPY_READ_BARRIER);
+        scheduler.Record([copier = scheduler.CacheBufferCopy()](vk::CommandBuffer cmdbuf) {
+            ComputeBufferCopy::Barrier(cmdbuf, copier,
+                                       vk::PIPELINE_STAGE_GRAPHICS_COMPUTE_TRANSFER,
+                                       VK_PIPELINE_STAGE_TRANSFER_BIT, COPY_READ_BARRIER);
         });
         return;
     case Barrier::PostCopy:
-        scheduler.Record([](vk::CommandBuffer cmdbuf) {
+        scheduler.Record([copier = scheduler.CacheBufferCopy()](vk::CommandBuffer cmdbuf) {
             // Copies bracketed explicitly need the same ordering as CopyBuffer(barrier = true),
             // and host reads as well, as the query cache's value syncs had (Barriers).
-            cmdbuf.PipelineBarrier(VK_PIPELINE_STAGE_TRANSFER_BIT,
-                                   vk::PIPELINE_STAGE_GRAPHICS_COMPUTE_TRANSFER_HOST, 0,
-                                   POST_COPY_BARRIER);
+            ComputeBufferCopy::Barrier(cmdbuf, copier, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                                       vk::PIPELINE_STAGE_GRAPHICS_COMPUTE_TRANSFER_HOST,
+                                       POST_COPY_BARRIER);
         });
         return;
     case Barrier::HostRead:

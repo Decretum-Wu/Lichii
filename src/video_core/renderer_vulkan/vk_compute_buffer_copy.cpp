@@ -53,12 +53,13 @@ bool HasOverlap(std::span<const VkBufferCopy> regions) {
 } // Anonymous namespace
 
 std::unique_ptr<ComputeBufferCopy> ComputeBufferCopy::Create(const Device& device) {
-    if (device.GetDriverID() != VK_DRIVER_ID_NVIDIA_PROPRIETARY ||
-        !device.IsKhrPushDescriptorSupported() || !device.IsStorageBuffer8BitAccessSupported()) {
+    const bool wanted =
+        device.GetDriverID() == VK_DRIVER_ID_NVIDIA_PROPRIETARY || device.IsMoltenVK();
+    if (!wanted || !device.IsKhrPushDescriptorSupported() ||
+        !device.IsStorageBuffer8BitAccessSupported()) {
         return nullptr;
     }
-    LOG_INFO(Render_Vulkan, "Query value, list slot and upload batch copies by compute shader "
-                            "(NVIDIA proprietary driver)");
+    LOG_INFO(Render_Vulkan, "Query value, list slot and upload batch copies by compute shader");
     return std::make_unique<ComputeBufferCopy>(device);
 }
 
@@ -83,6 +84,16 @@ void ComputeBufferCopy::Barrier(vk::CommandBuffer cmdbuf, const ComputeBufferCop
         }
     }
     cmdbuf.PipelineBarrier(src_stages, dst_stages, 0, barrier);
+}
+
+void ComputeBufferCopy::Record(vk::CommandBuffer cmdbuf, const ComputeBufferCopy* copier,
+                               VkBuffer src, VkBuffer dst,
+                               std::span<const VkBufferCopy> regions) {
+    if (copier != nullptr) {
+        copier->Copy(cmdbuf, src, dst, regions);
+    } else {
+        cmdbuf.CopyBuffer(src, dst, regions);
+    }
 }
 
 void ComputeBufferCopy::NoteConditionalRendering(const VkConditionalRenderingBeginInfoEXT* info) {

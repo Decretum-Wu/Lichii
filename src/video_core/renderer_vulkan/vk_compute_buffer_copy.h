@@ -14,10 +14,13 @@ namespace Vulkan {
 class Device;
 
 /// Buffer copies by a compute shader in place of vkCmdCopyBuffer. The NVIDIA proprietary driver
-/// can hang the GPU at a small transfer copy next to a barrier on the graphics queue. These
-/// copies take the places that do that often: the query value copies (QueryCacheRuntime::
+/// can hang the GPU at a small transfer copy next to a barrier on the graphics queue. On MoltenVK
+/// each transfer copy between dispatches starts a blit encoder and then another compute encoder,
+/// which costs far more than the copy; by compute they share one. These copies take the places
+/// that do that often: the query value copies (QueryCacheRuntime::
 /// SyncValues), the list slot copies (Nx2ListSlots) and the in-order upload batches
-/// (UploadBatch). The barriers around them also name the compute shader stage (Barrier).
+/// (UploadBatch). On MoltenVK the buffer cache's other copies, mostly small downloads, too
+/// (Scheduler::CacheBufferCopy). The barriers around them also name the compute shader stage (Barrier).
 class ComputeBufferCopy {
 public:
     /// The copier for device, or null when the device keeps transfer copies.
@@ -34,6 +37,10 @@ public:
     static void Barrier(vk::CommandBuffer cmdbuf, const ComputeBufferCopy* copier,
                         VkPipelineStageFlags src_stages, VkPipelineStageFlags dst_stages,
                         VkMemoryBarrier barrier);
+
+    /// Copies regions by copier, or by vkCmdCopyBuffer without one.
+    static void Record(vk::CommandBuffer cmdbuf, const ComputeBufferCopy* copier, VkBuffer src,
+                       VkBuffer dst, std::span<const VkBufferCopy> regions);
 
     /// The host conditional rendering of the command buffer recorded on this thread begins with
     /// info, or ends (null). A copy ends it around its dispatches and begins it again.
