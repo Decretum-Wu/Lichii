@@ -29,6 +29,7 @@
 #include "video_core/renderer_vulkan/fast_graphics_pipeline.h"
 #include "video_core/renderer_vulkan/maxwell_to_vk.h"
 #include "video_core/renderer_vulkan/pipeline_statistics.h"
+#include "video_core/renderer_vulkan/pipeline_updates.h"
 #include "video_core/renderer_vulkan/vertex_bind_tracker.h"
 #include "video_core/renderer_vulkan/vk_buffer_cache.h"
 #include "video_core/renderer_vulkan/vk_frame_dump.h"
@@ -681,6 +682,7 @@ GraphicsPipeline::GraphicsPipeline(
       pipeline_cache(pipeline_cache_), binaries{binaries_}, scheduler{scheduler_},
       guest_descriptor_queue{guest_descriptor_queue_},
       descriptor_buffer_ring{descriptor_buffer_ring_}, spirv{std::move(stages)},
+      update{mesh_emulation_ ? PipelineUpdate{} : build_queue.update},
       library_cache{library_cache_},
       worker_only_build{build_queue.jobs && static_cast<bool>(emit_stages)},
       mesh_emulation{std::move(mesh_emulation_)} {
@@ -1155,17 +1157,35 @@ GraphicsPipeline::GraphicsPipeline(
         // build had made. Nothing uses that before the build ends, and draws skip a failed one.
         bool succeeded = false;
         SCOPE_EXIT {
-            for (size_t stage = 0; stage < NUM_STAGES; ++stage) {
-                spv_modules[stage].reset();
-                spirv[stage] = std::vector<u32>{};
-            }
+            spirv = {};
             if (!succeeded) {
                 ReleaseFailedBuild();
             }
         };
+        namespace CacheV2 = VideoCommon::ShaderCacheV2;
+        auto match = CacheV2::FinishedShaders::Match::None;
+        VkRenderPass render_pass{};
         try {
             if (emit_stages) {
                 spirv = emit_stages();
+            }
+            // Kept compressed (about a tenth of it), so that an evicted pipeline is built again
+            // without translating its shaders.
+            for (size_t stage = 0; stage < NUM_STAGES; ++stage) {
+                if (!spirv[stage].empty()) {
+                    kept_spirv[stage] = Common::Compression::CompressDataZSTD(
+                        reinterpret_cast<const u8*>(spirv[stage].data()),
+                        spirv[stage].size() * sizeof(u32), 1);
+                    kept_spirv[stage].shrink_to_fit();
+                }
+            }
+            if (update.updates) {
+                const auto present = FinishedStages(spirv);
+                auto found = update.updates->Shaders().Find(update.key, present);
+                match = found.match;
+                for (size_t index = 0; index < found.older.size(); ++index) {
+                    spirv[present[index].index] = std::move(found.older[index]);
+                }
             }
             for (size_t stage = 0; stage < NUM_STAGES; ++stage) {
                 if (spirv[stage].empty()) {
@@ -1176,12 +1196,13 @@ GraphicsPipeline::GraphicsPipeline(
                         Common::CityHash128(reinterpret_cast<const char*>(spirv[stage].data()),
                                             spirv[stage].size() * sizeof(u32));
                 }
-                spv_modules[stage] =
-                    BuildGuestShader(device, spirv[stage], key.unique_hashes[stage + 1]);
             }
-            const VkRenderPass render_pass{render_pass_cache.Get(MakeRenderPassKey(key.state, device))};
+            render_pass = render_pass_cache.Get(MakeRenderPassKey(key.state, device));
             Validate();
-            MakePipeline(render_pass, fragment_workers);
+            // Nothing reads the shader modules once the pipeline exists, and the driver keeps a
+            // copy of each one's SPIR-V while it lives (title 1: ~1,500 pipelines, 2-5 modules
+            // each).
+            pipeline = MakePipeline(render_pass, fragment_workers, MakeModules(spirv));
         } catch (const Shader::Exception& exception) {
             LOG_ERROR(Render_Vulkan, "Graphics pipeline {:016x}: {}", key.Hash(), exception.what());
             throw;
@@ -1189,8 +1210,8 @@ GraphicsPipeline::GraphicsPipeline(
             LOG_CRITICAL(Render_Vulkan,
                          "Graphics pipeline build failed: {} (stages: tcs={} tes={} geom={}, "
                          "patch control points {}, device max patch size {})",
-                         exception.what(), spv_modules[1] ? 1 : 0, spv_modules[2] ? 1 : 0,
-                         spv_modules[3] ? 1 : 0, key.state.patch_control_points_minus_one.Value() + 1,
+                         exception.what(), stages_present[1] ? 1 : 0, stages_present[2] ? 1 : 0,
+                         stages_present[3] ? 1 : 0, key.state.patch_control_points_minus_one.Value() + 1,
                          device.GetMaxTessellationPatchSize());
             ReportPipelineBuildFailure(exception.GetResult());
             throw;
@@ -1198,18 +1219,19 @@ GraphicsPipeline::GraphicsPipeline(
         if (pipeline_statistics) {
             pipeline_statistics->Collect(device, *pipeline);
         }
-        // Nothing reads the shader modules once the pipeline exists, and the driver keeps a copy
-        // of each one's SPIR-V while it lives (title 1: ~1,500 pipelines, 2-5 modules each).
-        // Its SPIR-V is kept compressed (about a tenth of it), so that an evicted pipeline is
-        // built again without translating its shaders.
-        for (size_t stage = 0; stage < NUM_STAGES; ++stage) {
-            spv_modules[stage].reset();
-            if (!spirv[stage].empty()) {
-                kept_spirv[stage] = Common::Compression::CompressDataZSTD(
-                    reinterpret_cast<const u8*>(spirv[stage].data()),
-                    spirv[stage].size() * sizeof(u32), 1);
-                kept_spirv[stage].shrink_to_fit();
-                spirv[stage] = std::vector<u32>{};
+        if (pipeline) {
+            bound_pipeline.store(*pipeline, std::memory_order_release);
+        }
+        if (pipeline && update.updates) {
+            if (match == CacheV2::FinishedShaders::Match::Older) {
+                update_build.emplace(
+                    PipelineBuildQueue{.jobs = &update.updates->Jobs(),
+                                       .driver_bytes = DriverCompileBytes,
+                                       .update = {},
+                                       .priority = VideoCommon::ShaderJobPriority::Background},
+                    [this, render_pass] { UpdateShaders(render_pass); });
+            } else if (match == CacheV2::FinishedShaders::Match::None) {
+                update.updates->Shaders().Store(update.key, FinishedStages(spirv));
             }
         }
         succeeded = true;
@@ -2364,6 +2386,7 @@ KeptGraphicsStages GraphicsPipeline::TakeKeptStages() {
         .spirv = std::move(kept_spirv),
         .mesh_emulation = mesh_emulation,
         .mapped_pointers = mapped_pointers,
+        .update = update,
     };
     for (size_t stage = 0; stage < NUM_STAGES; ++stage) {
         if (!kept.spirv[stage].empty()) {
@@ -4117,11 +4140,13 @@ void GraphicsPipeline::RecordBinding(const PreparedBinding& binding,
             cmdbuf.BindDescriptorBuffersEXT(binding_info);
         }
         if (bind_pipeline) {
-            scheduler.SetGraphicsPipelineMissing(!pipeline || build->Failed());
-            if (!pipeline || build->Failed()) {
+            const VkPipeline handle = bound_pipeline.load(std::memory_order_acquire);
+            const bool missing = handle == VK_NULL_HANDLE || build->Failed();
+            scheduler.SetGraphicsPipelineMissing(missing);
+            if (missing) {
                 return;
             }
-            cmdbuf.BindPipeline(VK_PIPELINE_BIND_POINT_GRAPHICS, *pipeline);
+            cmdbuf.BindPipeline(VK_PIPELINE_BIND_POINT_GRAPHICS, handle);
         }
         if (update_rescaling_words) {
             cmdbuf.PushConstants(pipeline_layout, push_stages, RESCALING_LAYOUT_WORDS_OFFSET,
@@ -4176,9 +4201,12 @@ void GraphicsPipeline::RecordBinding(const PreparedBinding& binding,
 
 /// Creates the Vulkan pipeline for `render_pass`. A mesh pipeline without VK_EXT_mesh_shader is
 /// built from the mesh emulation's vertex shader as a point, line or triangle list.
-void GraphicsPipeline::MakePipeline(VkRenderPass render_pass, Common::ThreadWorker* fragment_workers) {
+vk::Pipeline GraphicsPipeline::MakePipeline(VkRenderPass render_pass,
+                                            Common::ThreadWorker* fragment_workers,
+                                            const ShaderModules& modules) {
+    vk::Pipeline made;
     if (IsMeshPipeline() && !device.IsExtMeshShaderSupported() && !mesh_emulation) {
-        return;
+        return made;
     }
     if (mesh_emulation) {
         // The mesh program (stage 0, or mesh_stage after a task program in stage 0) is built as
@@ -4226,12 +4254,12 @@ void GraphicsPipeline::MakePipeline(VkRenderPass render_pass, Common::ThreadWork
                                                                         *pipeline_cache);
         };
         mesh_vertex_module = BuildShader(device, mesh_emulation->vertex_spirv);
-        mesh_compute_pipeline = make_compute(*spv_modules[mesh_emulation->mesh_stage],
+        mesh_compute_pipeline = make_compute(*modules[mesh_emulation->mesh_stage],
                                              pipeline_layout,
                                              &stage_infos[mesh_emulation->mesh_stage], 1);
         if (mesh_emulation->has_task) {
             task_compute_pipeline =
-                make_compute(*spv_modules[0], pipeline_layout, &stage_infos[0], 2);
+                make_compute(*modules[0], pipeline_layout, &stage_infos[0], 2);
             distribution_module = BuildShader(device, mesh_emulation->distribution_spirv);
             distribution_pipeline =
                 make_compute(*distribution_module, *distribution_layout, nullptr, 3);
@@ -4299,7 +4327,7 @@ void GraphicsPipeline::MakePipeline(VkRenderPass render_pass, Common::ThreadWork
         vertex_input_ci.pNext = &input_divisor_ci;
     }
     const bool is_mesh{IsMeshPipeline()};
-    const bool has_tess_stages = !is_mesh && !mesh_emulation && (spv_modules[1] || spv_modules[2]);
+    const bool has_tess_stages = !is_mesh && !mesh_emulation && (modules[1] || modules[2]);
     const auto input_assembly_topology =
         MaxwellToVK::PipelineTopology(device, key.state.topology, has_tess_stages);
     const bool is_patches = key.state.topology == Maxwell::PrimitiveTopology::Patches;
@@ -4631,7 +4659,7 @@ void GraphicsPipeline::MakePipeline(VkRenderPass render_pass, Common::ThreadWork
     static_vector<u128, 5> stage_spirv_hashes;
     static_vector<u64, 5> stage_shader_names;
     for (size_t stage = 0; stage < Maxwell::MaxShaderStage; ++stage) {
-        if (!spv_modules[stage]) {
+        if (!modules[stage]) {
             continue;
         }
         if (mesh_emulation && mesh_emulation->has_task && stage == mesh_emulation->mesh_stage) {
@@ -4657,7 +4685,7 @@ void GraphicsPipeline::MakePipeline(VkRenderPass render_pass, Common::ThreadWork
             .pNext = force_warp_size ? &subgroup_size_ci : nullptr,
             .flags = 0,
             .stage = stage_flag,
-            .module = emulated_vertex ? *mesh_vertex_module : *spv_modules[stage],
+            .module = emulated_vertex ? *mesh_vertex_module : *modules[stage],
             .pName = "main",
             .pSpecializationInfo = nullptr,
         });
@@ -4744,7 +4772,7 @@ void GraphicsPipeline::MakePipeline(VkRenderPass render_pass, Common::ThreadWork
                 std::span<const u64>{stage_shader_names.data(), stage_shader_names.size()},
                 is_mesh);
             gpl_libraries = std::move(linked.libraries);
-            pipeline = std::move(linked.pipeline);
+            made = std::move(linked.pipeline);
         } catch (const vk::Exception& exception) {
             if (exception.GetResult() == VK_ERROR_DEVICE_LOST) {
                 throw;
@@ -4757,10 +4785,10 @@ void GraphicsPipeline::MakePipeline(VkRenderPass render_pass, Common::ThreadWork
                         key.Hash(), exception.what());
         }
     }
-    if (!pipeline) {
-        pipeline = binaries ? binaries->CreateGraphicsPipeline(pipeline_ci, *pipeline_cache,
-                                                               GraphicsRecordKey(key))
-                            : logical.CreateGraphicsPipeline(pipeline_ci, *pipeline_cache);
+    if (!made) {
+        made = binaries ? binaries->CreateGraphicsPipeline(pipeline_ci, *pipeline_cache,
+                                                           GraphicsRecordKey(key))
+                        : logical.CreateGraphicsPipeline(pipeline_ci, *pipeline_cache);
     }
     building.reset();
     TracePipelineBuild("END", "graphics", key.Hash(), key.unique_hashes, unoptimized,
@@ -4776,6 +4804,48 @@ void GraphicsPipeline::MakePipeline(VkRenderPass render_pass, Common::ThreadWork
             color_blend_ci.attachmentCount
         );
         GPU::Logging::GPULogger::GetInstance().LogPipelineStateChange(pipeline_info);
+    }
+    return made;
+}
+
+GraphicsPipeline::ShaderModules GraphicsPipeline::MakeModules(
+    const std::array<std::vector<u32>, NUM_STAGES>& code) const {
+    ShaderModules modules;
+    for (size_t stage = 0; stage < NUM_STAGES; ++stage) {
+        if (!code[stage].empty()) {
+            modules[stage] = BuildGuestShader(device, code[stage], key.unique_hashes[stage + 1]);
+        }
+    }
+    return modules;
+}
+
+std::vector<VideoCommon::ShaderCacheV2::FinishedStage> GraphicsPipeline::FinishedStages(
+    const std::array<std::vector<u32>, NUM_STAGES>& code) const {
+    std::vector<VideoCommon::ShaderCacheV2::FinishedStage> stages;
+    for (size_t stage = 0; stage < NUM_STAGES; ++stage) {
+        if (!code[stage].empty()) {
+            stages.push_back({static_cast<u32>(stage), code[stage], &stage_infos[stage]});
+        }
+    }
+    return stages;
+}
+
+void GraphicsPipeline::UpdateShaders(VkRenderPass render_pass) {
+    std::array<std::vector<u32>, NUM_STAGES> code;
+    for (size_t stage = 0; stage < NUM_STAGES; ++stage) {
+        code[stage] = DecompressSpirv(kept_spirv[stage]);
+    }
+    try {
+        vk::Pipeline made = MakePipeline(render_pass, nullptr, MakeModules(code));
+        bound_pipeline.store(*made, std::memory_order_release);
+        update.updates->Replaced(update.key, FinishedStages(code),
+                                 std::exchange(pipeline, std::move(made)));
+    } catch (const vk::Exception& exception) {
+        update.updates->Shaders().Refused();
+        LOG_ERROR(Render_Vulkan,
+                  "Graphics pipeline {:016x} keeps an earlier build's shaders, the driver refused "
+                  "this build's: {}",
+                  key.Hash(), exception.what());
     }
 }
 

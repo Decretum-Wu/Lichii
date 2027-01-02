@@ -190,6 +190,17 @@ std::optional<ShaderCacheV2::PipelineBinaries> Capture(const vk::DeviceDispatch&
 
 } // Anonymous namespace
 
+ShaderCacheV2::DeviceIdentity MakeDeviceIdentity(const Device& device) {
+    ShaderCacheV2::DeviceIdentity identity{
+        .vendor_id = device.GetVendorID(),
+        .device_id = device.GetDeviceID(),
+        .driver_id = static_cast<u32>(device.GetDriverID()),
+        .driver_version = device.GetDriverVersion(),
+    };
+    std::ranges::copy(device.GetPipelineCacheUUID(), identity.pipeline_cache_uuid.begin());
+    return identity;
+}
+
 std::unique_ptr<PipelineBinaries> PipelineBinaries::Open(const Device& device,
                                                          const std::filesystem::path& directory) {
     const vk::DeviceDispatch& dld = device.GetDispatchLoader();
@@ -201,13 +212,7 @@ std::unique_ptr<PipelineBinaries> PipelineBinaries::Open(const Device& device,
     // No global key (vkGetPipelineKeyKHR without a create info): NVIDIA 610.88 overwrites the low
     // half of RDI there, a register the caller keeps. The driver version and cache UUID name the
     // driver, and each blob is checked against its pipeline's key.
-    ShaderCacheV2::DeviceIdentity identity{
-        .vendor_id = device.GetVendorID(),
-        .device_id = device.GetDeviceID(),
-        .driver_id = static_cast<u32>(device.GetDriverID()),
-        .driver_version = device.GetDriverVersion(),
-    };
-    std::ranges::copy(device.GetPipelineCacheUUID(), identity.pipeline_cache_uuid.begin());
+    const ShaderCacheV2::DeviceIdentity identity = MakeDeviceIdentity(device);
     auto binaries = std::make_unique<PipelineBinaries>(
         device, directory / ShaderCacheV2::DriverFileName, identity);
     if (binaries->store.Discarded() == ShaderCacheV2::DriverBlobDiscard::OtherIdentity) {

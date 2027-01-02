@@ -10,6 +10,7 @@
 #include <condition_variable>
 #include <functional>
 #include <mutex>
+#include <optional>
 #include <span>
 #include <utility>
 
@@ -153,7 +154,7 @@ public:
     [[nodiscard]] bool CanReplaceOcarinaUpscale() const;
 
     bool IsBound() const noexcept {
-        return static_cast<bool>(pipeline);
+        return bound_pipeline.load(std::memory_order_acquire) != VK_NULL_HANDLE;
     }
 
     [[nodiscard]] u64 ShaderHash() const noexcept {
@@ -174,7 +175,8 @@ public:
     /// @return True when the pipeline is built.
     [[nodiscard]] bool WaitBuilt(std::chrono::microseconds timeout);
 
-    /// The SPIR-V (zstd) the pipeline was built from; read it only once IsBuilt().
+    /// The SPIR-V (zstd) the pipeline was built from, or is being updated to; read it only once
+    /// IsBuilt().
     [[nodiscard]] const std::vector<u8>& KeptSpirv() const noexcept {
         return kept_spirv;
     }
@@ -213,7 +215,13 @@ public:
 
     /// Whether no build of this pipeline is left queued on a worker thread, which holds it
     [[nodiscard]] bool IsBuildTaskDone() const noexcept {
-        return !jobs || job.Ready();
+        return (!jobs || job.Ready()) && !IsUpdating();
+    }
+
+    /// Whether the background still compiles this build's shader for it, which started with an
+    /// earlier build's (PipelineUpdates)
+    [[nodiscard]] bool IsUpdating() const noexcept {
+        return IsBuilt() && update_build && !update_build->IsBuilt();
     }
 
     /// Builds it on this thread, for a pipeline made with PipelineBuildQueue::owner_builds
@@ -224,6 +232,16 @@ public:
 private:
     /// Builds the pipeline once, on whichever thread gets here first.
     void RunBuild();
+
+    [[nodiscard]] vk::Pipeline MakePipeline(VkShaderModule module);
+
+    [[nodiscard]] std::array<VideoCommon::ShaderCacheV2::FinishedStage, 1> FinishedStages(
+        std::span<const u32> code) const {
+        return {VideoCommon::ShaderCacheV2::FinishedStage{0, code, &info}};
+    }
+
+    /// Compiles kept_spirv and binds it from then on, in place of an earlier build's.
+    void UpdateShader();
 
     /// Configure's tail, once the buffer entries are queued: image descriptors, descriptor
     /// memory and the binding.
@@ -266,7 +284,10 @@ private:
     DescriptorAllocator descriptor_allocator;
     VkPipelineLayout pipeline_layout{}; ///< Owned by the PipelineLayoutCache
     vk::DescriptorUpdateTemplate descriptor_update_template;
-    vk::Pipeline pipeline;
+    const PipelineUpdate update;
+    vk::Pipeline pipeline; ///< Only for the build and the update
+    std::atomic<VkPipeline> bound_pipeline{}; ///< What dispatches bind
+    std::optional<PipelineBuild> update_build; ///< Made by the build
 
     std::function<void()> build_task;
     std::atomic_bool build_claimed{false};

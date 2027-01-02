@@ -156,6 +156,7 @@ struct KeptGraphicsStages {
     std::array<std::unique_ptr<Shader::Info>, NUM_STAGES> infos;
     std::optional<MeshEmulationSetup> mesh_emulation;
     VideoCommon::EvictedPointerSlots::Slots mapped_pointers;
+    PipelineUpdate update;
 
     /// Memory it holds, roughly
     [[nodiscard]] u64 Bytes() const noexcept;
@@ -513,6 +514,12 @@ public:
         return build->Failed();
     }
 
+    /// Whether the background still compiles this build's shaders for it, which started with an
+    /// earlier build's (PipelineUpdates). It can't go before that ended.
+    [[nodiscard]] bool IsUpdating() const noexcept {
+        return IsBuilt() && update_build && !update_build->IsBuilt();
+    }
+
     /// Fast draw (nx2_fast_draw.h): whether draws can keep the image views and samplers the last
     /// captured Configure resolved. Handles computed at draw time are evaluated again for each
     /// delta draw (ComputedHandlesChanged).
@@ -651,7 +658,21 @@ private:
 
     void RecordBinding(const PreparedBinding& binding, const DescriptorUpdateEntry* descriptor_data);
 
-    void MakePipeline(VkRenderPass render_pass, Common::ThreadWorker* fragment_workers);
+    using ShaderModules = std::array<vk::ShaderModule, NUM_STAGES>;
+
+    [[nodiscard]] ShaderModules MakeModules(
+        const std::array<std::vector<u32>, NUM_STAGES>& code) const;
+
+    [[nodiscard]] std::vector<VideoCommon::ShaderCacheV2::FinishedStage> FinishedStages(
+        const std::array<std::vector<u32>, NUM_STAGES>& code) const;
+
+    /// Null for a mesh pipeline the device can't draw
+    [[nodiscard]] vk::Pipeline MakePipeline(VkRenderPass render_pass,
+                                            Common::ThreadWorker* fragment_workers,
+                                            const ShaderModules& modules);
+
+    /// Compiles kept_spirv and binds it from then on, in place of an earlier build's.
+    void UpdateShaders(VkRenderPass render_pass);
 
     /// Frees what a failed build had made. Only at the end of the build, before it counts as built.
     void ReleaseFailedBuild() noexcept;
@@ -685,8 +706,9 @@ private:
     bool used{};
 
     std::array<std::vector<u32>, NUM_STAGES> spirv; ///< Until the build makes its modules
-    std::array<vk::ShaderModule, NUM_STAGES> spv_modules;
-    std::array<std::vector<u8>, NUM_STAGES> kept_spirv; ///< zstd, after the build
+    /// zstd, after the build: this build's, also while the pipeline runs an earlier build's
+    std::array<std::vector<u8>, NUM_STAGES> kept_spirv;
+    const PipelineUpdate update;
 
     std::array<Shader::Info, NUM_STAGES> stage_infos;
     VideoCommon::DepthFeedback depth_feedback{VideoCommon::DepthFeedback::None};
@@ -879,7 +901,8 @@ private:
     GraphicsPipelineLibraryCache* const library_cache;
     std::array<u128, NUM_STAGES> spirv_hashes{};
     std::array<std::shared_ptr<const GplLibrary>, 4> gpl_libraries;
-    vk::Pipeline pipeline;
+    vk::Pipeline pipeline; ///< Only for the build and the update, which draws don't wait for
+    std::atomic<VkPipeline> bound_pipeline{}; ///< What draws bind
     bool wait_timed_out{false};
 
     DescriptorBufferLayout descriptor_buffer_layout;
@@ -922,6 +945,7 @@ private:
     bool any_texture_is_storage_ptr{false};
     mutable bool built_cached{false};
 
+    std::optional<PipelineBuild> update_build; ///< Made by the build, so it goes after it
     std::optional<PipelineBuild> build;
 };
 

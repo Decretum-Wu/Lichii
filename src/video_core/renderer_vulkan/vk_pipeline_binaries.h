@@ -15,6 +15,9 @@ namespace Vulkan {
 
 class Device;
 
+/// What the files beside the v2 log that only one device and driver can use are for
+[[nodiscard]] VideoCommon::ShaderCacheV2::DeviceIdentity MakeDeviceIdentity(const Device& device);
+
 /// Shader cache v2's driver layer on VK_KHR_pipeline_binary, which only v2 enables, and only on
 /// drivers that don't prefer their own cache (Device). A pipeline is built from the binaries stored
 /// for its v2 key when the driver's key of its create info is still theirs; otherwise, or when the

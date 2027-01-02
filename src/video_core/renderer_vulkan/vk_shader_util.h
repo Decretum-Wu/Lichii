@@ -24,6 +24,9 @@ vk::ShaderModule BuildShader(const Device& device, std::span<const u32> code);
 /// GPU hang report on, carrying the hash in its SPIR-V (NameSpirvProgram).
 vk::ShaderModule BuildGuestShader(const Device& device, std::span<const u32> code, u64 hash);
 
+/// SPIR-V a pipeline keeps compressed
+[[nodiscard]] std::vector<u32> DecompressSpirv(std::span<const u8> zstd);
+
 /// The module with OpSourceExtension "lichii <hash>" first in its debug section, so a driver's
 /// copy of the SPIR-V (RADV's GPU hang report keeps the bound pipelines') names the program.
 [[nodiscard]] inline std::vector<u32> NameSpirvProgram(std::span<const u32> code, u64 hash) {

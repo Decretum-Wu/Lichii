@@ -458,6 +458,82 @@ std::vector<ShaderCacheV2::LogAppend> RelinkPipelineRecords(
     return appends;
 }
 
+ShaderCacheV2::FinishedKey GraphicsFinishedKey(const GraphicsPipelineCacheKey& key,
+                                               std::span<Shader::Environment* const> envs) {
+    std::vector<u64> reads;
+    for (const Shader::Environment* const env : envs) {
+        reads.push_back(env->RecordedReads());
+    }
+    return ShaderCacheV2::MakeFinishedKey(
+        false, GraphicsRecordKey(key),
+        ShaderCacheV2::Hash64({reinterpret_cast<const u8*>(reads.data()),
+                               reads.size() * sizeof(u64)}));
+}
+
+ShaderCacheV2::FinishedKey ComputeFinishedKey(const ComputePipelineCacheKey& key,
+                                              const Shader::Environment& env) {
+    return ShaderCacheV2::MakeFinishedKey(true, key.Hash(), env.RecordedReads());
+}
+
+namespace {
+/// The finished shaders' key of a graphics or compute record; none for a damaged record
+std::optional<ShaderCacheV2::FinishedKey> RecordedFinishedKey(std::span<const u8> payload) {
+    std::optional<ShaderCacheV2::FinishedKey> found;
+    Common::UniqueFunction<void, std::istream&, VideoCommon::FileEnvironment> compute{
+        [&found](std::istream& file, VideoCommon::FileEnvironment env) {
+            ComputePipelineCacheKey key;
+            file.read(reinterpret_cast<char*>(&key), sizeof(key));
+            found = ComputeFinishedKey(key, env);
+        }};
+    Common::UniqueFunction<void, std::istream&, std::vector<VideoCommon::FileEnvironment>> graphics{
+        [&found](std::istream& file, std::vector<VideoCommon::FileEnvironment> envs) {
+            GraphicsPipelineCacheKey key;
+            file.read(reinterpret_cast<char*>(&key), sizeof(key));
+            std::vector<Shader::Environment*> pointers;
+            for (auto& env : envs) {
+                pointers.push_back(&env);
+            }
+            found = GraphicsFinishedKey(key, pointers);
+        }};
+    try {
+        VideoCommon::ReadPipelinePayload(payload, compute, graphics);
+    } catch (const std::ios_base::failure&) {
+        return std::nullopt;
+    }
+    return found;
+}
+} // Anonymous namespace
+
+void MoveFinishedShaders(ShaderCacheV2::FinishedShaders& finished,
+                         std::span<const ShaderCacheV2::LogRecord> live,
+                         std::span<const ShaderCacheV2::LogAppend> appends,
+                         const ShaderCacheV2::ForEach& for_each) {
+    std::unordered_map<u64, const ShaderCacheV2::LogRecord*> records;
+    for (const ShaderCacheV2::LogRecord& record : live) {
+        if (record.kind == RecordKind::Graphics || record.kind == RecordKind::Compute) {
+            records.emplace(record.key, &record);
+        }
+    }
+    // A record whose key moved is followed by the old key's tombstone.
+    std::vector<std::pair<const ShaderCacheV2::LogRecord*, const ShaderCacheV2::LogAppend*>> moves;
+    for (size_t index = 1; index < appends.size(); ++index) {
+        if (appends[index].kind != RecordKind::Tombstone) {
+            continue;
+        }
+        if (const auto it = records.find(appends[index].key); it != records.end()) {
+            moves.emplace_back(it->second, &appends[index - 1]);
+        }
+    }
+    for_each(moves.size(), [&](size_t index) {
+        const auto& [older, now] = moves[index];
+        const auto from = RecordedFinishedKey(older->payload);
+        const auto to = RecordedFinishedKey(now->payload);
+        if (from && to) {
+            finished.Move(*from, *to);
+        }
+    });
+}
+
 namespace {
 struct UsedSession {
     u64 key;

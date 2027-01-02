@@ -74,6 +74,7 @@
 #include "video_core/renderer_vulkan/legends_za_padding.h"
 #include "video_core/renderer_vulkan/pipeline_shader_emission.h"
 #include "video_core/renderer_vulkan/pipeline_statistics.h"
+#include "video_core/renderer_vulkan/pipeline_updates.h"
 #include "video_core/renderer_vulkan/vertex_repack.h"
 #include "video_core/renderer_vulkan/vk_compute_pipeline.h"
 #include "video_core/renderer_vulkan/vk_cooperative_hmma_test.h"
@@ -1176,7 +1177,6 @@ constexpr size_t MaxComputeWithoutUsedList = 512;
 // measured ~100 MiB of commit per driver compile in flight (24 at once held ~2.5 GB more than
 // idle). A translation's IR pools grow with the program; calibrated so large caches saturate
 // multi-core CPUs without exceeding the scheduler memory budget.
-constexpr u64 DriverCompileBytes = u64{96} << 20;
 
 u64 TranslationBytes(u64 record_bytes) {
     return std::clamp<u64>(record_bytes * 64, u64{4} << 20, u64{128} << 20);
@@ -1266,6 +1266,7 @@ PipelineCache::~PipelineCache() {
         pipeline_binaries->LogCounts("at the end of the session");
         pipeline_binaries.reset();
     }
+    pipeline_updates.reset();
 }
 
 void ComputePrebuildBatch::Build() {
@@ -1690,6 +1691,23 @@ ComputePipeline* PipelineCache::UnlentComputePipeline(u64& native_key) {
     return result;
 }
 
+namespace {
+/// The settings that change what the shaders are translated to, for the finished shaders. What the
+/// device supports is in its identity.
+u64 EmissionSettings() {
+    const auto& resolution = Settings::values.resolution_info;
+    const std::array<u32, 6> settings{
+        resolution.active ? 1U : 0U,
+        resolution.up_scale,
+        resolution.down_shift,
+        Settings::values.disable_shader_loop_safety_checks.GetValue() ? 1U : 0U,
+        Settings::values.fix_bloom_effects.GetValue() ? 1U : 0U,
+        Settings::values.renderer_debug.GetValue() ? 1U : 0U,
+    };
+    return Common::CityHash64(reinterpret_cast<const char*>(settings.data()), sizeof(settings));
+}
+} // Anonymous namespace
+
 void PipelineCache::LoadDiskResources(u64 title_id, std::stop_token stop_loading,
                                       const VideoCore::DiskResourceLoadCallback& callback) {
     if (title_id == 0) {
@@ -1705,6 +1723,7 @@ void PipelineCache::LoadDiskResources(u64 title_id, std::stop_token stop_loading
         shader_cache_v2 = nullptr;
         cache_v2.reset();
         pipeline_binaries.reset();
+        pipeline_updates.reset();
     }
 
     namespace StutterTrace = VideoCommon::StutterTrace;
@@ -1759,6 +1778,9 @@ void PipelineCache::LoadDiskResources(u64 title_id, std::stop_token stop_loading
     }
     shader_cache_v2 = cache_v2.get();
     pipeline_binaries = PipelineBinaries::Open(device, base_dir);
+    pipeline_updates = std::make_shared<PipelineUpdates>(
+        *shader_jobs, base_dir / CacheV2::FinishedFileName, MakeDeviceIdentity(device),
+        EmissionSettings(), use_vulkan_pipeline_cache);
     // Without the lock: another emulator's appends are complete records or a cut-off tail.
     // The payload hashes are checked on the shader job workers.
     auto log_v2 = std::make_shared<CacheV2::LogFile>(CacheV2::ReadLogFile(
@@ -1847,11 +1869,15 @@ bool PipelineCache::KeyFitsDevice(const GraphicsPipelineCacheKey& key) const {
            dynamic_features.has_provoking_vertex_tf_preserve;
 }
 
-PipelineBuildQueue PipelineCache::BuildQueue(bool build_in_parallel, u64 cpu_bytes) {
+PipelineBuildQueue PipelineCache::BuildQueue(bool build_in_parallel, u64 cpu_bytes,
+                                             PipelineUpdate update) {
     if (!build_in_parallel) {
-        return {.owner_builds = true};
+        return {.owner_builds = true, .update = std::move(update)};
     }
-    return {.jobs = &*shader_jobs, .cpu_bytes = cpu_bytes, .driver_bytes = DriverCompileBytes};
+    return {.jobs = &*shader_jobs,
+            .cpu_bytes = cpu_bytes,
+            .driver_bytes = DriverCompileBytes,
+            .update = std::move(update)};
 }
 
 std::shared_ptr<ShaderPools> PipelineCache::TakeSparePools() {
@@ -2053,6 +2079,8 @@ void PipelineCache::LoadPipelinesV2(u64 title_id,
             RelinkPipelineRecords(log->parsed.live, revalidated.relinked,
                                   [&stop_loading] { return stop_loading.stop_requested(); }));
         if (!stop_loading.stop_requested()) {
+            MoveFinishedShaders(pipeline_updates->Shaders(), log->parsed.live, *relinked_appends,
+                                for_each);
             for (const CacheV2::LogAppend& append : *relinked_appends) {
                 cache_v2->Writer().Append({relinked_appends, &append});
                 replaced_records.insert(append.key);
@@ -2651,6 +2679,12 @@ void PipelineCache::LoadPipelinesV2(u64 title_id,
             older_admitted + older_left, skipped_pipelines, deferred_pipelines,
             older_left + skipped_pipelines - (deferred_pipelines - older_admitted),
             prebuild_limit, state.driver_builds.Summary());
+        const CacheV2::FinishedShaders::Counts finished = pipeline_updates->Shaders().GetCounts();
+        LOG_INFO(Render_Vulkan,
+                 "Finished shaders: {} pipelines as the driver last compiled them, {} started with "
+                 "an earlier build's while this build's compile, {} waited for because an earlier "
+                 "build's don't fit, {} stored",
+                 finished.same, finished.older, finished.unsafe, finished.stored);
         if (state.graphics_left_out != 0) {
             LOG_INFO(Render_Vulkan,
                      "The PC is short of memory: {} of the pipelines build_all_cached_shaders adds "
@@ -2884,7 +2918,9 @@ void PipelineCache::PrecacheShaders(u64 title_id, std::stop_token stop_loading,
                         env.SetGuessMissing(low_only ? &low : &defaults);
                         ShaderPools pools;
                         auto pipeline =
-                            CreateComputePipeline(pools, lookup, env, nullptr, false).pipeline;
+                            CreateComputePipeline(pools, lookup, env, nullptr, false, nullptr,
+                                                  false, true)
+                                .pipeline;
                         if (!pipeline) {
                             no_layout += env.LacksLocalMemoryLayout() ? 1 : 0;
                             return {};
@@ -3458,8 +3494,14 @@ void PipelineCache::TickFrame(bool allow_evict) {
         graphics_libraries.Report();
     }
     HarvestReadyAsyncGraphicsBuilds();
+    if (pipeline_updates) {
+        for (size_t replaced = pipeline_updates->TickFrame(scheduler); replaced != 0; --replaced) {
+            QueueVulkanPipelineCacheFlush();
+        }
+    }
     while (!evicted_pipelines.empty() && scheduler.IsFree(evicted_pipelines.front().first) &&
-           (!evicted_pipelines.front().second || evicted_pipelines.front().second->IsBuilt())) {
+           (!evicted_pipelines.front().second || (evicted_pipelines.front().second->IsBuilt() &&
+                                                  !evicted_pipelines.front().second->IsUpdating()))) {
         evicted_pipelines.pop_front();
     }
     while (!retired_compute_pipelines.empty() &&
@@ -3538,7 +3580,8 @@ void PipelineCache::EvictUnusedPipelines() {
         std::vector<u64> last_uses;
         for (const auto& [key, pipeline] : graphics_cache) {
             if (pipeline != nullptr && pipeline.get() != current_pipeline &&
-                CountsAsBuilt(*pipeline) && pipeline->LastUse() < cutoff) {
+                CountsAsBuilt(*pipeline) && !pipeline->IsUpdating() &&
+                pipeline->LastUse() < cutoff) {
                 keys.push_back(key);
                 last_uses.push_back(pipeline->WasUsed() ? pipeline->LastUse() : 0);
             }
@@ -3550,7 +3593,8 @@ void PipelineCache::EvictUnusedPipelines() {
         size_t kept_prebuilt = 0;
         for (const auto& [key, pipeline] : graphics_cache) {
             if (pipeline == nullptr || pipeline.get() == current_pipeline ||
-                !CountsAsBuilt(*pipeline) || pipeline->LastUse() >= cutoff) {
+                !CountsAsBuilt(*pipeline) || pipeline->IsUpdating() ||
+                pipeline->LastUse() >= cutoff) {
                 continue;
             }
             if (!pipeline->WasUsed() && kept_prebuilt < MaxUnusedPrebuiltPipelines) {
@@ -3819,19 +3863,14 @@ std::unique_ptr<GraphicsPipeline> PipelineCache::RebuildGraphicsPipeline(KeptGra
     auto emit = [spirv = std::move(kept.spirv)] {
         std::array<std::vector<u32>, Maxwell::MaxShaderStage> code;
         for (size_t stage = 0; stage < code.size(); ++stage) {
-            if (spirv[stage].empty()) {
-                continue;
-            }
-            const std::vector<u8> data = Common::Compression::DecompressDataZSTD(spirv[stage]);
-            code[stage].resize(data.size() / sizeof(u32));
-            std::memcpy(code[stage].data(), data.data(), code[stage].size() * sizeof(u32));
+            code[stage] = DecompressSpirv(spirv[stage]);
         }
         return code;
     };
     auto pipeline = std::make_unique<GraphicsPipeline>(
         scheduler, buffer_cache, texture_cache, vulkan_pipeline_cache, pipeline_binaries.get(),
         &shader_notify, device, descriptor_pool, guest_descriptor_queue, descriptor_buffer_ring,
-        BuildQueue(true, bytes), fragment_library_workers.get(),
+        BuildQueue(true, bytes, std::move(kept.update)), fragment_library_workers.get(),
         fragment_library_workers ? &graphics_libraries : nullptr, nullptr, render_pass_cache,
         graphics_key,
         std::array<std::vector<u32>, Maxwell::MaxShaderStage>{}, infos, std::move(emit),
@@ -4646,7 +4685,8 @@ std::unique_ptr<GraphicsPipeline> PipelineCache::CreateGraphicsPipeline(
     auto pipeline = std::make_unique<GraphicsPipeline>(
         scheduler, buffer_cache, texture_cache, vulkan_pipeline_cache, pipeline_binaries.get(),
         &shader_notify, device, descriptor_pool, guest_descriptor_queue, descriptor_buffer_ring,
-        BuildQueue(build_in_parallel, defer_emission ? deferred_ir_bytes : 0),
+        BuildQueue(build_in_parallel, defer_emission ? deferred_ir_bytes : 0,
+                   {pipeline_updates, GraphicsFinishedKey(key, envs)}),
         fragment_library_workers.get(),
         fragment_library_workers ? &graphics_libraries : nullptr, statistics, render_pass_cache,
         key, std::move(stage_spirv),
@@ -5356,7 +5396,7 @@ ComputePipelineCacheEntry PipelineCache::CreateComputePipeline(const ComputePipe
 ComputePipelineCacheEntry PipelineCache::CreateComputePipeline(
     ShaderPools& pools, const ComputePipelineLookupKey& lookup, Shader::Environment& env,
     PipelineStatistics* statistics, bool build_in_parallel,
-    std::shared_ptr<ShaderPools> emit_pools, bool defer_local_memory) try {
+    std::shared_ptr<ShaderPools> emit_pools, bool defer_local_memory, bool precache) try {
     SCOPE_EXIT {
         if (emit_pools) {
             ReturnPools(std::move(emit_pools));
@@ -5413,6 +5453,10 @@ ComputePipelineCacheEntry PipelineCache::CreateComputePipeline(
         program.shared_memory_size = max_shared_memory;
     }
     KeepKnownRouting(program, key.unique_hash);
+    PipelineUpdate update;
+    if (!precache) {
+        update = {pipeline_updates, ComputeFinishedKey(key, env)};
+    }
     std::unique_ptr<ComputePipeline> pipeline;
     const u64 ir_bytes = emit_pools ? IrBytes(std::span(&program, 1)) : 0;
     if (auto ir_reservation = emit_pools ? queued_ir.TryReserve(ir_bytes) : nullptr) {
@@ -5442,7 +5486,7 @@ ComputePipelineCacheEntry PipelineCache::CreateComputePipeline(
         pipeline = std::make_unique<ComputePipeline>(
             device, scheduler, vulkan_pipeline_cache, pipeline_binaries.get(), binary_key,
             descriptor_pool, guest_descriptor_queue, descriptor_buffer_ring,
-            BuildQueue(build_in_parallel, ir_bytes), statistics,
+            BuildQueue(build_in_parallel, ir_bytes, std::move(update)), statistics,
             &shader_notify, info, vk::ShaderModule{}, key.unique_hash, std::vector<u8>{},
             std::move(emit));
     } else {
@@ -5460,8 +5504,8 @@ ComputePipelineCacheEntry PipelineCache::CreateComputePipeline(
         pipeline = std::make_unique<ComputePipeline>(
             device, scheduler, vulkan_pipeline_cache, pipeline_binaries.get(), binary_key,
             descriptor_pool, guest_descriptor_queue, descriptor_buffer_ring,
-            BuildQueue(build_in_parallel), statistics, &shader_notify, info, std::move(module),
-            key.unique_hash, std::move(kept_spirv));
+            BuildQueue(build_in_parallel, 0, std::move(update)), statistics, &shader_notify, info,
+            std::move(module), key.unique_hash, std::move(kept_spirv));
     }
     return {.pipeline = std::move(pipeline),
             .null_pointer_slots = env.IsNativeProgram() ? env.NullStoragePointerSlots()
@@ -5513,6 +5557,9 @@ bool PipelineCache::SerializeVulkanPipelineCache(const std::filesystem::path& fi
         // No cache to read: writing the file's header alone would replace a good one.
         return false;
     }
+    // What replaced an earlier build's shaders is in the cache read from here on
+    const auto updates = pipeline_updates;
+    const size_t waiting = updates ? updates->Shaders().WaitingForSave() : 0;
     size_t cache_size = 0;
     std::vector<char> cache_data;
     const VkResult result = TryReadVulkanPipelineCacheData(
@@ -5585,6 +5632,9 @@ bool PipelineCache::SerializeVulkanPipelineCache(const std::filesystem::path& fi
 
     LOG_INFO(Render_Vulkan, "Vulkan driver pipelines cached at: {}",
              Common::FS::PathToUTF8String(filename));
+    if (updates && result == VK_SUCCESS) {
+        updates->Shaders().StoreSaved(waiting);
+    }
     if (whole != nullptr) {
         *whole = result == VK_SUCCESS;
     }

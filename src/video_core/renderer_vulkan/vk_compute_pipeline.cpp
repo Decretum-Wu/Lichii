@@ -21,6 +21,7 @@
 #include "video_core/renderer_vulkan/pipeline_helper.h"
 #include "video_core/renderer_vulkan/pipeline_optimization.h"
 #include "video_core/renderer_vulkan/pipeline_statistics.h"
+#include "video_core/renderer_vulkan/pipeline_updates.h"
 #include "video_core/renderer_vulkan/vk_buffer_cache.h"
 #include "video_core/renderer_vulkan/vk_compute_pipeline.h"
 #include "video_core/renderer_vulkan/vk_descriptor_pool.h"
@@ -28,6 +29,7 @@
 #include "video_core/renderer_vulkan/vk_pipeline_binaries.h"
 #include "video_core/renderer_vulkan/vk_pipeline_cache.h"
 #include "video_core/renderer_vulkan/vk_scheduler.h"
+#include "video_core/renderer_vulkan/vk_shader_util.h"
 #include "video_core/renderer_vulkan/vk_update_descriptor.h"
 #include "video_core/shader_handle_program.h"
 #include "video_core/shader_notify.h"
@@ -222,7 +224,7 @@ ComputePipeline::ComputePipeline(const Device& device_, Scheduler& scheduler, vk
       descriptor_buffer_ring{descriptor_buffer_ring_}, info{info_},
       uses_cooperative_matrix{info_.uses_cooperative_matrix}, shader_hash{shader_hash_},
       spv_module(std::move(spv_module_)),
-      kept_spirv(std::move(kept_spirv_)) {
+      kept_spirv(std::move(kept_spirv_)), update{build_queue.update} {
     if (shader_notify) {
         shader_notify->MarkShaderBuilding();
         build_notify = shader_notify;
@@ -309,69 +311,19 @@ ComputePipeline::ComputePipeline(const Device& device_, Scheduler& scheduler, vk
     }
 
     auto func{[this, shader_notify, pipeline_statistics] {
-        const VkPipelineShaderStageRequiredSubgroupSizeCreateInfoEXT subgroup_size_ci{
-            .sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_REQUIRED_SUBGROUP_SIZE_CREATE_INFO_EXT,
-            .pNext = nullptr,
-            .requiredSubgroupSize = GuestWarpSize,
-        };
-        // Only warp-level ops observe the subgroup size. Forcing 32 on other shaders makes Intel
-        // compile SIMD32, which can spill a register-heavy kernel for minutes (Mario Kart World).
-        // A shader whose divergent barrier lost its execution barrier relies on a whole warp
-        // running in step: at a smaller subgroup size it reads stale shared memory, which shows as
-        // banding over the image in Mario Kart World on Intel's Windows driver. So does one that
-        // reads shared words other threads of its warp stored with no barrier between.
-        const bool uses_warp_ops = info.demoted_conditional_barrier ||
-                                   info.orders_warp_shared_memory || info.uses_subgroup_vote ||
-                                   info.uses_subgroup_invocation_id ||
-                                   info.uses_subgroup_shuffles || info.uses_subgroup_mask ||
-                                   info.uses_quad_shuffles || info.uses_fswzadd ||
-                                   uses_cooperative_matrix;
-        VkPipelineCreateFlags flags{};
-        if (device.IsKhrPipelineExecutablePropertiesEnabled() && Settings::values.renderer_debug.GetValue()) {
-            flags |= VK_PIPELINE_CREATE_CAPTURE_STATISTICS_BIT_KHR;
-        }
-        if (uses_descriptor_buffer) {
-            flags |= VK_PIPELINE_CREATE_DESCRIPTOR_BUFFER_BIT_EXT;
-        }
-        if (BuildsUnoptimized(device.GetDriverID(), shader_hash)) {
-            flags |= VK_PIPELINE_CREATE_DISABLE_OPTIMIZATION_BIT;
-        }
-        const VkComputePipelineCreateInfo compute_ci{
-            .sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO,
-            .pNext = nullptr,
-            .flags = flags,
-            .stage{
-                .sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
-                .pNext = device.IsExtSubgroupSizeControlSupported() && uses_warp_ops &&
-                                 device.IsGuestWarpSizeSupported(VK_SHADER_STAGE_COMPUTE_BIT)
-                             ? &subgroup_size_ci
-                             : nullptr,
-                .flags = ComputeStageCreateFlags(uses_cooperative_matrix),
-                .stage = VK_SHADER_STAGE_COMPUTE_BIT,
-                .module = *spv_module,
-                .pName = "main",
-                .pSpecializationInfo = nullptr,
-            },
-            .layout = pipeline_layout,
-            .basePipelineHandle = 0,
-            .basePipelineIndex = 0,
-        };
+        namespace CacheV2 = VideoCommon::ShaderCacheV2;
+        auto match = CacheV2::FinishedShaders::Match::None;
+        std::vector<u32> code;
         try {
-            const std::array<u64, 1> traced{shader_hash};
-            const bool unoptimized = (flags & VK_PIPELINE_CREATE_DISABLE_OPTIMIZATION_BIT) != 0;
-            const auto trace_begin = std::chrono::steady_clock::now();
-            TracePipelineBuild("BEGIN", "compute", shader_hash, traced, unoptimized);
-            std::optional<Common::Nx2Activity::WorkScope> building;
-            building.emplace(Common::Nx2Activity::Work::ComputeBuild, shader_hash);
-            pipeline = binaries ? binaries->CreateComputePipeline(compute_ci, *pipeline_cache,
-                                                                  binary_key)
-                                : device.GetLogical().CreateComputePipeline(compute_ci,
-                                                                            *pipeline_cache);
-            building.reset();
-            TracePipelineBuild("END", "compute", shader_hash, traced, unoptimized,
-                               std::chrono::duration<double, std::milli>(
-                                   std::chrono::steady_clock::now() - trace_begin)
-                                   .count());
+            if (update.updates) {
+                code = DecompressSpirv(kept_spirv);
+                auto found = update.updates->Shaders().Find(update.key, FinishedStages(code));
+                match = found.match;
+                if (match == CacheV2::FinishedShaders::Match::Older) {
+                    spv_module = BuildGuestShader(device, found.older[0], shader_hash);
+                }
+            }
+            pipeline = MakePipeline(*spv_module);
         } catch (const vk::Exception& exception) {
             LOG_CRITICAL(Render_Vulkan, "Driver rejected compute shader {:016X}: {}", shader_hash,
                          exception.what());
@@ -399,6 +351,17 @@ ComputePipeline::ComputePipeline(const Device& device_, Scheduler& scheduler, vk
         // Nothing reads the module once the pipeline exists; the driver keeps its SPIR-V while it
         // lives.
         spv_module.reset();
+        bound_pipeline.store(*pipeline, std::memory_order_release);
+        if (match == CacheV2::FinishedShaders::Match::Older) {
+            update_build.emplace(
+                PipelineBuildQueue{.jobs = &update.updates->Jobs(),
+                                   .driver_bytes = DriverCompileBytes,
+                                   .update = {},
+                                   .priority = VideoCommon::ShaderJobPriority::Background},
+                [this] { UpdateShader(); });
+        } else if (update.updates && match == CacheV2::FinishedShaders::Match::None) {
+            update.updates->Shaders().Store(update.key, FinishedStages(code));
+        }
         std::scoped_lock lock{build_mutex};
         is_built = true;
         build_condvar.notify_all();
@@ -462,6 +425,88 @@ ComputePipeline::~ComputePipeline() {
     }
     // A dropped build never ran, and never counted itself as done.
     NotifyBuilt();
+}
+
+vk::Pipeline ComputePipeline::MakePipeline(VkShaderModule module) {
+    const VkPipelineShaderStageRequiredSubgroupSizeCreateInfoEXT subgroup_size_ci{
+        .sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_REQUIRED_SUBGROUP_SIZE_CREATE_INFO_EXT,
+        .pNext = nullptr,
+        .requiredSubgroupSize = GuestWarpSize,
+    };
+    // Only warp-level ops observe the subgroup size. Forcing 32 on other shaders makes Intel
+    // compile SIMD32, which can spill a register-heavy kernel for minutes (Mario Kart World).
+    // A shader whose divergent barrier lost its execution barrier relies on a whole warp
+    // running in step: at a smaller subgroup size it reads stale shared memory, which shows as
+    // banding over the image in Mario Kart World on Intel's Windows driver. So does one that
+    // reads shared words other threads of its warp stored with no barrier between.
+    const bool uses_warp_ops = info.demoted_conditional_barrier ||
+                               info.orders_warp_shared_memory || info.uses_subgroup_vote ||
+                               info.uses_subgroup_invocation_id ||
+                               info.uses_subgroup_shuffles || info.uses_subgroup_mask ||
+                               info.uses_quad_shuffles || info.uses_fswzadd ||
+                               uses_cooperative_matrix;
+    VkPipelineCreateFlags flags{};
+    if (device.IsKhrPipelineExecutablePropertiesEnabled() && Settings::values.renderer_debug.GetValue()) {
+        flags |= VK_PIPELINE_CREATE_CAPTURE_STATISTICS_BIT_KHR;
+    }
+    if (uses_descriptor_buffer) {
+        flags |= VK_PIPELINE_CREATE_DESCRIPTOR_BUFFER_BIT_EXT;
+    }
+    if (BuildsUnoptimized(device.GetDriverID(), shader_hash)) {
+        flags |= VK_PIPELINE_CREATE_DISABLE_OPTIMIZATION_BIT;
+    }
+    const VkComputePipelineCreateInfo compute_ci{
+        .sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO,
+        .pNext = nullptr,
+        .flags = flags,
+        .stage{
+            .sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
+            .pNext = device.IsExtSubgroupSizeControlSupported() && uses_warp_ops &&
+                             device.IsGuestWarpSizeSupported(VK_SHADER_STAGE_COMPUTE_BIT)
+                         ? &subgroup_size_ci
+                         : nullptr,
+            .flags = ComputeStageCreateFlags(uses_cooperative_matrix),
+            .stage = VK_SHADER_STAGE_COMPUTE_BIT,
+            .module = module,
+            .pName = "main",
+            .pSpecializationInfo = nullptr,
+        },
+        .layout = pipeline_layout,
+        .basePipelineHandle = 0,
+        .basePipelineIndex = 0,
+    };
+    const std::array<u64, 1> traced{shader_hash};
+    const bool unoptimized = (flags & VK_PIPELINE_CREATE_DISABLE_OPTIMIZATION_BIT) != 0;
+    const auto trace_begin = std::chrono::steady_clock::now();
+    TracePipelineBuild("BEGIN", "compute", shader_hash, traced, unoptimized);
+    std::optional<Common::Nx2Activity::WorkScope> building;
+    building.emplace(Common::Nx2Activity::Work::ComputeBuild, shader_hash);
+    vk::Pipeline made =
+        binaries ? binaries->CreateComputePipeline(compute_ci, *pipeline_cache, binary_key)
+                 : device.GetLogical().CreateComputePipeline(compute_ci, *pipeline_cache);
+    building.reset();
+    TracePipelineBuild("END", "compute", shader_hash, traced, unoptimized,
+                       std::chrono::duration<double, std::milli>(
+                           std::chrono::steady_clock::now() - trace_begin)
+                           .count());
+    return made;
+}
+
+void ComputePipeline::UpdateShader() {
+    const std::vector<u32> code = DecompressSpirv(kept_spirv);
+    try {
+        const vk::ShaderModule module{BuildGuestShader(device, code, shader_hash)};
+        vk::Pipeline made = MakePipeline(*module);
+        bound_pipeline.store(*made, std::memory_order_release);
+        update.updates->Replaced(update.key, FinishedStages(code),
+                                 std::exchange(pipeline, std::move(made)));
+    } catch (const vk::Exception& exception) {
+        update.updates->Shaders().Refused();
+        LOG_ERROR(Render_Vulkan,
+                  "Compute shader {:016X} stays an earlier build's, the driver refused this "
+                  "build's: {}",
+                  shader_hash, exception.what());
+    }
 }
 
 void ComputePipeline::NotifyBuilt() noexcept {
@@ -1174,10 +1219,11 @@ ComputePipeline::ConfigureResult ComputePipeline::FinishConfigure(
                 descriptor_buffer_ring.BindingInfo(descriptor_buffer_chunk)};
             cmdbuf.BindDescriptorBuffersEXT(binding_info);
         }
-        if (!pipeline) {
+        const VkPipeline handle = bound_pipeline.load(std::memory_order_acquire);
+        if (handle == VK_NULL_HANDLE) {
             return;
         }
-        cmdbuf.BindPipeline(VK_PIPELINE_BIND_POINT_COMPUTE, *pipeline);
+        cmdbuf.BindPipeline(VK_PIPELINE_BIND_POINT_COMPUTE, handle);
         if (!descriptor_set_layout) {
             return;
         }

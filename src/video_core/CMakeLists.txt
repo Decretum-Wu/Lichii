@@ -239,6 +239,8 @@ add_library(video_core STATIC
     renderer_vulkan/pipeline_build_failure.cpp
     renderer_vulkan/pipeline_build_failure.h
     renderer_vulkan/pipeline_build_trace.h
+    renderer_vulkan/pipeline_updates.cpp
+    renderer_vulkan/pipeline_updates.h
     renderer_vulkan/pipeline_eviction_policy.h
     renderer_vulkan/pipeline_helper.h
     renderer_vulkan/pipeline_optimization.h
@@ -385,9 +387,14 @@ add_library(video_core STATIC
     shader_cache_v2/cache_writer.h
     shader_cache_v2/driver_blobs.cpp
     shader_cache_v2/driver_blobs.h
+    shader_cache_v2/finished_shaders.cpp
+    shader_cache_v2/finished_shaders.h
     shader_cache_v2/payload_io.h
     shader_cache_v2/records.cpp
     shader_cache_v2/records.h
+    shader_cache_v2/shader_description.cpp
+    shader_cache_v2/shader_interface.cpp
+    shader_cache_v2/shader_interface.h
     shader_environment.cpp
     shader_environment.h
     evicted_pointer_slots.h
@@ -576,6 +583,9 @@ target_link_libraries(video_core PRIVATE zstd::zstd ZLIB::ZLIB)
 # Shader cache v2: record checksums, and a hash of the native lowering sources made at build time,
 # so that a record lowered by another lowering is told apart (ShaderCacheV2::LoweringStamp).
 target_link_libraries(video_core PRIVATE xxhash)
+if (BOOST_NO_HEADERS)
+    target_link_libraries(video_core PRIVATE Boost::pfr)
+endif()
 cmake_path(GET CMAKE_CURRENT_SOURCE_DIR PARENT_PATH lowering_source_dir)
 file(GLOB_RECURSE lowering_sources CONFIGURE_DEPENDS RELATIVE "${lowering_source_dir}"
      "${lowering_source_dir}/shader_recompiler/frontend/ampere/*")

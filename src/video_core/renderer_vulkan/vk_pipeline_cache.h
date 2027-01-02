@@ -444,11 +444,13 @@ private:
                                                      PipelineStatistics* statistics,
                                                      bool build_in_parallel,
                                                      std::shared_ptr<ShaderPools> emit_pools = nullptr,
-                                                     bool defer_local_memory = false);
+                                                     bool defer_local_memory = false,
+                                                     bool precache = false);
 
     /// Where CreateGraphicsPipeline and CreateComputePipeline build; `cpu_bytes` estimates the
     /// IR a deferred emission holds
-    [[nodiscard]] PipelineBuildQueue BuildQueue(bool build_in_parallel, u64 cpu_bytes = 0);
+    [[nodiscard]] PipelineBuildQueue BuildQueue(bool build_in_parallel, u64 cpu_bytes = 0,
+                                                PipelineUpdate update = {});
 
     /// Whether the device can build a cached graphics pipeline of this key: its dynamic state
     /// and provoking vertex must match the device's
@@ -610,6 +612,9 @@ private:
     std::unique_ptr<VideoCommon::ShaderCacheV2::Cache> cache_v2;
     /// Its driver layer, where the device has VK_KHR_pipeline_binary
     std::unique_ptr<PipelineBinaries> pipeline_binaries;
+    /// The title's finished shaders, and the pipelines that started with an earlier build's. The
+    /// pipelines share it.
+    std::shared_ptr<PipelineUpdates> pipeline_updates;
     u64 used_session_key{};
     u64 used_session_time{};
 

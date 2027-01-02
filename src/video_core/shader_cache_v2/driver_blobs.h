@@ -121,6 +121,9 @@ public:
     /// writer has put it in the file.
     [[nodiscard]] std::optional<std::vector<u8>> Find(RecordKind kind, u64 key);
 
+    /// Whether a payload of this key is stored or queued for the file, without reading it
+    [[nodiscard]] bool Contains(RecordKind kind, u64 key) const;
+
     /// A pipeline was built from the payload Find gave
     void Used(RecordKind kind, u64 key);
 

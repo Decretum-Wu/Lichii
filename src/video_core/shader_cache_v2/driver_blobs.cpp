@@ -23,7 +23,9 @@ constexpr u32 MaxKeySize = 32;
 constexpr std::chrono::seconds CloseDrain{60};
 
 bool IsBlobKind(RecordKind kind) {
-    return kind == RecordKind::GraphicsBinary || kind == RecordKind::ComputeBinary;
+    return kind == RecordKind::GraphicsBinary || kind == RecordKind::ComputeBinary ||
+           kind == RecordKind::GraphicsFinished || kind == RecordKind::ComputeFinished ||
+           kind == RecordKind::FinishedModule;
 }
 
 void PutBytes(PayloadWriter& out, std::span<const u8> bytes) {
@@ -207,6 +209,12 @@ std::optional<std::vector<u8>> DriverBlobStore::Find(RecordKind kind, u64 key) {
     }
     bytes.resize(size);
     return bytes;
+}
+
+bool DriverBlobStore::Contains(RecordKind kind, u64 key) const {
+    std::scoped_lock lock{mutex};
+    const auto it = index.find({kind, key});
+    return it != index.end() && it->second.state != State::Rejected;
 }
 
 void DriverBlobStore::Used(RecordKind kind, u64 key) {

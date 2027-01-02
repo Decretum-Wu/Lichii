@@ -114,6 +114,13 @@ public:
         return {};
     }
 
+    /// A hash of what the translation read from the game besides the program: constant buffer
+    /// words, texture types and formats, pointers, and the local memory layout. An environment
+    /// read back from its cache record gives the same one.
+    [[nodiscard]] virtual u64 RecordedReads() const {
+        return 0;
+    }
+
     [[nodiscard]] virtual u32 ReadCbufValue(u32 cbuf_index, u32 cbuf_offset) = 0;
 
     [[nodiscard]] virtual TextureType ReadTextureType(u32 raw_handle) = 0;

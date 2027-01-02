@@ -45,6 +45,11 @@ enum class RecordKind : u16 {
     DeviceIdentity = 7,
     GraphicsBinary = 8,
     ComputeBinary = 9,
+    /// Finished shader files (finished_shaders.h): the stages of a pipeline, and the SPIR-V (zstd)
+    /// whose hash is the record's key
+    GraphicsFinished = 10,
+    ComputeFinished = 11,
+    FinishedModule = 12,
 };
 
 /// Bytes a record with a payload of this size takes in the file

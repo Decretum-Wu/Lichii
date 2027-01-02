@@ -92,6 +92,29 @@ static std::vector<u64> MappedStoragePointerKeys(
     return keys;
 }
 
+/// See Shader::Environment::RecordedReads. The maps' order differs between a translation and its
+/// record, so their entries are sorted.
+template <typename... Maps>
+static u64 HashReads(std::initializer_list<u32> values, const Maps&... maps) {
+    std::vector<std::pair<u64, u64>> entries;
+    std::vector<u64> words(values.begin(), values.end());
+    const auto add = [&](const auto& map) {
+        entries.clear();
+        for (const auto& [key, value] : map) {
+            entries.emplace_back(key, static_cast<u64>(value));
+        }
+        std::ranges::sort(entries);
+        words.push_back(entries.size());
+        for (const auto& [key, value] : entries) {
+            words.push_back(key);
+            words.push_back(value);
+        }
+    };
+    (add(maps), ...);
+    return Common::CityHash64(reinterpret_cast<const char*>(words.data()),
+                              words.size() * sizeof(u64));
+}
+
 static constexpr u64 MakeCbufKey(u32 index, u32 offset) {
     return (static_cast<u64>(index) << 32) | offset;
 }
@@ -335,6 +358,12 @@ std::vector<std::pair<u32, u32>> GenericEnvironment::NullStoragePointerSlots() c
 
 std::vector<u64> GenericEnvironment::MappedStoragePointerKeys() const {
     return VideoCommon::MappedStoragePointerKeys(storage_pointer_types);
+}
+
+u64 GenericEnvironment::RecordedReads() const {
+    return HashReads({local_memory_size, local_memory_high_size, viewport_transform_state},
+                     texture_types, texture_pixel_formats, cbuf_values, storage_pointer_types,
+                     cbuf_replacements);
 }
 
 void GenericEnvironment::KeepStoragePointers(std::span<const u64> keys) {
@@ -1688,6 +1717,13 @@ std::vector<std::pair<u32, u32>> FileEnvironment::NullStoragePointerSlots() cons
 
 std::vector<u64> FileEnvironment::MappedStoragePointerKeys() const {
     return VideoCommon::MappedStoragePointerKeys(storage_pointer_types);
+}
+
+u64 FileEnvironment::RecordedReads() const {
+    return HashReads({local_memory_size, local_memory_high_size.value_or(0U),
+                      viewport_transform_state},
+                     texture_types, texture_pixel_formats, cbuf_values, storage_pointer_types,
+                     cbuf_replacements);
 }
 
 /// Recorded classification of the constant buffer word at `index`/`offset` as a storage buffer

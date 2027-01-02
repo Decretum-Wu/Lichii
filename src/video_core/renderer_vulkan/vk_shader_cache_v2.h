@@ -13,10 +13,16 @@
 
 #include "common/common_types.h"
 #include "video_core/shader_cache_v2/cache_format.h"
+#include "video_core/shader_cache_v2/finished_shaders.h"
 #include "video_core/shader_cache_v2/records.h"
+
+namespace Shader {
+class Environment;
+}
 
 namespace Vulkan {
 
+struct ComputePipelineCacheKey;
 struct GraphicsPipelineCacheKey;
 
 /// The pipeline key a graphics or compute record (SerializePipelinePayload) ends with, read
@@ -109,6 +115,18 @@ struct RekeyedRecord {
 [[nodiscard]] std::vector<VideoCommon::ShaderCacheV2::LogAppend> RelinkPipelineRecords(
     std::span<const VideoCommon::ShaderCacheV2::LogRecord> live, const RelinkedPrograms& programs,
     const std::function<bool()>& stop = {});
+
+/// What a pipeline's finished shaders are stored under. A translation and its record agree.
+[[nodiscard]] VideoCommon::ShaderCacheV2::FinishedKey GraphicsFinishedKey(
+    const GraphicsPipelineCacheKey& key, std::span<Shader::Environment* const> envs);
+[[nodiscard]] VideoCommon::ShaderCacheV2::FinishedKey ComputeFinishedKey(
+    const ComputePipelineCacheKey& key, const Shader::Environment& env);
+
+/// Has the finished shaders follow the pipelines RelinkPipelineRecords moved to another key.
+void MoveFinishedShaders(VideoCommon::ShaderCacheV2::FinishedShaders& finished,
+                         std::span<const VideoCommon::ShaderCacheV2::LogRecord> live,
+                         std::span<const VideoCommon::ShaderCacheV2::LogAppend> appends,
+                         const VideoCommon::ShaderCacheV2::ForEach& for_each);
 
 /// The used-list session key and time of a used list carried over: `age` sessions old
 [[nodiscard]] u64 MigratedUsedSessionKey(u8 age);
