@@ -2245,7 +2245,7 @@ void TexturePass(Environment& env, IR::Program& program, const HostTranslateInfo
     }};
     // A linear buffer has no 1D view: fetched as a 1D image, it reads zero.
     if (program.stage == Stage::Compute) {
-        auto& image_programs{program.info.image_fetch_programs};
+        auto& fetch_programs{program.info.fetch_programs};
         for (const TextureInst& texture_inst : to_replace) {
             const u32 handle_program{texture_inst.cbuf.handle_program};
             auto flags{texture_inst.inst->Flags<IR::TextureInstInfo>()};
@@ -2254,12 +2254,17 @@ void TexturePass(Environment& env, IR::Program& program, const HostTranslateInfo
                 flags.type != TextureType::Color1D) {
                 continue;
             }
-            if (env.IsLinearBufferHandle(program.info, handle_program,
-                                         host_info.min_ssbo_alignment)) {
+            auto it{
+                std::ranges::find(fetch_programs, handle_program, &std::pair<u32, bool>::first)};
+            if (it == fetch_programs.end()) {
+                it = fetch_programs.emplace(
+                    it, handle_program,
+                    env.IsLinearBufferHandle(program.info, handle_program,
+                                             host_info.min_ssbo_alignment));
+            }
+            if (it->second) {
                 flags.type.Assign(TextureType::Buffer);
                 texture_inst.inst->SetFlags(flags);
-            } else if (std::ranges::find(image_programs, handle_program) == image_programs.end()) {
-                image_programs.push_back(handle_program);
             }
         }
     }

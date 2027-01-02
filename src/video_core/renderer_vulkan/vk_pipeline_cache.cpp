@@ -1483,18 +1483,19 @@ bool PipelineCache::StaleNullPointerSlot(const ComputePipelineCacheEntry& entry)
     return false;
 }
 
-bool PipelineCache::StaleImageFetch(const ComputePipelineCacheEntry& entry) const {
+bool PipelineCache::StaleFetchKind(const ComputePipelineCacheEntry& entry) const {
     if (!entry.pipeline) {
         return false;
     }
     const Shader::Info& info{entry.pipeline->ShaderInfo()};
-    for (const u32 program : info.image_fetch_programs) {
-        if (VideoCommon::NamesLinearBuffer(*kepler_compute, *gpu_memory, info, program,
-                                           host_info.min_ssbo_alignment)) {
+    for (const auto& [program, linear] : info.fetch_programs) {
+        const auto named{VideoCommon::NamesLinearBuffer(*kepler_compute, *gpu_memory, info, program,
+                                                        host_info.min_ssbo_alignment)};
+        if (named && *named != linear) {
             LOG_INFO(Render_Vulkan,
-                     "Rebuilding compute shader {:016x}: a texture it fetches as a 1D image is a "
-                     "linear buffer now",
-                     entry.pipeline->ShaderHash());
+                     "Rebuilding compute shader {:016x}: a texture it fetches as {} now",
+                     entry.pipeline->ShaderHash(),
+                     linear ? "a linear buffer is a 1D image" : "a 1D image is a linear buffer");
             return true;
         }
     }
@@ -1504,7 +1505,7 @@ bool PipelineCache::StaleImageFetch(const ComputePipelineCacheEntry& entry) cons
 bool PipelineCache::NeedsComputeRebuild(const ComputePipelineCacheEntry& entry) const {
     return entry.rebuilds < MaxComputeRebuilds &&
            ((!entry.null_pointer_slots.empty() && StaleNullPointerSlot(entry)) ||
-            StaleImageFetch(entry));
+            StaleFetchKind(entry));
 }
 
 ComputePipelineLookupKey PipelineCache::DispatchLookupKey(
@@ -1604,10 +1605,10 @@ ComputePipeline* PipelineCache::CurrentComputePipeline(u64& native_key) {
         entry->rebuilds = rebuilds;
         entry->handle_bank_retries = retries;
     } else if (NeedsComputeRebuild(*entry)) {
-        // The translation dropped accesses through a pointer that was null back then, or fetches a
-        // linear buffer as the image its handle named back then. Which slots
-        // the game fills depends on the area, so the new one keeps binding every pointer this one
-        // binds, null now or not: a null pointer binds nothing.
+        // The translation dropped accesses through a pointer that was null back then, or fetches
+        // a texture as the kind its handle named back then. Which slots the game fills depends on
+        // the area, so the new one keeps binding every pointer this one binds, null now or not: a
+        // null pointer binds nothing.
         auto rebuilt{CreateComputePipeline(key, shader.get(), entry->mapped_pointers)};
         // The current translation keeps running until the new one's driver compile is done.
         if (rebuilt.pipeline && entry->pipeline && !rebuilt.pipeline->IsBuilt()) {

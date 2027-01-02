@@ -492,7 +492,7 @@ struct LinearHandleFixture : NativeComputeFixture {
         std::memcpy(bytes + 0x9000 + index * sizeof(entry), &entry, sizeof(entry));
     }
 
-    bool NamesBuffer(u32 program) {
+    std::optional<bool> NamesBuffer(u32 program) {
         return VideoCommon::NamesLinearBuffer(*compute, *memory, info, program, Alignment);
     }
 };
@@ -514,15 +514,17 @@ TEST_CASE("The header a storage handle names tells a linear buffer from a 1D ima
     fixture.SetHeader(3, TextureType::Texture1DBuffer);
     fixture.SetHeader(4, TextureType::Texture1D);
 
-    CHECK_FALSE(fixture.NamesBuffer(0)); // Not filled yet
+    CHECK(fixture.NamesBuffer(0) == std::nullopt); // Not filled yet
     fixture.SetHandle(0, 3);
     fixture.SetHandle(4, 4);
-    CHECK(fixture.NamesBuffer(0));
-    CHECK_FALSE(fixture.NamesBuffer(1));
+    CHECK(fixture.NamesBuffer(0) == true);
+    CHECK(fixture.NamesBuffer(1) == false);
+    fixture.SetHeader(4, TextureType::Texture2D);
+    CHECK(fixture.NamesBuffer(1) == std::nullopt);
     fixture.SetHandle(4, 99); // Past the pool
-    CHECK_FALSE(fixture.NamesBuffer(1));
+    CHECK(fixture.NamesBuffer(1) == std::nullopt);
     fixture.SetConstant(0x20, 0); // No table
-    CHECK_FALSE(fixture.NamesBuffer(0));
+    CHECK(fixture.NamesBuffer(0) == std::nullopt);
 }
 
 TEST_CASE("Records and translations made again keep the linear buffers a program reads",
@@ -575,6 +577,12 @@ TEST_CASE("Records and translations made again keep the linear buffers a program
     auto rebuilt = environment();
     rebuilt.KeepStoragePointers(env.MappedStoragePointerKeys());
     CHECK(rebuilt.IsLinearBufferHandle(fixture.info, 0, fixture.Alignment));
+
+    // but not once its handle names an image
+    fixture.SetHandle(0, 4);
+    auto changed = environment();
+    changed.KeepStoragePointers(env.MappedStoragePointerKeys());
+    CHECK_FALSE(changed.IsLinearBufferHandle(fixture.info, 0, fixture.Alignment));
 }
 
 TEST_CASE("Shader cache v2: compute environments take recorded programs with every check",

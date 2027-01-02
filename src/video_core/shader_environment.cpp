@@ -1443,8 +1443,9 @@ struct LaunchMemory {
 };
 } // Anonymous namespace
 
-bool NamesLinearBuffer(const Tegra::Engines::KeplerCompute& compute, Tegra::MemoryManager& memory,
-                       const Shader::Info& info, u32 program, u64 storage_alignment) {
+std::optional<bool> NamesLinearBuffer(const Tegra::Engines::KeplerCompute& compute,
+                                      Tegra::MemoryManager& memory, const Shader::Info& info,
+                                      u32 program, u64 storage_alignment) {
     const auto& qmd{compute.launch_description};
     const auto cbuf_address{[&](u32 index) -> CbufBinding {
         if (index >= qmd.const_buffer_config.size() ||
@@ -1458,7 +1459,7 @@ bool NamesLinearBuffer(const Tegra::Engines::KeplerCompute& compute, Tegra::Memo
     const u32 raw{
         EvaluateTextureHandle(info, program, launch_memory, cbuf_address, storage_alignment)};
     if (raw == 0) {
-        return false;
+        return std::nullopt;
     }
     const auto& tic{compute.regs.tic};
     const u32 index{Tegra::Texture::TextureHeaderIndex(
@@ -1466,24 +1467,33 @@ bool NamesLinearBuffer(const Tegra::Engines::KeplerCompute& compute, Tegra::Memo
         Tegra::Texture::UsesHeaderByteOffsetHandles(memory.UsesNativeTiling(),
                                                     Settings::GetCurrentProgramID()))};
     if (index > tic.limit) {
-        return false;
+        return std::nullopt;
     }
     Tegra::Texture::TICEntry entry;
     memory.ReadBlockUnsafe(tic.Address() + index * sizeof(entry), &entry, sizeof(entry));
-    return entry.texture_type == Tegra::Texture::TextureType::Texture1DBuffer &&
-           entry.Address() != 0;
+    if (entry.Address() == 0) {
+        return std::nullopt;
+    }
+    switch (entry.texture_type) {
+    case Tegra::Texture::TextureType::Texture1DBuffer:
+        return true;
+    case Tegra::Texture::TextureType::Texture1D:
+    case Tegra::Texture::TextureType::Texture1DArray:
+        return false;
+    default:
+        return std::nullopt;
+    }
 }
 
 bool ComputeEnvironment::IsLinearBufferHandle(const Shader::Info& info, u32 program,
                                               u64 storage_alignment) {
-    const u64 key{Shader::LinearBufferKey(info, program)};
-    if (const auto it{storage_pointer_types.find(key)}; it != storage_pointer_types.end()) {
-        return it->second != 0;
+    u8& linear{storage_pointer_types[Shader::LinearBufferKey(info, program)]};
+    // A handle that names neither keeps what the translation before this one read.
+    if (const auto named{
+            NamesLinearBuffer(*kepler_compute, *gpu_memory, info, program, storage_alignment)}) {
+        linear = *named;
     }
-    const bool linear{
-        NamesLinearBuffer(*kepler_compute, *gpu_memory, info, program, storage_alignment)};
-    storage_pointer_types.emplace(key, static_cast<u8>(linear));
-    return linear;
+    return linear != 0;
 }
 
 u32 ComputeEnvironment::ReadCbufValue(u32 cbuf_index, u32 cbuf_offset) {

@@ -426,8 +426,9 @@ private:
     void ReturnPools(std::shared_ptr<ShaderPools> pools);
 
     [[nodiscard]] bool StaleNullPointerSlot(const ComputePipelineCacheEntry& entry) const;
-    /// Whether the translation fetches a 1D image where this dispatch names a linear buffer
-    [[nodiscard]] bool StaleImageFetch(const ComputePipelineCacheEntry& entry) const;
+    /// Whether the translation fetches a 1D image where this dispatch names a linear buffer, or the
+    /// other way around
+    [[nodiscard]] bool StaleFetchKind(const ComputePipelineCacheEntry& entry) const;
     /// Whether the dispatch needs another translation, while the entry has rebuilds left
     [[nodiscard]] bool NeedsComputeRebuild(const ComputePipelineCacheEntry& entry) const;
     /// The lookup key of the current dispatch's pipeline.

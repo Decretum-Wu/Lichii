@@ -1907,13 +1907,15 @@ TEST_CASE("A compute fetch through a storage handle reads the linear buffer the 
         const u32 image_program{info.texture_descriptors.front().handle_program};
         CHECK(info.texture_buffer_descriptors.front().handle_program != image_program);
         // What a later dispatch has to look at again
-        CHECK(info.image_fetch_programs == std::vector<u32>{image_program});
+        const u32 buffer_program{info.texture_buffer_descriptors.front().handle_program};
+        CHECK(info.fetch_programs ==
+              std::vector<std::pair<u32, bool>>{{buffer_program, true}, {image_program, false}});
     }
     SECTION("Graphics stages have no lookup") {
         shader.Run();
         CHECK(type_of(buffer) == Shader::TextureType::Color1D);
         CHECK(info.texture_buffer_descriptors.empty());
-        CHECK(info.image_fetch_programs.empty());
+        CHECK(info.fetch_programs.empty());
     }
 }
 
