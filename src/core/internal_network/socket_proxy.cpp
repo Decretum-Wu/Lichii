@@ -9,6 +9,7 @@
 #include "common/assert.h"
 #include "common/logging.h"
 #include "common/zstd_compression.h"
+#include "core/internal_network/local_redirect.h"
 #include "core/internal_network/network.h"
 #include "core/internal_network/network_interface.h"
 #include "core/internal_network/room_source.h"
@@ -22,6 +23,42 @@
 namespace Network {
 
 namespace {
+enum class Route { Native, Room, Blocked };
+
+bool IsUdp(Protocol protocol) {
+    return protocol == Protocol::UDP || protocol == Protocol::IP ||
+           protocol == Protocol::Unspecified;
+}
+
+bool IsRoomAddress(const IPv4Address& ip) {
+    return ip[0] == 192 && ip[1] == 168;
+}
+
+bool IsMulticast(const IPv4Address& ip) {
+    return (ip[0] & 0xf0) == 0xe0;
+}
+
+Route Destination(const SockAddrIn& addr) {
+    if (addr.family == Domain::INET6) {
+        constexpr std::array<u8, 12> mapped{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 255, 255};
+        const auto& ip = addr.ip6;
+        if (std::equal(mapped.begin(), mapped.end(), ip.begin())) {
+            return Destination({Domain::INET, {ip[12], ip[13], ip[14], ip[15]}, addr.portno});
+        }
+        return LocalRedirect::IsLoopback(addr) || (ip[0] & 0xe0) == 0x20 ? Route::Native
+                                                                         : Route::Blocked;
+    }
+    if (addr.family != Domain::INET)
+        return Route::Blocked;
+    const auto& ip = addr.ip;
+    if (IsRoomAddress(ip) || ip == IPv4Address{255, 255, 255, 255} || IsMulticast(ip))
+        return Route::Room;
+    if (ip[0] == 0 || ip[0] == 10 || (ip[0] == 100 && (ip[1] & 0xc0) == 64) ||
+        (ip[0] == 169 && ip[1] == 254) || (ip[0] == 172 && (ip[1] & 0xf0) == 16) || ip[0] >= 240)
+        return Route::Blocked;
+    return Route::Native;
+}
+
 struct RoomBinding {
     const ProxySocket* owner;
     Protocol protocol;
@@ -63,13 +100,21 @@ ProxySocket::~ProxySocket() {
     Close();
 }
 
+void ProxySocket::DiscardPackets() {
+    std::lock_guard guard(packets_mutex);
+    received_packets = {};
+    front_read_offset = 0;
+}
+
 bool ProxySocket::MatchesPacket(const ProxyPacket& packet) const {
-    if (closed || packet.local_endpoint.family != Domain::INET ||
-        packet.remote_endpoint.family != Domain::INET || protocol != packet.protocol ||
+    if (closed || !is_bound || packet.local_endpoint.family != Domain::INET ||
+        packet.remote_endpoint.family != Domain::INET ||
+        (protocol != packet.protocol &&
+         !(socket_type == Type::DGRAM && IsUdp(protocol) && IsUdp(packet.protocol))) ||
         local_endpoint.portno != packet.remote_endpoint.portno) {
         return false;
     }
-    if (!broadcast && packet.broadcast) {
+    if (!broadcast && packet.broadcast && !IsMulticast(packet.remote_endpoint.ip)) {
         LOG_INFO(Network, "Received broadcast packet, but not configured for broadcast mode");
         return false;
     }
@@ -388,7 +433,7 @@ std::pair<s32, Errno> ProxySocket::SendTo(u32 flags, std::span<const u8> message
         local_bind = room_local_bind;
         packet.local_endpoint = local_endpoint;
         packet.protocol = protocol;
-        packet.broadcast = broadcast && addr->ip[3] == 255;
+        packet.broadcast = IsMulticast(addr->ip) || (broadcast && addr->ip[3] == 255);
     }
 
     if (!bound) {
@@ -557,6 +602,271 @@ std::pair<bool, Errno> ProxySocket::GetNoDelay() {
 
 bool ProxySocket::IsOpened() const {
     return fd != INVALID_SOCKET;
+}
+
+RoomSocket::RoomSocket(std::function<void()> notify) : notify_change{std::move(notify)} {}
+
+Errno RoomSocket::Initialize(Domain domain, Type type, Protocol protocol) {
+    if (!((type == Type::STREAM && (protocol == Protocol::IP || protocol == Protocol::TCP)) ||
+          (type == Type::DGRAM && IsUdp(protocol))))
+        return Errno::AFNOSUPPORT;
+    if (protocol == Protocol::Unspecified)
+        protocol = Protocol::IP;
+    const auto result = Socket::Initialize(domain, type, protocol);
+    if (result == Errno::SUCCESS && type == Type::DGRAM && domain == Domain::INET)
+        return room.emplace().Initialize(domain, type, protocol);
+    return result;
+}
+
+Errno RoomSocket::Close() {
+    if (room) {
+        std::lock_guard lock{mutex};
+        closed = true;
+        room->Close();
+        changed.notify_all();
+    }
+    return Socket::Close();
+}
+
+Errno RoomSocket::Bind(SockAddrIn addr) {
+    if (!room) {
+        if (addr.family == Domain::INET && GetRoomIPv4Address() == addr.ip)
+            addr.ip = {};
+        return Socket::Bind(addr);
+    }
+    std::lock_guard lock{mutex};
+    if (native_bound)
+        return Errno::INVAL;
+    return room->Bind(addr);
+}
+
+Errno RoomSocket::Listen(s32 backlog) {
+    const auto [endpoint, error] = Socket::GetSockName();
+    if (error != Errno::SUCCESS || !LocalRedirect::IsLoopback(endpoint))
+        return Errno::NETUNREACH;
+    return Socket::Listen(backlog);
+}
+
+Errno RoomSocket::EnsureBound(bool native) {
+    if (closed)
+        return Errno::BADF;
+    const auto local = room->GetSockName().first;
+    if (!native) {
+        if (local.portno != 0)
+            return Errno::SUCCESS;
+        const u16 port = native_bound ? Socket::GetSockName().first.portno : 0;
+        return room->Bind({Domain::INET, {}, port});
+    }
+    if (native_bound)
+        return Errno::SUCCESS;
+    const auto result = Socket::Bind({Domain::INET, {}, local.portno});
+    if (result == Errno::SUCCESS)
+        native_bound = true;
+    return result;
+}
+
+Errno RoomSocket::Connect(SockAddrIn addr) {
+    if (!room) {
+        if (Destination(LocalRedirect::ConnectTarget(addr)) != Route::Native)
+            return Errno::NETUNREACH;
+        return Socket::Connect(addr);
+    }
+    const auto route = Destination(addr);
+    if (route == Route::Blocked || addr.family != Domain::INET)
+        return Errno::NETUNREACH;
+    {
+        std::lock_guard lock{mutex};
+        if (const auto error = EnsureBound(route == Route::Native); error != Errno::SUCCESS)
+            return error;
+        if (route == Route::Native) {
+            if (const auto error = Socket::Connect(addr); error != Errno::SUCCESS)
+                return error;
+        }
+        peer = addr;
+        room->DiscardPackets();
+    }
+    changed.notify_all();
+    if (notify_change)
+        notify_change();
+    return Errno::SUCCESS;
+}
+
+std::pair<SockAddrIn, Errno> RoomSocket::GetSockName() {
+    if (room) {
+        std::lock_guard lock{mutex};
+        auto result = room->GetSockName();
+        if (!native_bound || result.first.portno != 0)
+            return result;
+    }
+    return Socket::GetSockName();
+}
+
+std::pair<SockAddrIn, Errno> RoomSocket::GetPeerName() {
+    std::lock_guard lock{mutex};
+    if (peer && !closed)
+        return {*peer, Errno::SUCCESS};
+    return Socket::GetPeerName();
+}
+
+std::pair<s32, Errno> RoomSocket::Send(std::span<const u8> message, int flags) {
+    if (room) {
+        std::optional<SockAddrIn> target;
+        {
+            std::lock_guard lock{mutex};
+            target = peer;
+        }
+        if (!target)
+            return {-1, Errno::NOTCONN};
+        if (Destination(*target) == Route::Room)
+            return room->SendTo(flags, message, &*target);
+    }
+    return Socket::Send(message, flags);
+}
+
+std::pair<s32, Errno> RoomSocket::SendTo(u32 flags, std::span<const u8> message,
+                                         const SockAddrIn* addr) {
+    if (!addr)
+        return Send(message, flags);
+    const auto route = Destination(*addr);
+    if (route == Route::Blocked || (route == Route::Room && !room))
+        return {-1, Errno::NETUNREACH};
+    if (room) {
+        bool activated;
+        {
+            std::lock_guard lock{mutex};
+            activated = !native_bound && route == Route::Native;
+            if (const auto error = EnsureBound(route == Route::Native); error != Errno::SUCCESS)
+                return {-1, error};
+        }
+        if (route == Route::Room)
+            return room->SendTo(flags, message, addr);
+        if (activated) {
+            changed.notify_all();
+            if (notify_change)
+                notify_change();
+        }
+    }
+    return Socket::SendTo(flags, message, addr);
+}
+
+bool RoomSocket::Matches(const ProxyPacket& packet) {
+    if (!room || !IsRoomAddress(packet.local_endpoint.ip) || packet.local_endpoint.portno == 0 ||
+        packet.local_endpoint.ip[3] == 255 || Destination(packet.remote_endpoint) != Route::Room)
+        return false;
+    if (const auto own = GetRoomIPv4Address();
+        own && !packet.broadcast && *own != packet.remote_endpoint.ip)
+        return false;
+    if (peer &&
+        (peer->ip != packet.local_endpoint.ip || peer->portno != packet.local_endpoint.portno))
+        return false;
+    return room->AcceptsProxyPacket(packet);
+}
+
+bool RoomSocket::AcceptsProxyPacket(const ProxyPacket& packet) {
+    std::lock_guard lock{mutex};
+    return Matches(packet);
+}
+
+void RoomSocket::HandleProxyPacket(const ProxyPacket& packet) {
+    std::lock_guard lock{mutex};
+    if (Matches(packet)) {
+        room->HandleProxyPacket(packet);
+        changed.notify_all();
+    }
+}
+
+std::optional<PollEvents> RoomSocket::EmulatedPoll(PollEvents events) {
+    if (!room)
+        return std::nullopt;
+    std::lock_guard lock{mutex};
+    const auto ready = *room->EmulatedPoll(events);
+    if (!native_bound || (peer && Destination(*peer) == Route::Room) ||
+        True(ready & (PollEvents::In | PollEvents::RdNorm)))
+        return ready;
+    return std::nullopt;
+}
+
+std::pair<s32, Errno> RoomSocket::Recv(int flags, std::span<u8> message) {
+    if (!room)
+        return Socket::Recv(flags, message);
+    return RecvFrom(flags, message, nullptr);
+}
+
+std::pair<s32, Errno> RoomSocket::RecvFrom(int flags, std::span<u8> message, SockAddrIn* addr) {
+    if (!room)
+        return Socket::RecvFrom(flags, message, addr);
+    u32 msg_flags{};
+    return RecvMsg(flags, message, addr, msg_flags);
+}
+
+std::pair<s32, Errno> RoomSocket::RecvMsg(int flags, std::span<u8> message, SockAddrIn* addr,
+                                          u32& msg_flags) {
+    if (!room)
+        return Socket::RecvMsg(flags, message, addr, msg_flags);
+    using namespace std::chrono;
+    std::unique_lock lock{mutex};
+    const auto deadline = timeout == 0 && native_bound
+                              ? steady_clock::time_point::max()
+                              : steady_clock::now() + milliseconds{timeout == 0 ? 5000 : timeout};
+    for (;;) {
+        const auto queued = room->RecvMsg(flags | FLAG_MSG_DONTWAIT, message, addr, msg_flags);
+        if (queued.second != Errno::AGAIN)
+            return queued;
+        const bool native = native_bound && (!peer || Destination(*peer) == Route::Native);
+        if (native) {
+            const auto result =
+                Socket::RecvMsg(flags | FLAG_MSG_DONTWAIT, message, addr, msg_flags);
+            if (result.second != Errno::AGAIN)
+                return result;
+        }
+        if (nonblocking || (flags & FLAG_MSG_DONTWAIT) != 0 || SocketOperationsCancelled() ||
+            steady_clock::now() >= deadline)
+            return {-1, Errno::AGAIN};
+        if (!native) {
+            changed.wait_until(lock, (std::min)(deadline, steady_clock::now() + milliseconds{100}));
+        } else {
+            const auto left = duration_cast<milliseconds>(deadline - steady_clock::now()).count();
+            std::vector<PollFD> fds{{this, PollEvents::RdNorm, {}}};
+            lock.unlock();
+            const auto [count, error] = Poll(fds, static_cast<s32>(std::clamp<s64>(left, 0, 10)));
+            lock.lock();
+            if (count < 0)
+                return {-1, error};
+        }
+    }
+}
+
+Errno RoomSocket::SetNonBlock(bool enable) {
+    const auto result = Socket::SetNonBlock(enable);
+    if (room && result == Errno::SUCCESS) {
+        std::lock_guard lock{mutex};
+        nonblocking = enable;
+        changed.notify_all();
+    }
+    return result;
+}
+
+Errno RoomSocket::SetRcvTimeo(u32 value) {
+    const auto result = Socket::SetRcvTimeo(value);
+    if (room && result == Errno::SUCCESS) {
+        std::lock_guard lock{mutex};
+        timeout = value;
+    }
+    return result;
+}
+
+Errno RoomSocket::SetBroadcast(bool enable) {
+    return room ? room->SetBroadcast(enable) : Errno::SUCCESS;
+}
+
+Errno RoomSocket::SetReuseAddr(bool enable) {
+    const auto result = Socket::SetReuseAddr(enable);
+    return room && result == Errno::SUCCESS ? room->SetReuseAddr(enable) : result;
+}
+
+Errno RoomSocket::SetReusePort(bool enable) {
+    const auto result = Socket::SetReusePort(enable);
+    return room && result == Errno::SUCCESS ? room->SetReusePort(enable) : result;
 }
 
 } // namespace Network

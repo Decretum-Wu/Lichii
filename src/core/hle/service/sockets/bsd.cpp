@@ -677,9 +677,11 @@ private:
     static bool HasEmulatedReady(const SelectWait& wait) {
         return std::any_of(
             wait.entries.begin(), wait.entries.end(), [](const SelectWait::Entry& entry) {
-                return entry.emulated &&
-                       True(entry.socket->EmulatedPoll(entry.events).value_or(Network::PollEvents{}) &
-                            entry.events);
+                if (!entry.socket)
+                    return false;
+                const auto ready = entry.socket->EmulatedPoll(entry.events);
+                return ready.has_value() != entry.emulated ||
+                       (ready && True(*ready & entry.events));
             });
     }
 
@@ -1828,40 +1830,34 @@ std::pair<s32, Errno> BSD_USA::SocketImpl(Domain domain, Type type, Protocol pro
     UNIMPLEMENTED_IF_MSG(unk_flag, "Unknown flag in type");
     type = static_cast<Type>(static_cast<u32>(type) & ~0x20000000);
 
-    // A loopback-only socket is a host one even in a room: room TCP is only stubbed.
     std::shared_ptr<Network::SocketBase> socket;
-    auto room_member = Network::GetRoomMember().lock();
+    const auto room_member = Network::GetRoomMember().lock();
+    const auto notify = [notifier = std::weak_ptr{select_notifier}] {
+        if (const auto select = notifier.lock()) {
+            select->NotifyChange();
+        }
+    };
     if (Network::LocalRedirect::Isolated()) {
         if ((domain != Domain::INET && domain != Domain::INET6) ||
             !((type == Type::STREAM && (protocol == Protocol::IP || protocol == Protocol::TCP)) ||
               (type == Type::DGRAM && (protocol == Protocol::IP || protocol == Protocol::UDP)))) {
             return {-1, Errno::NETUNREACH};
         }
-        socket = select_notifier->loopback.Open([notifier = std::weak_ptr{select_notifier}] {
-            if (const auto select = notifier.lock()) {
-                select->NotifyChange();
-            }
-        });
-    } else if (!LoopbackOnly(IsConnectionBased(type)) && room_member && room_member->IsConnected() &&
-               !Network::IsDirectLanActive()) {
-        // A room carries IPv4 alone.
-        if (domain != Domain::INET) {
-            LOG_INFO(Service, "Refusing non-IPv4 socket domain={} in a room",
-                     static_cast<u32>(domain));
-            return {-1, Errno::AFNOSUPPORT};
-        }
-        socket = std::make_shared<Network::ProxySocket>();
+        socket = select_notifier->loopback.Open(notify);
     } else {
-        auto host_socket = std::make_shared<Network::Socket>();
+        std::shared_ptr<Network::Socket> host_socket;
+        if (!LoopbackOnly(IsConnectionBased(type)) && room_member && room_member->IsConnected() &&
+            !Network::IsDirectLanActive()) {
+            host_socket = std::make_shared<Network::RoomSocket>(notify);
+        } else {
+            host_socket = std::make_shared<Network::Socket>();
+        }
         host_socket->EnableNextendoTracking();
         socket = std::move(host_socket);
     }
     const Network::Errno init_errno =
         socket->Initialize(Translate(domain), Translate(type), Translate(protocol));
-    // A host without IPv6 fails here, with EAFNOSUPPORT, before the socket takes an fd.
-    if (domain == Domain::INET6 && init_errno != Network::Errno::SUCCESS) {
-        LOG_INFO(Service, "Host refused an IPv6 socket type={} protocol={}",
-                 static_cast<u32>(type), static_cast<u32>(protocol));
+    if (init_errno != Network::Errno::SUCCESS) {
         return {-1, Translate(init_errno)};
     }
 

@@ -863,3 +863,191 @@ TEST_CASE("Room socket names reach the guest as a BSD IPv4 sockaddr",
     CHECK(roundtrip.ip == Network::IPv4Address{192, 168, 1, 10});
     CHECK(roundtrip.portno == 7777);
 }
+
+TEST_CASE("Lobby streams use real connect, readiness and peer state", "[core][sockets][lobby]") {
+    using namespace Network;
+    NetworkInstance network_instance;
+    Socket server;
+    REQUIRE(server.Initialize(Domain::INET, Type::STREAM, Protocol::TCP) == Errno::SUCCESS);
+    REQUIRE(server.Bind({Domain::INET, {127, 0, 0, 1}, 0}) == Errno::SUCCESS);
+    REQUIRE(server.Listen(1) == Errno::SUCCESS);
+    const auto target = server.GetSockName().first;
+    RoomSocket client;
+    REQUIRE(client.Initialize(Domain::INET, Type::STREAM, Protocol::TCP) == Errno::SUCCESS);
+    REQUIRE(client.Connect(target) == Errno::SUCCESS);
+    REQUIRE_FALSE(client.EmulatedPoll(PollEvents::In));
+    REQUIRE(client.GetPeerName().first.portno == target.portno);
+    auto [peer, error] = server.Accept();
+    REQUIRE(error == Errno::SUCCESS);
+    const std::array<u8, 3> data{1, 2, 3};
+    REQUIRE(client.Send(data, 0).first == 3);
+    std::array<u8, 3> response{};
+    REQUIRE(peer.socket->Recv(0, response).first == 3);
+    CHECK(response == data);
+    REQUIRE(server.Close() == Errno::SUCCESS);
+    RoomSocket refused;
+    REQUIRE(refused.Initialize(Domain::INET, Type::STREAM, Protocol::TCP) == Errno::SUCCESS);
+    CHECK(refused.Connect(target) != Errno::SUCCESS);
+}
+
+TEST_CASE("Lobby sockets never route private networks through the host", "[core][sockets][lobby]") {
+    using namespace Network;
+    NetworkInstance network_instance;
+    RoomSocket tcp;
+    REQUIRE(tcp.Initialize(Domain::INET, Type::STREAM, Protocol::TCP) == Errno::SUCCESS);
+    CHECK(tcp.Connect({Domain::INET, {192, 168, 1, 2}, 443}) == Errno::NETUNREACH);
+    CHECK(tcp.Connect({Domain::INET, {10, 1, 2, 3}, 443}) == Errno::NETUNREACH);
+    CHECK(tcp.Listen(1) != Errno::SUCCESS);
+    RoomSocket udp;
+    REQUIRE(udp.Initialize(Domain::INET, Type::DGRAM, Protocol::UDP) == Errno::SUCCESS);
+    const std::array<u8, 1> data{4};
+    for (const auto ip :
+         {IPv4Address{10, 0, 0, 1}, IPv4Address{172, 16, 0, 1}, IPv4Address{169, 254, 1, 1}}) {
+        const SockAddrIn local{Domain::INET, ip, 8000};
+        CHECK(udp.Connect(local) == Errno::NETUNREACH);
+        CHECK(udp.SendTo(0, data, &local).second == Errno::NETUNREACH);
+    }
+    RoomSocket v6;
+    Socket native;
+    const auto supported = native.Initialize(Domain::INET6, Type::DGRAM, Protocol::UDP);
+    REQUIRE(v6.Initialize(Domain::INET6, Type::DGRAM, Protocol::UDP) == supported);
+    if (supported == Errno::SUCCESS) {
+        for (const auto ip :
+             {IPv6Address{0xfe, 0x80}, IPv6Address{0xfd}, IPv6Address{0xff, 2},
+              IPv6Address{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 255, 255, 192, 168, 1, 5}}) {
+            const SockAddrIn local{Domain::INET6, {}, 8000, ip};
+            CHECK(v6.Connect(local) == Errno::NETUNREACH);
+            CHECK(v6.SendTo(0, data, &local).second == Errno::NETUNREACH);
+        }
+    }
+}
+
+TEST_CASE("Lobby UDP shares a port between room discovery and native replies",
+          "[core][sockets][lobby]") {
+    using namespace Network;
+    NetworkInstance network_instance;
+    RoomSocket client;
+    Socket server;
+    REQUIRE(server.Initialize(Domain::INET, Type::DGRAM, Protocol::UDP) == Errno::SUCCESS);
+    REQUIRE(server.Bind({Domain::INET, {127, 0, 0, 1}, 0}) == Errno::SUCCESS);
+    REQUIRE(server.SetRcvTimeo(1000) == Errno::SUCCESS);
+    const auto target = server.GetSockName().first;
+    REQUIRE(client.Initialize(Domain::INET, Type::DGRAM, Protocol::IP) == Errno::SUCCESS);
+    REQUIRE(client.Bind({Domain::INET, {}, 0}) == Errno::SUCCESS);
+    REQUIRE(client.SetRcvTimeo(1000) == Errno::SUCCESS);
+    const auto port = client.GetSockName().first.portno;
+    REQUIRE(port != 0);
+    const std::array<u8, 3> data{1, 2, 3};
+    REQUIRE(client.SendTo(0, data, &target).first == 3);
+    SockAddrIn sender{};
+    std::array<u8, 3> buffer{};
+    REQUIRE(server.RecvFrom(0, buffer, &sender).first == 3);
+    REQUIRE(sender.portno == port);
+    REQUIRE(server.SendTo(0, buffer, &sender).first == 3);
+    REQUIRE(client.RecvFrom(0, buffer, &sender).first == 3);
+    CHECK(sender.ip == target.ip);
+    CHECK(sender.portno == target.portno);
+    CHECK(buffer == data);
+    auto packet = MakePacket(Protocol::UDP);
+    packet.remote_endpoint.portno = port;
+    packet.data = {9};
+    client.HandleProxyPacket(packet);
+    CHECK(client.EmulatedPoll(PollEvents::In) == PollEvents::In);
+    u32 flags{};
+    REQUIRE(client.RecvMsg(FLAG_MSG_PEEK, buffer, &sender, flags).first == 1);
+    CHECK(sender.ip == packet.local_endpoint.ip);
+    REQUIRE(client.Recv(0, buffer).first == 1);
+    CHECK(buffer[0] == 9);
+    CHECK_FALSE(client.EmulatedPoll(PollEvents::In));
+    CHECK(client.Recv(FLAG_MSG_DONTWAIT, buffer).second == Errno::AGAIN);
+    packet.local_endpoint.ip = {10, 0, 1, 1};
+    CHECK_FALSE(client.AcceptsProxyPacket(packet));
+    packet.local_endpoint.ip = {192, 168, 1, 2};
+    REQUIRE(client.Connect(target) == Errno::SUCCESS);
+    CHECK_FALSE(client.AcceptsProxyPacket(packet));
+    REQUIRE(client.Send(data, 0).first == 3);
+    REQUIRE(server.RecvFrom(0, buffer, &sender).first == 3);
+    CHECK(sender.portno == port);
+}
+
+TEST_CASE("Lobby discovery, multicast and connected room UDP stay on ENet",
+          "[core][sockets][lobby]") {
+    using namespace std::chrono_literals;
+    using namespace Network;
+    NetworkInstance network_instance;
+    REQUIRE(Init());
+    const auto room = GetRoom().lock();
+    const auto member = GetRoomMember().lock();
+    REQUIRE(room);
+    REQUIRE(member);
+    RoomMember peer;
+    SCOPE_EXIT {
+        peer.Leave();
+        member->Leave();
+        room->Destroy();
+        Shutdown();
+    };
+    Socket reserve;
+    REQUIRE(reserve.Initialize(Domain::INET, Type::DGRAM, Protocol::UDP) == Errno::SUCCESS);
+    REQUIRE(reserve.Bind({Domain::INET, {127, 0, 0, 1}, 0}) == Errno::SUCCESS);
+    const auto [reserved, reserve_error] = reserve.GetSockName();
+    REQUIRE(reserve_error == Errno::SUCCESS);
+    REQUIRE(reserved.portno != 0);
+    REQUIRE(reserve.Close() == Errno::SUCCESS);
+    REQUIRE(room->Create("Lobby routing fixture", "", "127.0.0.1", reserved.portno, "fixture", 2));
+    const IPv4Address own{192, 168, 0, 1}, remote{192, 168, 0, 2};
+    member->Join("Source", "127.0.0.1", reserved.portno, 0, own, "fixture");
+    peer.Join("Receiver", "127.0.0.1", reserved.portno, 0, remote, "fixture");
+    for (unsigned i = 0; i < 400 && (member->GetState() != RoomMember::State::Joined ||
+                                     peer.GetState() != RoomMember::State::Joined);
+         ++i) {
+        std::this_thread::sleep_for(10ms);
+    }
+    REQUIRE(member->GetState() == RoomMember::State::Joined);
+    REQUIRE(peer.GetState() == RoomMember::State::Joined);
+    for (unsigned i = 0; i < 400 && member->GetMemberInformationSnapshot().size() != 2; ++i) {
+        std::this_thread::sleep_for(10ms);
+    }
+    REQUIRE(member->GetMemberInformationSnapshot().size() == 2);
+    RoomSocket socket;
+    REQUIRE(socket.Initialize(Domain::INET, Type::DGRAM, Protocol::UDP) == Errno::SUCCESS);
+    REQUIRE(socket.SetBroadcast(true) == Errno::SUCCESS);
+    REQUIRE(socket.Bind({Domain::INET, own, 0}) == Errno::SUCCESS);
+    const auto port = socket.GetSockName().first.portno;
+    REQUIRE(port != 0);
+    const std::array<u8, 3> payload{7, 5, 1};
+    for (const auto ip : {IPv4Address{255, 255, 255, 255}, IPv4Address{192, 168, 255, 255},
+                          IPv4Address{239, 255, 255, 250}, remote}) {
+        auto delivered = std::make_shared<std::promise<ProxyPacket>>();
+        auto result = delivered->get_future();
+        const auto callback = peer.BindOnProxyPacketReceived(
+            [delivered](const ProxyPacket& packet) { delivered->set_value(packet); });
+        const SockAddrIn target{Domain::INET, ip, 7551};
+        if (ip == remote) {
+            REQUIRE(socket.Connect(target) == Errno::SUCCESS);
+            CHECK(socket.GetPeerName().first.ip == remote);
+            REQUIRE(socket.Send(payload, 0).first == 3);
+        } else {
+            REQUIRE(socket.SendTo(0, payload, &target).first == 3);
+        }
+        REQUIRE(result.wait_for(3s) == std::future_status::ready);
+        const auto packet = result.get();
+        peer.Unbind(callback);
+        CHECK(packet.local_endpoint.ip == own);
+        CHECK(packet.local_endpoint.portno == port);
+        CHECK(packet.remote_endpoint.ip == ip);
+        CHECK(packet.remote_endpoint.portno == target.portno);
+        CHECK(packet.protocol == Protocol::UDP);
+        CHECK(packet.broadcast == (ip != remote));
+        CHECK(socket.EmulatedPoll(PollEvents::In) == PollEvents{});
+    }
+    auto reply = MakePacket(Protocol::UDP);
+    reply.local_endpoint = {Domain::INET, remote, 7551};
+    reply.remote_endpoint = {Domain::INET, own, port};
+    CHECK(socket.AcceptsProxyPacket(reply));
+    ++reply.local_endpoint.portno;
+    CHECK_FALSE(socket.AcceptsProxyPacket(reply));
+    --reply.local_endpoint.portno;
+    reply.remote_endpoint.ip = {203, 0, 113, 1};
+    CHECK_FALSE(socket.AcceptsProxyPacket(reply));
+}

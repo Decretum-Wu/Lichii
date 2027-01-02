@@ -22,6 +22,7 @@ public:
     using LocalAddressProvider = std::function<std::vector<IPv4Address>()>;
     explicit ProxySocket(LocalAddressProvider addresses = {});
     ~ProxySocket() override;
+    void DiscardPackets();
 
     bool AcceptsProxyPacket(const ProxyPacket& packet) override;
 
@@ -129,6 +130,48 @@ private:
 
     std::mutex packets_mutex;
     std::condition_variable packets_cv;
+};
+
+class RoomSocket final : public Socket {
+public:
+    explicit RoomSocket(std::function<void()> notify = {});
+    Errno Initialize(Domain domain, Type type, Protocol protocol) override;
+    Errno Close() override;
+    Errno Bind(SockAddrIn addr) override;
+    Errno Connect(SockAddrIn addr) override;
+    Errno Listen(s32 backlog) override;
+    std::pair<SockAddrIn, Errno> GetPeerName() override;
+    std::pair<SockAddrIn, Errno> GetSockName() override;
+    std::pair<s32, Errno> Send(std::span<const u8> message, int flags) override;
+    std::pair<s32, Errno> SendTo(u32 flags, std::span<const u8> message,
+                                 const SockAddrIn* addr) override;
+    std::pair<s32, Errno> Recv(int flags, std::span<u8> message) override;
+    std::pair<s32, Errno> RecvFrom(int flags, std::span<u8> message, SockAddrIn* addr) override;
+    std::pair<s32, Errno> RecvMsg(int flags, std::span<u8> message, SockAddrIn* addr,
+                                  u32& msg_flags) override;
+    Errno SetBroadcast(bool enable) override;
+    Errno SetReuseAddr(bool enable) override;
+    Errno SetReusePort(bool enable) override;
+    Errno SetNonBlock(bool enable) override;
+    Errno SetRcvTimeo(u32 value) override;
+
+    bool AcceptsProxyPacket(const ProxyPacket& packet) override;
+    void HandleProxyPacket(const ProxyPacket& packet) override;
+    std::optional<PollEvents> EmulatedPoll(PollEvents events) override;
+
+private:
+    bool Matches(const ProxyPacket& packet);
+    Errno EnsureBound(bool native);
+
+    std::function<void()> notify_change;
+    std::optional<ProxySocket> room;
+    std::mutex mutex;
+    std::condition_variable changed;
+    std::optional<SockAddrIn> peer;
+    bool native_bound = false;
+    bool nonblocking = false;
+    u32 timeout = 0;
+    bool closed = false;
 };
 
 } // namespace Network
