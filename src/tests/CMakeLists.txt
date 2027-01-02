@@ -480,6 +480,7 @@ add_executable(tests
     common/range_map.cpp
     common/ring_buffer.cpp
     common/scratch_buffer.cpp
+    common/signal_stack.cpp
     common/slot_vector.cpp
     common/sparse_large_vector.cpp
     common/unique_function.cpp

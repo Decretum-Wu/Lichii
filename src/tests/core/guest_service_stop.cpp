@@ -6,12 +6,18 @@
 #include <chrono>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <future>
 #include <memory>
 #include <string>
 #include <thread>
 
+#if !defined(_WIN32) && !defined(__APPLE__) && !defined(__OPENORBIS__)
+#include <signal.h>
+#endif
+
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 
 #include "common/fs/path_util.h"
 #include "common/logging.h"
@@ -38,6 +44,39 @@
 
 using Tests::HeadlessWindow;
 using Tests::SleepingNro;
+
+namespace {
+
+/// Runs `service` on a guest core next to a sleeping game, which is stopped after 200 ms.
+void RunNextToGame(bool multicore, std::function<void(Core::System&)> service) {
+    ScopedSystemTestContext environment;
+    const auto path = environment.Directory() / "sleep.nro";
+    const auto nro = SleepingNro();
+    std::ofstream{path, std::ios::binary}.write(reinterpret_cast<const char*>(nro.data()),
+                                                static_cast<std::streamsize>(nro.size()));
+    Settings::values.use_multi_core.SetValue(multicore);
+    Settings::values.renderer_backend.SetValue(Settings::RendererBackend::Null);
+    Settings::values.sink_id.SetValue(Settings::AudioEngine::Null);
+
+    Core::System system;
+    REQUIRE(system.Initialize());
+    HeadlessWindow window;
+    Service::AM::FrontendAppletParameters params{
+        .applet_id = Service::AM::AppletId::Application,
+        .applet_type = Service::AM::AppletType::Application,
+    };
+    REQUIRE(system.Load(window, Common::FS::PathToUTF8String(path), params) ==
+            Core::SystemResultStatus::Success);
+
+    system.Kernel().RunOnGuestCoreProcess("test", [&] { service(system); });
+    system.GPU().Start();
+    system.GetCpuManager().OnGpuReady();
+    system.Run();
+    std::this_thread::sleep_for(std::chrono::milliseconds{200});
+    system.ShutdownMainProcess();
+}
+
+} // namespace
 
 TEST_CASE("A screenshot readback can finish after caps:su and its game are gone",
           "[core][caps][screenshot]") {
@@ -162,37 +201,13 @@ TEST_CASE("A game that stops keeps its renderer until a screenshot request is do
 
 // A service cut short keeps its locks and callbacks, which the next game then runs into.
 TEST_CASE("Stopping a game lets the services on the guest cores return", "[core][kernel]") {
-    ScopedSystemTestContext environment;
-    const auto path = environment.Directory() / "sleep.nro";
-    const auto nro = SleepingNro();
-    std::ofstream{path, std::ios::binary}.write(reinterpret_cast<const char*>(nro.data()),
-                                                static_cast<std::streamsize>(nro.size()));
-    Settings::values.use_multi_core.SetValue(true);
-    Settings::values.renderer_backend.SetValue(Settings::RendererBackend::Null);
-    Settings::values.sink_id.SetValue(Settings::AudioEngine::Null);
-
-    Core::System system;
-    REQUIRE(system.Initialize());
-    HeadlessWindow window;
-    Service::AM::FrontendAppletParameters params{
-        .applet_id = Service::AM::AppletId::Application,
-        .applet_type = Service::AM::AppletType::Application,
-    };
-    REQUIRE(system.Load(window, Common::FS::PathToUTF8String(path), params) ==
-            Core::SystemResultStatus::Success);
-
     bool returned = false;
-    system.Kernel().RunOnGuestCoreProcess("test", [&system, &returned] {
+    RunNextToGame(true, [&returned](Core::System& system) {
         Service::ServerManager::RunServer(std::make_unique<Service::ServerManager>(system));
         // As a service that waits for another one while it frees its objects.
         Kernel::Svc::SleepThread(system, 50'000'000);
         returned = true;
     });
-    system.GPU().Start();
-    system.GetCpuManager().OnGpuReady();
-    system.Run();
-    std::this_thread::sleep_for(std::chrono::milliseconds{200});
-    system.ShutdownMainProcess();
     CHECK(returned);
 }
 
@@ -297,3 +312,21 @@ TEST_CASE("A game the host has no memory to start is refused instead of never ru
             Core::SystemResultStatus::Success);
     stop();
 }
+
+#if !defined(_WIN32) && !defined(__APPLE__) && !defined(__OPENORBIS__)
+// Each core has a host thread, and only the one that made the first JIT had a signal stack.
+TEST_CASE("The host threads of the guest cores have a signal stack", "[core][kernel]") {
+    const auto previous = Settings::values.cpu_backend.GetValue();
+    SCOPE_EXIT {
+        Settings::values.cpu_backend.SetValue(previous);
+    };
+    // Native execution installs one of its own.
+    Settings::values.cpu_backend.SetValue(Settings::CpuBackend::Dynarmic);
+    const bool multicore = GENERATE(true, false);
+    CAPTURE(multicore);
+    stack_t stack{};
+    stack.ss_flags = SS_DISABLE;
+    RunNextToGame(multicore, [&stack](Core::System&) { sigaltstack(nullptr, &stack); });
+    CHECK((stack.ss_flags & SS_DISABLE) == 0);
+}
+#endif
