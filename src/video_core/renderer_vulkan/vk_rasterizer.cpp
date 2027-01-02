@@ -2902,14 +2902,13 @@ void RasterizerVulkan::TrackOotTonemappedImage() {
     constexpr auto relaxed = std::memory_order_relaxed;
     // The scene draws repeat one target; only a change of target takes the lock.
     if (target.format != Tegra::RenderTargetFormat::B10G11R11_FLOAT ||
-        target.tile_mode.is_pitch_linear || bypass.latest_address.load(relaxed) == target.Address() ||
-        !VideoCommon::OotNetwork::IsTonemapCandidate(
-            target.Address(), target.width, target.height, bypass.input_width.load(relaxed),
-            bypass.input_height.load(relaxed), bypass.output_address.load(relaxed))) {
+        target.tile_mode.is_pitch_linear || target.Address() == 0 ||
+        bypass.latest_address.load(relaxed) == target.Address() ||
+        bypass.output_address.load(relaxed) == target.Address()) {
         return;
     }
     std::scoped_lock lock{bypass.mutex};
-    bypass.latest_draw = target;
+    bypass.recent_draws[bypass.num_draws++ % bypass.recent_draws.size()] = target;
     bypass.latest_address.store(target.Address(), relaxed);
 }
 

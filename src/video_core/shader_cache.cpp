@@ -650,9 +650,7 @@ bool ShaderCache::KnownComputeShaderChecks(const ShaderInfo* shader) {
         const bool network_pass =
             BypassEnabled(program_id) &&
             (key == PrepassProgramKey || key == UnusedDispatchProgramKey ||
-             key == NetworkProgramKey || key == OutputProgramKey ||
-             std::ranges::find(BaseOutputPrograms, key, &BaseOutputProgram::key) !=
-                 BaseOutputPrograms.end());
+             key == NetworkProgramKey || IsOutputProgram(key));
         if (network_pass || ScarletUpscale::Matches(program_id, key) ||
             LegendsZA::Matches(program_id, key) ||
             DlssContract::IsFastFusionCandidate(program_id, key) ||
