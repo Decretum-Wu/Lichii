@@ -88,13 +88,13 @@ void Ring::SetFraction(double next) {
 void Ring::paintEvent(QPaintEvent*) {
     QPainter painter(this);
     painter.setRenderHint(QPainter::Antialiasing);
-    constexpr qreal width = 4;
+    constexpr qreal stroke = 4;
     const QRectF circle =
-        QRectF(rect()).adjusted(width / 2, width / 2, -width / 2, -width / 2);
-    painter.setPen(QPen(Color::Ink(0x38, 0x33), width));
+        QRectF(rect()).adjusted(stroke / 2, stroke / 2, -stroke / 2, -stroke / 2);
+    painter.setPen(QPen(Color::Ink(0x38, 0x33), stroke));
     painter.drawEllipse(circle);
     if (fraction > 0) {
-        painter.setPen(QPen(Color::Accent(), width, Qt::SolidLine, Qt::RoundCap));
+        painter.setPen(QPen(Color::Accent(), stroke, Qt::SolidLine, Qt::RoundCap));
         painter.drawArc(circle, 90 * 16, -qRound(fraction * 360 * 16));
     }
     painter.setFont(Font(15, 600));

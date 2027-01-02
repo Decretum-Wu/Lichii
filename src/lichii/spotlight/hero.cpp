@@ -10,6 +10,7 @@
 #include <QPainter>
 #include <QVBoxLayout>
 
+#include "lichii/spotlight/build_line.h"
 #include "lichii/spotlight/hero.h"
 #include "lichii/spotlight/nextendo_live.h"
 #include "lichii/spotlight/play_ways.h"
@@ -145,7 +146,7 @@ Hero::Hero(QWidget* parent)
       menu(new CircleButton(QStringLiteral("dots-three"), 44, this)),
       add(new PillButton(tr("Add game folder"), QStringLiteral("folder-open"),
                          PillButton::Kind::Accent, 44, this)),
-      save(new SaveLine(this)), grip(new BannerGrip(this)) {
+      built(new BuildLine(this)), save(new SaveLine(this)), grip(new BannerGrip(this)) {
     setObjectName(QStringLiteral("spotlightHero"));
     setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Ignored);
     setMaximumHeight(MaximumHeight);
@@ -197,7 +198,10 @@ Hero::Hero(QWidget* parent)
     version->setTextFormat(Qt::PlainText);
     version->setProperty("spotlightInk", QStringLiteral("soft"));
     buttons_row->addWidget(version);
+    buttons_row->addWidget(built);
     buttons_row->addWidget(save);
+    connect(built, &BuildLine::PauseRequested, this, &Hero::BuildPauseRequested);
+    connect(built, &BuildLine::ContinueRequested, this, &Hero::BuildContinueRequested);
     connect(save, &QAbstractButton::clicked, this, &Hero::SavesRequested);
     buttons_row->addStretch();
     column->addLayout(buttons_row);
@@ -266,6 +270,7 @@ void Hero::SetSave(const QString& text, const QString& icon, const QColor& tint)
 void Hero::SetBuild(const GameBuildView& view) {
     build = view;
     ways->SetView(view);
+    built->SetView(view);
     UpdateDetails();
 }
 
@@ -399,6 +404,8 @@ void Hero::UpdateDetails() {
                      form_factor == BigPictureFormFactor::Desktop && width() >= 620);
     const bool choose = has_game && build.state != GameBuildView::State::Hidden &&
                         form_factor == BigPictureFormFactor::Desktop;
+    built->setVisible(choose && build.state == GameBuildView::State::Ready &&
+                      !built->text().isEmpty() && width() >= 620);
     ways->setVisible(choose);
     play->SetJoined(choose);
 }

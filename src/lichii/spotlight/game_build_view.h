@@ -14,6 +14,23 @@ namespace Spotlight {
 /// How a game starts: emulated, or as the program Lichii built from it for this PC.
 enum class PlayWay { Emulation, Build };
 
+/// The game's code or its shaders, as shares of its size that add up to 1.
+struct BuildPart {
+    double kept = 0; ///< Still good from an earlier build.
+    double made = 0;
+    double left = 1;
+};
+
+/// A built game being brought up to date. It can be played meanwhile.
+struct BuildUpdate {
+    QString title{}; ///< What changed, such as "Version 1.1.0 is in".
+    double fraction = 0;
+    bool paused = false;
+    std::optional<u64> seconds_left{};
+    BuildPart code{};
+    std::optional<BuildPart> shaders{};
+};
+
 /// What the launcher shows about a game's build.
 struct GameBuildView {
     enum class State {
@@ -26,6 +43,7 @@ struct GameBuildView {
     PlayWay way = PlayWay::Emulation;
     QString why_not{};
     u64 size_on_disk = 0;
+    std::optional<BuildUpdate> update{}; ///< Only while Ready.
 };
 
 /// What the player learns before a build starts.
@@ -33,13 +51,6 @@ struct BuildPlan {
     QString game;
     std::optional<u64> space_needed{}; ///< Unset when Lichii can't estimate it.
     u64 space_free = 0;
-};
-
-/// The game's code or its shaders, as shares of its size that add up to 1.
-struct BuildPart {
-    double kept = 0; ///< Still good from an earlier build.
-    double made = 0;
-    double left = 1;
 };
 
 /// One sentence about a build on the game's page, with the one thing that helps.

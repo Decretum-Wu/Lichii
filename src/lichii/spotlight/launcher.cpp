@@ -708,6 +708,8 @@ Launcher::Launcher(QMainWindow* window, GameList* games_, GameListPlaceholder* p
     connect(hero, &Hero::PlayWayChosen, this, &Launcher::PlayWayChosen);
     connect(hero, &Hero::BuildRequested, this, &Launcher::BuildRequested);
     connect(hero, &Hero::BuildStorageRequested, this, &Launcher::BuildStorageRequested);
+    connect(hero, &Hero::BuildPauseRequested, this, &Launcher::BuildPauseRequested);
+    connect(hero, &Hero::BuildContinueRequested, this, &Launcher::BuildContinueRequested);
     connect(build_strip, &BuildStrip::PauseRequested, this, &Launcher::BuildPauseRequested);
     connect(build_strip, &BuildStrip::ContinueRequested, this, &Launcher::BuildContinueRequested);
     connect(build_strip, &BuildStrip::CancelRequested, this, &Launcher::BuildCancelRequested);

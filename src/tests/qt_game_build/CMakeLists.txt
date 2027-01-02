@@ -37,6 +37,8 @@ add_executable(qt_game_build_tests
     ../../lichii/spotlight/big_picture.h
     ../../lichii/spotlight/build_choice.cpp
     ../../lichii/spotlight/build_choice.h
+    ../../lichii/spotlight/build_line.cpp
+    ../../lichii/spotlight/build_line.h
     ../../lichii/spotlight/build_parts.cpp
     ../../lichii/spotlight/build_parts.h
     ../../lichii/spotlight/build_strip.cpp

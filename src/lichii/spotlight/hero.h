@@ -15,6 +15,7 @@ class QLabel;
 
 namespace Spotlight {
 
+class BuildLine;
 class CircleButton;
 class NextendoGameLine;
 class PillButton;
@@ -48,6 +49,8 @@ signals:
     void PlayWayChosen(Spotlight::PlayWay way);
     void BuildRequested();
     void BuildStorageRequested();
+    void BuildPauseRequested();
+    void BuildContinueRequested();
     void MenuRequested(const QPoint& position);
     void SavesRequested();
     void AddDirectoryRequested();
@@ -74,6 +77,7 @@ private:
     PlayWays* ways;
     CircleButton* menu;
     PillButton* add;
+    BuildLine* built;
     SaveLine* save;
     QWidget* grip;
     QHBoxLayout* metadata_row = nullptr;

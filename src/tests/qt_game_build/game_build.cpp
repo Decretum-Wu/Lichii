@@ -8,6 +8,7 @@
 #include <QtTest/QtTest>
 
 #include "lichii/spotlight/build_choice.h"
+#include "lichii/spotlight/build_line.h"
 #include "lichii/spotlight/build_strip.h"
 #include "lichii/spotlight/hero.h"
 #include "lichii/spotlight/nextendo_live.h"
@@ -221,6 +222,53 @@ private slots:
         strip.SetProgress(progress);
         QVERIFY(VisibleText(&strip).contains(QStringLiteral("About 9 min left")));
         QVERIFY(VisibleText(&strip).contains(QStringLiteral("94% kept · 6% redone")));
+    }
+
+    void LineMarksABuiltGame() {
+        auto* line = hero.findChild<Spotlight::BuildLine*>();
+        GameBuildView view{.state = State::Ready, .way = PlayWay::Build};
+        hero.SetBuild(view);
+        QVERIFY(line->isVisible());
+        QCOMPARE(line->text(), QStringLiteral("Built for this PC"));
+        QTest::mouseClick(line, Qt::LeftButton);
+        QVERIFY(QApplication::activePopupWidget() == nullptr);
+        view.way = PlayWay::Emulation;
+        hero.SetBuild(view);
+        QVERIFY(!line->isVisible());
+        hero.SetBuild({.state = State::NotBuilt});
+        QVERIFY(!line->isVisible());
+    }
+
+    void LineShowsWhatAnUpdateKeeps() {
+        auto* line = hero.findChild<Spotlight::BuildLine*>();
+        QSignalSpy pause(&hero, &Spotlight::Hero::BuildPauseRequested);
+        QSignalSpy go_on(&hero, &Spotlight::Hero::BuildContinueRequested);
+        GameBuildView view{.state = State::Ready, .way = PlayWay::Build};
+        view.update = Spotlight::BuildUpdate{.title = QStringLiteral("Version 1.1.0 is in"),
+                                             .fraction = 0.8,
+                                             .seconds_left = 180,
+                                             .code = {.kept = 0.94, .made = 0.04, .left = 0.02}};
+        hero.SetBuild(view);
+        QCOMPARE(line->text(),
+                 QStringLiteral("94% kept, 6% being redone · About 3 min left"));
+        QTest::mouseClick(line, Qt::LeftButton);
+        QWidget* details = QApplication::activePopupWidget();
+        QVERIFY(details != nullptr);
+        QVERIFY(VisibleText(details).contains(QStringLiteral("Version 1.1.0 is in")));
+        QVERIFY(!VisibleText(details).contains(QStringLiteral("Shaders")));
+        Button(details, QStringLiteral("Pause"))->click();
+        QCOMPARE(pause.count(), 1);
+
+        view.update->paused = true;
+        hero.SetBuild(view);
+        QVERIFY(line->text().endsWith(QStringLiteral("paused")));
+        Button(details, QStringLiteral("Continue"))->click();
+        QCOMPARE(go_on.count(), 1);
+
+        view.update.reset();
+        hero.SetBuild(view);
+        QVERIFY(QApplication::activePopupWidget() == nullptr);
+        QCOMPARE(line->text(), QStringLiteral("Built for this PC"));
     }
 
     void MessageShowsOnlyTheButtonsItHas() {
