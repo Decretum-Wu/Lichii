@@ -18,6 +18,10 @@
 #include "core/arm/dynarmic/dynarmic_exclusive_monitor.h"
 #include "dynarmic/interface/A64/config.h"
 
+#ifdef LICHII_ENABLE_RECOMPILER
+#include "core/arm/recompiled/recompiled_program.h"
+#endif
+
 namespace Core::Memory {
 class Memory;
 }
@@ -111,6 +115,12 @@ public:
         return Architecture::AArch64;
     }
 
+#ifdef LICHII_ENABLE_RECOMPILER
+    void SetRecompiled(std::shared_ptr<RecompiledProgram> program) {
+        m_recompiled = std::move(program);
+    }
+#endif
+
     HaltReason RunThread(Kernel::KThread* thread) override;
     HaltReason StepThread(Kernel::KThread* thread) override;
 
@@ -154,6 +164,15 @@ private:
     std::optional<std::chrono::steady_clock::time_point> m_next_report;
     u32 m_static_runs{};
     void ReportStaticExecution() const;
+#endif
+
+    Dynarmic::HaltReason RunGuest();
+#ifdef LICHII_ENABLE_RECOMPILER
+    std::shared_ptr<RecompiledProgram> m_recompiled;
+    Recompiler::GuestState m_built_state{};
+    bool m_enter_built{};
+    /// Runs built code from the JIT's state on. True when it was asked to halt.
+    bool RunBuilt();
 #endif
 
     // SVC callback

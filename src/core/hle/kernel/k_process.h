@@ -24,6 +24,10 @@
 #include "core/hle/kernel/nx2_memory_trace.h"
 #include "core/memory.h"
 
+namespace Core {
+class RecompiledProgram;
+}
+
 namespace Kernel {
 
 enum class DebugWatchpointType : u8 {
@@ -73,6 +77,9 @@ private:
 
 private:
     std::array<std::unique_ptr<Core::ArmInterface>, Core::Hardware::NUM_CPU_CORES> m_arm_interfaces{};
+#ifdef LICHII_ENABLE_RECOMPILER
+    std::shared_ptr<Core::RecompiledProgram> m_recompiled;
+#endif
     std::array<KThread*, Core::Hardware::NUM_CPU_CORES> m_running_threads{};
     std::array<u64, Core::Hardware::NUM_CPU_CORES> m_running_thread_idle_counts{};
     std::array<u64, Core::Hardware::NUM_CPU_CORES> m_running_thread_switch_counts{};

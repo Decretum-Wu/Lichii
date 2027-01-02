@@ -1383,6 +1383,15 @@ if (ARCHITECTURE_x86_64 OR ARCHITECTURE_arm64 OR ARCHITECTURE_riscv64 OR ARCHITE
     target_link_libraries(core PRIVATE dynarmic::dynarmic)
 endif()
 
+if (ENABLE_RECOMPILER)
+    target_sources(core PRIVATE
+        arm/recompiled/recompiled_program.cpp
+        arm/recompiled/recompiled_program.h
+    )
+    target_compile_definitions(core PUBLIC LICHII_ENABLE_RECOMPILER)
+    target_link_libraries(core PRIVATE recompiler)
+endif()
+
 if (TARGET OpenSSL::SSL)
     target_sources(core PRIVATE hle/service/ssl/ssl_backend_openssl.cpp)
     target_link_libraries(core PRIVATE OpenSSL::SSL OpenSSL::Crypto)

@@ -1037,6 +1037,11 @@ Result KProcess::Run(KernelCore& kernel, s32 priority, size_t stack_size) {
     if (auto* cpu = GetArmInterface(0)) {
         cpu->CompileStaticModules();
     }
+#ifdef LICHII_ENABLE_RECOMPILER
+    if (m_recompiled) {
+        m_recompiled->Prepare();
+    }
+#endif
 
     // Update our state.
     this->ChangeState(kernel, (state == State::Created) ? State::Running : State::RunningAttached);
@@ -1320,6 +1325,12 @@ void KProcess::LoadModule(KernelCore& kernel, CodeSet code_set, KProcessAddress 
     this->GetMemory().WriteBlock(base_addr, code_set.memory.data(), code_set.memory.size());
 
     const auto& text = code_set.CodeSegment();
+#ifdef LICHII_ENABLE_RECOMPILER
+    if (m_recompiled && text_size != 0 && text.addr == text.offset) {
+        m_recompiled->AddModule(module, GetInteger(base_addr),
+                                {code_set.memory.begin(), code_set.memory.end()}, text.offset, text_size);
+    }
+#endif
     const bool rx = ReprotectSegment(text, Svc::MemoryPermission::ReadExecute);
     const bool ro = ReprotectSegment(code_set.RODataSegment(), Svc::MemoryPermission::Read);
     const bool rw = ReprotectSegment(code_set.DataSegment(), Svc::MemoryPermission::ReadWrite);
@@ -1395,6 +1406,15 @@ void KProcess::InitializeInterfaces(KernelCore& kernel) {
                 kernel.System(), kernel.IsMulticore(), this,
                 static_cast<Core::DynarmicExclusiveMonitor&>(*m_exclusive_monitor), i, code_cache);
         }
+#ifdef LICHII_ENABLE_RECOMPILER
+        if (Core::RecompiledProgram::Wanted() && this->IsApplication() && kernel.IsMulticore() &&
+            !kernel.System().DebuggerEnabled()) {
+            m_recompiled = std::make_shared<Core::RecompiledProgram>(*this);
+            for (auto& cpu : m_arm_interfaces) {
+                static_cast<Core::ArmDynarmic64&>(*cpu).SetRecompiled(m_recompiled);
+            }
+        }
+#endif
     } else {
         for (size_t i = 0; i < Core::Hardware::NUM_CPU_CORES; i++) {
             m_arm_interfaces[i] = std::make_unique<Core::ArmDynarmic32>(

@@ -316,6 +316,10 @@ endif()
 cmake_dependent_option(ENABLE_RENHDRUM "Build RenHDrum controller output from source" ON
                        "RENHDRUM_SUPPORTED AND NOT LICHII_STATIC_ROOM" OFF)
 
+# Needs LLVM 23 as static libraries
+cmake_dependent_option(ENABLE_RECOMPILER "Build the recompiler of game code" OFF
+                       "ARCHITECTURE_x86_64 AND NOT APPLE AND NOT ANDROID" OFF)
+
 option(ENABLE_WEB_SERVICE "Enable web services (telemetry, etc.)" ON)
 option(ENABLE_WIFI_SCAN "Enable WiFi scanning" OFF)
 

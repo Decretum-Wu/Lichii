@@ -63,6 +63,9 @@ void TraceJit(size_t core) {
         now.code_bytes);
     traced = now;
 }
+#ifdef LICHII_ENABLE_RECOMPILER
+constexpr Dynarmic::HaltReason EnterBuilt = Dynarmic::HaltReason::UserDefined8;
+#endif
 } // Anonymous namespace
 
 DynarmicCallbacks64::DynarmicCallbacks64(ArmDynarmic64& parent, Kernel::KProcess* process)
@@ -131,6 +134,11 @@ std::optional<u32> DynarmicCallbacks64::MemoryReadCode(u64 vaddr) {
         }
         m_memory.ReadBlock(vaddr, &instruction, sizeof(instruction));
     }
+#ifdef LICHII_ENABLE_RECOMPILER
+    if (m_parent.m_recompiled && m_parent.m_recompiled->Starts(vaddr)) {
+        return RecompiledProgram::EnterInstruction;
+    }
+#endif
     if (WindowTrace::Enabled() && m_process->GetProgramId() == WindowTrace::ProgramId) {
         if (!m_window_trace) {
             m_window_trace = WindowTrace::sessions.Find(m_process);
@@ -309,6 +317,13 @@ void DynarmicCallbacks64::ExceptionRaised(u64 pc, Dynarmic::A64::Exception excep
 }
 
 void DynarmicCallbacks64::CallSVC(u32 svc) {
+#ifdef LICHII_ENABLE_RECOMPILER
+    if (svc == RecompiledProgram::EnterSvc && m_parent.m_recompiled) {
+        m_parent.m_enter_built = true;
+        m_parent.m_jit->HaltExecution(EnterBuilt);
+        return;
+    }
+#endif
 #ifdef LICHII_ENABLE_VTX_HLE
     if (svc >= NvnHle::Thunk::SvcBase && m_parent.m_uses_wall_clock && !m_debugger_enabled) {
         auto& system = m_parent.m_system;
@@ -705,6 +720,72 @@ void ArmDynarmic64::ReportStaticExecution() const {
 }
 #endif
 
+Dynarmic::HaltReason ArmDynarmic64::RunGuest() {
+#ifdef LICHII_ENABLE_RECOMPILER
+    if (m_recompiled) {
+        while (true) {
+            auto reason = m_jit->Run();
+            if (!m_enter_built) {
+                if (Dynarmic::Has(reason, BreakLoop)) {
+                    std::atomic_ref{m_built_state.halt}.store(0);
+                }
+                return reason;
+            }
+            m_enter_built = false;
+            m_jit->SetPC(m_jit->GetPC() - 4);
+            reason &= ~EnterBuilt;
+            if (static_cast<u32>(reason) != 0) {
+                std::atomic_ref{m_built_state.halt}.store(0);
+                return reason;
+            }
+            if (RunBuilt()) {
+                return BreakLoop;
+            }
+        }
+    }
+#endif
+    return m_jit->Run();
+}
+
+#ifdef LICHII_ENABLE_RECOMPILER
+bool ArmDynarmic64::RunBuilt() {
+    auto& state = m_built_state;
+    auto& jit = *m_jit;
+    const auto registers = jit.GetRegisters();
+    std::ranges::copy(registers, state.x.begin());
+    state.x[31] = jit.GetSP();
+    state.pc = jit.GetPC();
+    state.q = jit.GetVectors();
+    const u32 pstate = jit.GetPstate();
+    for (u32 i = 0; i < 4; ++i) {
+        state.nzcv[i] = (pstate >> (31 - i)) & 1;
+    }
+    state.fpcr = jit.GetFpcr();
+    state.tpidr = m_cb->m_tpidr_el0;
+    state.tpidrro = m_cb->m_tpidrro_el0;
+
+    m_recompiled->Run(state);
+
+    std::array<u64, 31> written;
+    std::copy_n(state.x.begin(), written.size(), written.begin());
+    jit.SetRegisters(written);
+    jit.SetSP(state.x[31]);
+    jit.SetPC(state.pc);
+    jit.SetVectors(state.q);
+    u32 flags = pstate & 0x0FFFFFFF;
+    for (u32 i = 0; i < 4; ++i) {
+        flags |= u32{state.nzcv[i]} << (31 - i);
+    }
+    jit.SetPstate(flags);
+    m_cb->m_tpidr_el0 = state.tpidr;
+    if (std::atomic_ref{state.halt}.exchange(0) == 0) {
+        return false;
+    }
+    jit.ClearHalt(BreakLoop);
+    return true;
+}
+#endif
+
 HaltReason ArmDynarmic64::RunThread(Kernel::KThread* thread) {
 #ifdef ARCHITECTURE_x86_64
     if (m_next_report && (++m_static_runs % 1024) == 0 &&
@@ -715,10 +796,10 @@ HaltReason ArmDynarmic64::RunThread(Kernel::KThread* thread) {
 #endif
     m_jit->ClearExclusiveState();
     if (m_core_index >= g_jit_counters.size()) {
-        return TranslateHaltReason(m_jit->Run());
+        return TranslateHaltReason(RunGuest());
     }
     if (!Kernel::Nx2ThreadStats::g_enabled) {
-        const Dynarmic::HaltReason hr = m_jit->Run();
+        const Dynarmic::HaltReason hr = RunGuest();
         if (VideoCommon::StutterTrace::Enabled()) {
             TraceJit(m_core_index);
         }
@@ -728,7 +809,7 @@ HaltReason ArmDynarmic64::RunThread(Kernel::KThread* thread) {
     auto& timing = m_system.CoreTiming();
     Stats::BeginRun();
     const u64 start = timing.GetClockTicks();
-    const Dynarmic::HaltReason hr = m_jit->Run();
+    const Dynarmic::HaltReason hr = RunGuest();
     const u64 end = timing.GetClockTicks();
     const Stats::Exit exit = Dynarmic::Has(hr, SupervisorCall) ? Stats::Exit::Svc
                              : Dynarmic::Has(hr, BreakLoop)    ? Stats::Exit::Interrupt
@@ -829,6 +910,9 @@ void ArmDynarmic64::SetContext(const Kernel::Svc::ThreadContext& ctx) {
 }
 
 void ArmDynarmic64::SignalInterrupt(Kernel::KThread* thread) {
+#ifdef LICHII_ENABLE_RECOMPILER
+    std::atomic_ref{m_built_state.halt}.store(1);
+#endif
     m_jit->HaltExecution(BreakLoop);
 }
 
@@ -842,6 +926,11 @@ void ArmDynarmic64::InvalidateCacheRange(u64 addr, std::size_t size) {
     // otherwise still decode the old instructions (e.g. a gdbstub breakpoint written
     // into or removed from that page).
     m_cb->code_generation->fetch_add(1, std::memory_order_release);
+#ifdef LICHII_ENABLE_RECOMPILER
+    if (m_recompiled) {
+        m_recompiled->Invalidate(addr, size);
+    }
+#endif
     m_jit->InvalidateCacheRange(addr, size);
 }
 

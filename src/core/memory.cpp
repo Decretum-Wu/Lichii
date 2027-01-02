@@ -2026,6 +2026,46 @@ struct Memory::Impl {
         }
     };
 
+    bool OpenTrackedPage(u64 host_address, bool write) {
+        const u64 arena = reinterpret_cast<u64>(current_page_table->fastmem_arena);
+        const u64 address = (host_address - arena) & ~LICHII_PAGEMASK;
+        if (arena == 0 || host_address < arena ||
+            !AddressSpaceContains(*current_page_table, address, LICHII_PAGESIZE)) {
+            return false;
+        }
+        const auto& entry = std::as_const(current_page_table->entries)[address >> LICHII_PAGEBITS];
+        // The GPU may start to watch the page again at any time: what it says last counts.
+        for (u32 attempt = 0; attempt < 64; ++attempt) {
+            const auto [pointer, type, block] = entry.PointerTypeBlock(true);
+            if (pointer == 0 || type == Common::PageType::Unmapped) {
+                return false;
+            }
+            const bool watched = type == Common::PageType::RasterizerCachedMemory;
+            if (watched && write) {
+                InvalidateGPUMemory(reinterpret_cast<u8*>(pointer + address), LICHII_PAGESIZE);
+                if (entry.Type() == Common::PageType::RasterizerCachedMemory) {
+                    RasterizerMarkRegionCached(address, LICHII_PAGESIZE, false);
+                }
+                continue; // Opened below once nothing watches it
+            }
+            if (watched) {
+                DownloadFromRasterizer(address, LICHII_PAGESIZE);
+            } else {
+                ResetPageWatch(address, LICHII_PAGESIZE);
+            }
+            host_buffer->Protect(address, LICHII_PAGESIZE,
+                                 watched ? Common::MemoryPermission::Read : Common::MemoryPermission::ReadWrite);
+            const bool still = entry.Type() == Common::PageType::RasterizerCachedMemory;
+            if (still == watched) {
+                return true;
+            }
+            if (still) {
+                host_buffer->Protect(address, LICHII_PAGESIZE, Common::MemoryPermission::Read);
+            }
+        }
+        return true;
+    }
+
     void InvalidateGPUMemory(u8* p, size_t size) {
         // NCE stores the bytes once the trap returns: flagged before they land (pages it
         // untracks are flagged once unwatched).
@@ -2586,6 +2626,10 @@ std::optional<u64> Memory::RecoverNceAccess(u64 fault_address, bool write,
     return impl->RecoverNceAccess(fault_address, write, prior_trap, guest_unmapped);
 }
 #endif
+
+bool Memory::OpenTrackedPage(u64 host_address, bool write) {
+    return impl->OpenTrackedPage(host_address, write);
+}
 
 bool Memory::InvalidateSeparateHeap(void* fault_address) {
 #ifdef __ANDROID__

@@ -52,6 +52,10 @@ struct Program {
     const Function* Find(u32 entry) const;
 };
 
+/// Adds the entries and functions a Switch module's own tables name: its relocations, symbols and unwind
+/// table.
+void ReadTables(Module& module);
+
 /// Finds the functions of a module from its tables, its calls and the code they lead to. A start that
 /// is none only splits a function in two: the parts go on to each other, so the code stays right.
 Program FindFunctions(const Module& module);

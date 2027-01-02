@@ -561,6 +561,10 @@ public:
 
     bool InvalidateSeparateHeap(void* fault_address);
 
+    /// Opens the page a fault of built code is on: tells the GPU side of the access first when it
+    /// watches the page. False when the guest has nothing there.
+    bool OpenTrackedPage(u64 host_address, bool write);
+
 #ifdef LICHII_ENABLE_VTX_HLE
     void EnablePageTracker();
     Core::Memory::PageTracker& PageTracker();
