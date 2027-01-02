@@ -190,8 +190,8 @@ public:
     }
 
     void Update() {
-        const auto& work = button->work;
-        switch (work.cause) {
+        const auto& current = button->work;
+        switch (current.cause) {
         case BuildWorkList::Cause::LichiiUpdate:
             title->setText(tr("Lichii builds games differently now"));
             text->setText(tr("So their code is built again. You can play all of them: what isn’t "
@@ -208,9 +208,9 @@ public:
             break;
         }
         for (std::size_t i = 0; i < lines.size(); ++i) {
-            lines[i]->Set(work.games[i]);
+            lines[i]->Set(current.games[i]);
         }
-        const bool paused = AllPaused(work);
+        const bool paused = AllPaused(current);
         pause->setText(paused ? tr("Continue") : tr("Pause"));
         pause->SetIcon(paused ? QStringLiteral("play") : QStringLiteral("pause"));
         FitBelow(this);
