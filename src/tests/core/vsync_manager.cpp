@@ -111,13 +111,18 @@ TEST_CASE("Vsync events come and go while others are signalled", "[core][vi]") {
     REQUIRE(manager.LinkVsyncEvent(&kept));
 
     int late_signals = 0;
+    std::latch running{1};
     {
         std::jthread vsync{[&](std::stop_token token) {
+            manager.SignalVsync(kernel);
+            running.count_down();
             while (!token.stop_requested()) {
                 manager.SignalVsync(kernel);
                 std::this_thread::yield();
             }
         }};
+        // On a busy machine all rounds could otherwise end before the first vsync.
+        running.wait();
         for (int round = 0; round < 2000; ++round) {
             Service::Event event{context};
             manager.LinkVsyncEvent(&event);
