@@ -44,7 +44,7 @@ VkPipeline ClearPipelines::Get(const Device& device, const ClearPipelineKey& key
             return *pipeline;
         }
     }
-    VkShaderModule fragment = key.stencil ? *stencil_frag : *color_frag;
+    VkShaderModule fragment = key.depth || key.stencil ? *stencil_frag : *color_frag;
     vk::ShaderModule integer_frag;
     if (VideoCore::Surface::IsPixelFormatInteger(key.color_format)) {
         integer_frag = VideoCore::Surface::IsPixelFormatSignedInteger(key.color_format)
@@ -136,8 +136,8 @@ VkPipeline ClearPipelines::Get(const Device& device, const ClearPipelineKey& key
         .sType = VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO,
         .pNext = nullptr,
         .flags = 0,
-        .depthTestEnable = VK_FALSE,
-        .depthWriteEnable = VK_FALSE,
+        .depthTestEnable = key.depth ? VK_TRUE : VK_FALSE,
+        .depthWriteEnable = key.depth ? VK_TRUE : VK_FALSE,
         .depthCompareOp = VK_COMPARE_OP_ALWAYS,
         .depthBoundsTestEnable = VK_FALSE,
         .stencilTestEnable = key.stencil ? VK_TRUE : VK_FALSE,
@@ -162,8 +162,8 @@ VkPipeline ClearPipelines::Get(const Device& device, const ClearPipelineKey& key
         .flags = 0,
         .logicOpEnable = VK_FALSE,
         .logicOp = VK_LOGIC_OP_COPY,
-        .attachmentCount = key.stencil ? 0u : 1u,
-        .pAttachments = key.stencil ? nullptr : &attachment,
+        .attachmentCount = key.depth || key.stencil ? 0u : 1u,
+        .pAttachments = key.depth || key.stencil ? nullptr : &attachment,
         .blendConstants = {0.0f, 0.0f, 0.0f, 0.0f},
     };
     static constexpr std::array dynamic_states{VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR};
@@ -200,7 +200,8 @@ VkPipeline ClearPipelines::Get(const Device& device, const ClearPipelineKey& key
 }
 
 void ClearPipelines::Draw(vk::CommandBuffer cmd, VkPipeline pipeline, VkRect2D rect,
-                          const VkClearColorValue& push) const {
+                          const VkClearColorValue& push,
+                          const std::optional<std::pair<VkBuffer, u64>>& indirect) const {
     cmd.BindPipeline(VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
     const VkViewport viewport{
         .x = static_cast<f32>(rect.offset.x),
@@ -213,7 +214,11 @@ void ClearPipelines::Draw(vk::CommandBuffer cmd, VkPipeline pipeline, VkRect2D r
     cmd.SetViewport(0, std::span{&viewport, 1});
     cmd.SetScissor(0, std::span{&rect, 1});
     cmd.PushConstants(*layout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(push), &push);
-    cmd.Draw(3, 1, 0, 0);
+    if (indirect) {
+        cmd.DrawIndirect(indirect->first, indirect->second, 1, 0);
+    } else {
+        cmd.Draw(3, 1, 0, 0);
+    }
 }
 
 namespace {
@@ -256,7 +261,8 @@ bool DrawClearTriangle(DrawHost& host, Context::Impl& impl, VkRenderPass render_
         if (gated) {
             host.HostResumeCondition();
         }
-        impl.draw_resources->clears.Draw(cmd, pipeline, rect, push);
+        impl.draw_resources->clears.Draw(cmd, pipeline, rect, push,
+                                         host.HostGateDraw({.count = 3, .instances = 1}));
         if (gated) {
             host.HostEndRenderCondition();
         }
@@ -282,7 +288,9 @@ bool DrawContext::MaskedColorClear(const VC::ClearColorPayload& p, VkRect2D rect
             format = *resolved;
         }
     }
-    if (p.is_integer || VideoCore::Surface::IsPixelFormatInteger(format.pixel_format)) {
+    const bool integer =
+        p.is_integer || VideoCore::Surface::IsPixelFormatInteger(format.pixel_format);
+    if (integer && (p.mask & 0xF) != 0xF) {
         host->HostUnsupported("ClearColor", "channel-masked clear of an integer target");
         return false;
     }
@@ -303,6 +311,7 @@ bool DrawContext::MaskedColorClear(const VC::ClearColorPayload& p, VkRect2D rect
         .render_pass = render_pass,
         .samples = storage.samples,
         .color_mask = p.mask & 0xF,
+        .color_format = integer ? format.pixel_format : VideoCore::Surface::PixelFormat::Invalid,
         .stencil = false,
         .stencil_mask = 0,
         .stencil_reference = 0,
@@ -332,7 +341,8 @@ bool DrawContext::MaskedColorClear(const VC::ClearColorPayload& p, VkRect2D rect
     return true;
 }
 
-bool DrawContext::MaskedStencilClear(const VC::ClearDepthStencilPayload& p, VkRect2D rect, bool gated) {
+bool DrawContext::DrawnDepthStencilClear(const VC::ClearDepthStencilPayload& p,
+                                         VkImageAspectFlags aspects, VkRect2D rect, bool gated) {
     Texture& texture = *depth_target.texture;
     Storage& storage = *texture.storage;
     AttachmentShape shape;
@@ -352,7 +362,8 @@ bool DrawContext::MaskedStencilClear(const VC::ClearDepthStencilPayload& p, VkRe
         .render_pass = render_pass,
         .samples = storage.samples,
         .color_mask = 0,
-        .stencil = true,
+        .depth = (aspects & VK_IMAGE_ASPECT_DEPTH_BIT) != 0,
+        .stencil = (aspects & VK_IMAGE_ASPECT_STENCIL_BIT) != 0,
         .stencil_mask = static_cast<u32>(p.stencil_mask) & 0xFF,
         .stencil_reference = static_cast<u32>(p.stencil) & 0xFF,
     };

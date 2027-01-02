@@ -49,6 +49,9 @@ void Barrier(vk::CommandBuffer cmd, VkPipelineStageFlags src_stage, VkPipelineSt
 constexpr u32 RING_BASE = CounterEngine::MAX_QUEUES * CounterEngine::ACCUMULATOR_STRIDE;
 constexpr u32 AREA_BASE = RING_BASE + CounterEngine::SLOT_COUNT * CounterEngine::SLOT_SIZE;
 constexpr u32 SCRATCH_SIZE = AREA_BASE + CounterEngine::RESOLVE_RING_SIZE;
+constexpr u32 GATED_BASE = SCRATCH_SIZE;
+constexpr u32 GATED_STRIDE = CounterEngine::GATED_DRAWS * CounterEngine::GATED_DRAW_SIZE;
+constexpr u32 GATED_SIZE = CounterEngine::SLOT_COUNT * GATED_STRIDE;
 
 constexpr u32 SLOT_COUNTER_A = 0;
 constexpr u32 SLOT_COUNTER_B = 16;
@@ -88,6 +91,10 @@ CounterEngine::CounterEngine(
     : device{device_}, dld{device_.GetDispatchLoader()}, wait_completed{std::move(wait_completed_)},
       slot_seq(SLOT_COUNT, 0) {
     gpu_conditions = allow_conditional_rendering && device.IsExtConditionalRendering();
+    gate_draws = !gpu_conditions && allow_conditional_rendering && device.IsMoltenVK();
+    gpu_conditions |= gate_draws;
+    slot_draws.resize(gate_draws ? SLOT_COUNT : 0);
+    const u32 scratch_size = SCRATCH_SIZE + (gate_draws ? GATED_SIZE : 0);
     const VkPhysicalDeviceProperties properties = device.GetPhysical().GetProperties();
     const VkPhysicalDeviceFeatures features = device.GetPhysical().GetFeatures();
     precise_occlusion = features.occlusionQueryPrecise != VK_FALSE;
@@ -104,7 +111,9 @@ CounterEngine::CounterEngine(
 
     VkBufferUsageFlags usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT |
                                VK_BUFFER_USAGE_TRANSFER_DST_BIT;
-    if (gpu_conditions) {
+    if (gate_draws) {
+        usage |= VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT;
+    } else if (gpu_conditions) {
         usage |= VK_BUFFER_USAGE_CONDITIONAL_RENDERING_BIT_EXT;
     }
     scratch = allocator.CreateBuffer(
@@ -112,13 +121,13 @@ CounterEngine::CounterEngine(
             .sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
             .pNext = nullptr,
             .flags = 0,
-            .size = SCRATCH_SIZE,
+            .size = scratch_size,
             .usage = usage,
             .sharingMode = VK_SHARING_MODE_EXCLUSIVE,
             .queueFamilyIndexCount = 0,
             .pQueueFamilyIndices = nullptr,
         },
-        MemoryUsage::DeviceLocal);
+        gate_draws ? MemoryUsage::Stream : MemoryUsage::DeviceLocal);
 
     const vk::Device& logical = device.GetLogical();
     const VkDescriptorSetLayoutBinding binding{
@@ -215,13 +224,15 @@ CounterEngine::CounterEngine(
         },
         device.StaticPipelineCache());
 
-    immediate_submit([this](vk::CommandBuffer cmd) {
-        cmd.FillBuffer(*scratch, 0, SCRATCH_SIZE, 0);
+    immediate_submit([this, scratch_size](vk::CommandBuffer cmd) {
+        cmd.FillBuffer(*scratch, 0, scratch_size, 0);
     });
     LOG_INFO(Render_Vulkan,
              "[nvn] counters: render conditions on the {}, timestamp period {:.3f} ns, {} valid "
              "bits, precise occlusion {}, occlusion queries {}",
-             gpu_conditions ? "GPU (VK_EXT_conditional_rendering)" : "CPU (flush and wait)",
+             gate_draws       ? "GPU (indirect draws)"
+             : gpu_conditions ? "GPU (VK_EXT_conditional_rendering)"
+                              : "CPU (flush and wait)",
              timestamp_period, valid_bits, precise_occlusion,
              in_pass_queries ? "inside render passes" : "across render passes");
 }
@@ -244,6 +255,9 @@ u32 CounterEngine::AllocateSlots(u64 seq, u32 count) {
             WaitForSlot(index);
         }
         slot_seq[index] = seq;
+        if (gate_draws) {
+            slot_draws[index] = 0;
+        }
     }
     return RING_BASE + first * SLOT_SIZE;
 }
@@ -344,6 +358,10 @@ void CounterEngine::RecordConditions(vk::CommandBuffer cmd,
     constants.base = first_slot / 4;
     constants.mode = MODE_CONDITIONS;
     constants.count = static_cast<u32>(conditions.size());
+    if (gate_draws) {
+        constants.accumulator = (GATED_BASE + (first_slot - RING_BASE) / SLOT_SIZE * GATED_STRIDE) / 4;
+        constants.out = GATED_DRAWS;
+    }
     for (size_t i = 0; i < conditions.size(); ++i) {
         if (conditions[i].mode == ConditionMode::RenderIfNotEqual) {
             constants.program[i / 32] |= 1u << (i % 32);
@@ -355,13 +373,19 @@ void CounterEngine::RecordConditions(vk::CommandBuffer cmd,
     cmd.PushConstants(*pipeline_layout, VK_SHADER_STAGE_COMPUTE_BIT, constants);
     cmd.Dispatch(1, 1, 1);
     Barrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-            VK_PIPELINE_STAGE_CONDITIONAL_RENDERING_BIT_EXT, VK_ACCESS_SHADER_WRITE_BIT,
-            VK_ACCESS_CONDITIONAL_RENDERING_READ_BIT_EXT);
+            gate_draws ? VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT
+                       : VK_PIPELINE_STAGE_CONDITIONAL_RENDERING_BIT_EXT,
+            VK_ACCESS_SHADER_WRITE_BIT,
+            gate_draws ? VK_ACCESS_INDIRECT_COMMAND_READ_BIT
+                       : VK_ACCESS_CONDITIONAL_RENDERING_READ_BIT_EXT);
     stats.conditions_gpu.fetch_add(conditions.size(), std::memory_order_relaxed);
     stats.condition_batches.fetch_add(1, std::memory_order_relaxed);
 }
 
 void CounterEngine::BeginConditional(vk::CommandBuffer cmd, u32 slot_offset) const {
+    if (gate_draws) {
+        return;
+    }
     const VkConditionalRenderingBeginInfoEXT info{
         .sType = VK_STRUCTURE_TYPE_CONDITIONAL_RENDERING_BEGIN_INFO_EXT,
         .pNext = nullptr,
@@ -373,7 +397,31 @@ void CounterEngine::BeginConditional(vk::CommandBuffer cmd, u32 slot_offset) con
 }
 
 void CounterEngine::EndConditional(vk::CommandBuffer cmd) const {
+    if (gate_draws) {
+        return;
+    }
     cmd.EndConditionalRenderingEXT();
+}
+
+std::optional<std::pair<VkBuffer, u64>> CounterEngine::GateDraw(u32 slot_offset,
+                                                               const GatedDraw& draw) {
+    if (!gate_draws) {
+        return std::nullopt;
+    }
+    const u32 slot = (slot_offset - RING_BASE) / SLOT_SIZE;
+    if (slot_draws[slot] == GATED_DRAWS) {
+        stats.ops_ungated.fetch_add(1, std::memory_order_relaxed);
+        return std::nullopt;
+    }
+    const u64 offset = GATED_BASE + slot * GATED_STRIDE + slot_draws[slot]++ * GATED_DRAW_SIZE;
+    // The condition pass writes word 1, the instance count, from word 5.
+    const std::array<u32, 4> words{
+        draw.first, draw.indexed ? static_cast<u32>(draw.base_vertex) : draw.base_instance,
+        draw.base_instance, draw.instances};
+    u8* const command = scratch.Mapped().data() + offset;
+    std::memcpy(command, &draw.count, sizeof(u32));
+    std::memcpy(command + 2 * sizeof(u32), words.data(), sizeof(words));
+    return std::pair{*scratch, offset};
 }
 
 QueryBlock CounterEngine::NewBlock() {

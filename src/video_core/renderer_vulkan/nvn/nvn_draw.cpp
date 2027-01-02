@@ -2233,7 +2233,7 @@ void DrawContext::ClearColor(const VC::ClearColorPayload& p) {
     if (rect.extent.width == 0 || rect.extent.height == 0) {
         return finish();
     }
-    if ((p.mask & 0xF) != 0xF) {
+    if ((p.mask & 0xF) != 0xF || host->HostGatesDraws()) {
         const bool gated = host->HostSuspendCondition();
         if (!MaskedColorClear(p, rect, gated)) {
             host->HostUnsupported("ClearColor", "masked clear failed");
@@ -2319,6 +2319,13 @@ void DrawContext::ClearDepthStencil(const VC::ClearDepthStencilPayload& p) {
     if (rect.extent.width == 0 || rect.extent.height == 0) {
         return finish();
     }
+    VkImageAspectFlags drawn = 0;
+    if (host->HostGatesDraws()) {
+        drawn = std::exchange(aspects, 0);
+    }
+    if (stencil_bits != 0 && stencil_bits != 0xFF && storage.host.stencil) {
+        drawn |= VK_IMAGE_ASPECT_STENCIL_BIT;
+    }
     if (aspects != 0) {
         VkClearAttachment clear{};
         clear.aspectMask = aspects;
@@ -2338,10 +2345,10 @@ void DrawContext::ClearDepthStencil(const VC::ClearDepthStencilPayload& p) {
             }
         }
     }
-    if (stencil_bits != 0 && stencil_bits != 0xFF && storage.host.stencil) {
+    if (drawn != 0) {
         const bool gated = host->HostSuspendCondition();
-        if (!MaskedStencilClear(p, rect, gated)) {
-            host->HostUnsupported("ClearDepthStencil", "partial stencil mask clear failed");
+        if (!DrawnDepthStencilClear(p, drawn, rect, gated)) {
+            host->HostUnsupported("ClearDepthStencil", "drawn depth/stencil clear failed");
             if (gated) {
                 host->HostResumeCondition();
             }
@@ -4229,6 +4236,22 @@ bool DrawContext::GenerateIndices(const PreparedDraw& prepared, const IndexRange
     return true;
 }
 
+void DrawContext::EmitDraw(const GatedDraw& draw) {
+    vk::CommandBuffer cmd = host->HostCmd();
+    if (const auto gated = host->HostGateDraw(draw)) {
+        if (draw.indexed) {
+            cmd.DrawIndexedIndirect(gated->first, gated->second, 1, 0);
+        } else {
+            cmd.DrawIndirect(gated->first, gated->second, 1, 0);
+        }
+    } else if (draw.indexed) {
+        cmd.DrawIndexed(draw.count, draw.instances, draw.first, draw.base_vertex,
+                        draw.base_instance);
+    } else {
+        cmd.Draw(draw.count, draw.instances, draw.first, draw.base_instance);
+    }
+}
+
 void DrawContext::Draw(const VC::DrawPayload& p) {
     if (p.indirect != 0 || p.count_address != 0) {
         return DrawIndirect(p);
@@ -4254,17 +4277,21 @@ void DrawContext::Draw(const VC::DrawPayload& p) {
     }
     if (PrepareDraw(p.mode, p.count, nullptr, prepared, host_index)) {
         const u32 instances = CostSplitInstances(p.instance_count != 0 ? p.instance_count : 1);
-        vk::CommandBuffer cmd = host->HostCmd();
         if (prepared.quad_list || prepared.quad_strip || prepared.line_loop) {
             u32 count = 0;
             if (GenerateIndices(prepared, nullptr, static_cast<u32>(p.first), p.count, 0,
                                 host_index, count) &&
                 count != 0) {
-                cmd.DrawIndexed(CostSplitCount(count), instances, 0, 0, p.base_instance);
+                EmitDraw({.indexed = true,
+                          .count = CostSplitCount(count),
+                          .instances = instances,
+                          .base_instance = p.base_instance});
             }
         } else {
-            cmd.Draw(CostSplitCount(p.count), instances, static_cast<u32>(p.first),
-                     p.base_instance);
+            EmitDraw({.count = CostSplitCount(p.count),
+                      .instances = instances,
+                      .first = static_cast<u32>(p.first),
+                      .base_instance = p.base_instance});
         }
     }
     host->HostEndRenderCondition();
@@ -4304,16 +4331,22 @@ void DrawContext::DrawIndexed(const VC::DrawIndexedPayload& p) {
     }
     if (PrepareDraw(p.mode, p.count, convert ? nullptr : &range, prepared, host_index)) {
         const u32 instances = CostSplitInstances(p.instance_count != 0 ? p.instance_count : 1);
-        vk::CommandBuffer cmd = host->HostCmd();
         if (convert) {
             u32 count = 0;
             if (GenerateIndices(prepared, &range, 0, p.count, p.base_vertex, host_index, count) &&
                 count != 0) {
-                cmd.DrawIndexed(CostSplitCount(count), instances, 0, p.base_vertex,
-                                p.base_instance);
+                EmitDraw({.indexed = true,
+                          .count = CostSplitCount(count),
+                          .instances = instances,
+                          .base_vertex = p.base_vertex,
+                          .base_instance = p.base_instance});
             }
         } else {
-            cmd.DrawIndexed(CostSplitCount(p.count), instances, 0, p.base_vertex, p.base_instance);
+            EmitDraw({.indexed = true,
+                      .count = CostSplitCount(p.count),
+                      .instances = instances,
+                      .base_vertex = p.base_vertex,
+                      .base_instance = p.base_instance});
         }
     }
     host->HostEndRenderCondition();

@@ -502,6 +502,15 @@ public:
     bool HostConditional() const override {
         return render_state == RenderState::Conditional;
     }
+    std::optional<std::pair<VkBuffer, u64>> HostGateDraw(const GatedDraw& gated) override {
+        if (!condition_open) {
+            return std::nullopt;
+        }
+        return impl.counters_engine->GateDraw(condition_slot, gated);
+    }
+    bool HostGatesDraws() const override {
+        return condition_open && impl.counters_engine->GatesDraws();
+    }
     bool HostSuspendCondition() override {
         if (!condition_open) {
             return false;

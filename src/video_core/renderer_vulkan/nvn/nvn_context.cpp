@@ -2401,6 +2401,7 @@ ContextStats Context::Stats() const {
         stats.render_conditions_cpu = c.conditions_cpu.load(relaxed);
         stats.render_conditions_false = c.conditions_false.load(relaxed);
         stats.render_conditions_unresolved = c.conditions_unresolved.load(relaxed);
+        stats.render_ops_ungated = c.ops_ungated.load(relaxed);
         stats.render_condition_batches = c.condition_batches.load(relaxed);
         stats.render_conditions_unused = c.conditions_unused.load(relaxed);
         stats.render_conditions_cleared_raw = c.conditions_cleared_raw.load(relaxed);
@@ -2764,6 +2765,7 @@ std::string Context::DescribeState() const {
                             c.counter_reports_samples_uncounted, c.counter_occlusion_folds,
                             c.indirect_draws, c.indirect_counted_draws, c.indirect_unsupported,
                             c.mesh_task_draws);
+        text += fmt::format(" cond_ungated={}", c.render_ops_ungated);
         text += fmt::format(" cond_ahead(cleared raw/boundary)={}/{} cond_slots(waits/ms)={}/{} "
                             "timestamp_reads={}",
                             c.render_conditions_cleared_raw, c.render_conditions_cleared_boundary,
@@ -3140,6 +3142,7 @@ void Context::CollectStats(std::vector<VideoCommon::Nvn::SinkStat>& out) const {
         }
     }
     out.push_back({"render_condition_unresolved", s.render_conditions_unresolved});
+    out.push_back({"render_ops_ungated", s.render_ops_ungated});
     out.push_back({"counter_type_unsupported", s.counter_reports_unsupported});
     out.push_back({"samples_report_after_uncounted_draws", s.counter_reports_samples_uncounted});
     out.push_back({"indirect_draw_unsupported", s.indirect_unsupported});

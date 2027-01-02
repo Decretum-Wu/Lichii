@@ -890,6 +890,11 @@ Device::Device(VkInstance instance_, vk::PhysicalDevice physical_, VkSurfaceKHR 
     if (vtx_hle && supported_extensions.contains(VK_EXT_EXTERNAL_MEMORY_HOST_EXTENSION_NAME)) {
         loaded_extensions.insert(VK_EXT_EXTERNAL_MEMORY_HOST_EXTENSION_NAME);
     }
+#ifdef __APPLE__
+    if (vtx_hle && supported_extensions.contains(VK_EXT_METAL_OBJECTS_EXTENSION_NAME)) {
+        loaded_extensions.insert(VK_EXT_METAL_OBJECTS_EXTENSION_NAME);
+    }
+#endif
 #else
     constexpr bool vtx_hle = false;
 #endif

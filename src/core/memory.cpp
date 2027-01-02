@@ -48,7 +48,7 @@
 #include "video_core/rasterizer_download_area.h"
 
 #ifdef LICHII_ENABLE_VTX_HLE
-#include <immintrin.h>
+#include "common/progress_counter.h"
 #include "core/memory/page_tracker.h"
 #include "core/memory/page_tracker_state.h"
 #endif
@@ -85,7 +85,12 @@ struct Memory::Impl {
                 !system.IsPoweredOn() && system.IsHypervisorAllowedForLoad() &&
                 system.IsMulticore() && !system.DebuggerEnabled() &&
                 Settings::GuestCpuClock() == Settings::CpuClock::Normal &&
-                !Settings::SyncCoreSpeedEnabled()) {
+                !Settings::SyncCoreSpeedEnabled()
+#ifdef LICHII_ENABLE_VTX_HLE
+                // The NVN path's page tracker protects pages through the fastmem arena.
+                && !Settings::ResolveNvnHle().hle
+#endif
+            ) {
                 hv_vm = HvVm::Create(system);
             }
             if (!hv_vm) {
@@ -1731,7 +1736,7 @@ struct Memory::Impl {
         std::unique_lock lock{read_trap_mutex, std::try_to_lock};
         if (!lock.owns_lock()) {
             for (int spin = 0; spin < 1024; ++spin) {
-                _mm_pause();
+                Common::CpuRelax();
                 if (lock.try_lock()) {
                     return lock;
                 }

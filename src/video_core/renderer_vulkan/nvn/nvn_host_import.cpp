@@ -10,6 +10,11 @@
 #include <sys/syscall.h>
 #include <unistd.h>
 #endif
+#ifdef __APPLE__
+#include <objc/message.h>
+#include <objc/runtime.h>
+#include <unistd.h>
+#endif
 
 #include <fmt/format.h>
 
@@ -18,6 +23,27 @@
 #include "video_core/vulkan_common/vma.h"
 
 namespace Vulkan::Nvn {
+
+namespace {
+
+#ifdef __APPLE__
+// MoltenVK has no VK_EXT_external_memory_host. An MTLBuffer made over the guest pages is imported
+// through VK_EXT_metal_objects instead, which needs no external handle type on the buffer.
+constexpr const void* ExternalBufferInfo() {
+    return nullptr;
+}
+#else
+constexpr VkExternalMemoryBufferCreateInfo HOST_BUFFER_INFO{
+    .sType = VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_BUFFER_CREATE_INFO,
+    .pNext = nullptr,
+    .handleTypes = VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT,
+};
+constexpr const void* ExternalBufferInfo() {
+    return &HOST_BUFFER_INFO;
+}
+#endif
+
+} // Anonymous namespace
 
 void HostImporter::MakeResident(const u8* ptr, VkDeviceSize size) {
     constexpr VkDeviceSize PageSize = 4096;
@@ -51,6 +77,30 @@ void HostImporter::MakeResident(const u8* ptr, VkDeviceSize size) {
 
 HostImporter::HostImporter(const Device& device_, VmaAllocator allocator_)
     : device{device_}, allocator{allocator_} {
+#ifdef __APPLE__
+    const auto export_objects =
+        device.IsExtMetalObjectsSupported()
+            ? reinterpret_cast<PFN_vkExportMetalObjectsEXT>(
+                  device.GetDispatchLoader().vkGetDeviceProcAddr(*device.GetLogical(),
+                                                                 "vkExportMetalObjectsEXT"))
+            : nullptr;
+    if (!export_objects) {
+        return;
+    }
+    VkExportMetalDeviceInfoEXT device_info{
+        .sType = VK_STRUCTURE_TYPE_EXPORT_METAL_DEVICE_INFO_EXT,
+        .pNext = nullptr,
+        .mtlDevice = nullptr,
+    };
+    VkExportMetalObjectsInfoEXT objects_info{
+        .sType = VK_STRUCTURE_TYPE_EXPORT_METAL_OBJECTS_INFO_EXT,
+        .pNext = &device_info,
+    };
+    export_objects(*device.GetLogical(), &objects_info);
+    metal_device = (void*)device_info.mtlDevice;
+    min_alignment = static_cast<u64>(getpagesize());
+    return;
+#endif
     if (!device.IsExtExternalMemoryHostSupported()) {
         return;
     }
@@ -85,6 +135,72 @@ bool HostImporter::IsAligned(const void* ptr, u64 size) const noexcept {
     return reinterpret_cast<uintptr_t>(ptr) % min_alignment == 0 && size % min_alignment == 0;
 }
 
+VkResult HostImporter::PointerMemoryTypes([[maybe_unused]] const void* ptr, u32& type_bits) const {
+#ifdef __APPLE__
+    type_bits = ~0u;
+    return VK_SUCCESS;
+#else
+    VkMemoryHostPointerPropertiesEXT properties{
+        .sType = VK_STRUCTURE_TYPE_MEMORY_HOST_POINTER_PROPERTIES_EXT,
+        .pNext = nullptr,
+        .memoryTypeBits = 0,
+    };
+    const VkResult result =
+        get_properties(*device.GetLogical(), VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT,
+                       ptr, &properties);
+    type_bits = properties.memoryTypeBits;
+    return result;
+#endif
+}
+
+VkResult HostImporter::AllocateImported(void* ptr, VkDeviceSize size, VkBufferUsageFlags usage,
+                                        u32 type_index, VkDeviceMemory& out) const {
+    const VkMemoryAllocateFlagsInfo address_flags{
+        .sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_FLAGS_INFO,
+        .pNext = nullptr,
+        .flags = VK_MEMORY_ALLOCATE_DEVICE_ADDRESS_BIT,
+        .deviceMask = 0,
+    };
+    const void* const next =
+        (usage & VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT) != 0 ? &address_flags : nullptr;
+#ifdef __APPLE__
+    constexpr unsigned long StorageModeShared = 0;
+    using MakeBuffer = id (*)(id, SEL, void*, unsigned long, unsigned long, id);
+    using Release = void (*)(id, SEL);
+    const id buffer = reinterpret_cast<MakeBuffer>(objc_msgSend)(
+        static_cast<id>(metal_device),
+        sel_registerName("newBufferWithBytesNoCopy:length:options:deallocator:"), ptr, size,
+        StorageModeShared, nullptr);
+    if (buffer == nullptr) {
+        return VK_ERROR_INVALID_EXTERNAL_HANDLE;
+    }
+    const VkImportMetalBufferInfoEXT import_info{
+        .sType = VK_STRUCTURE_TYPE_IMPORT_METAL_BUFFER_INFO_EXT,
+        .pNext = next,
+        .mtlBuffer = (MTLBuffer_id)buffer,
+    };
+#else
+    const VkImportMemoryHostPointerInfoEXT import_info{
+        .sType = VK_STRUCTURE_TYPE_IMPORT_MEMORY_HOST_POINTER_INFO_EXT,
+        .pNext = next,
+        .handleType = VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT,
+        .pHostPointer = ptr,
+    };
+#endif
+    const VkMemoryAllocateInfo allocate_info{
+        .sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
+        .pNext = &import_info,
+        .allocationSize = size,
+        .memoryTypeIndex = type_index,
+    };
+    const VkResult result = device.GetDispatchLoader().vkAllocateMemory(
+        *device.GetLogical(), &allocate_info, nullptr, &out);
+#ifdef __APPLE__
+    reinterpret_cast<Release>(objc_msgSend)(buffer, sel_registerName("release"));
+#endif
+    return result;
+}
+
 VkResult HostImporter::Import(void* ptr, VkDeviceSize size, VkBufferUsageFlags usage,
                               ImportedBuffer& out, std::string& error) const {
     if (!Available()) {
@@ -100,26 +216,16 @@ VkResult HostImporter::Import(void* ptr, VkDeviceSize size, VkBufferUsageFlags u
     const VkDevice logical = *device.GetLogical();
     MakeResident(static_cast<const u8*>(ptr), size);
 
-    VkMemoryHostPointerPropertiesEXT pointer_properties{
-        .sType = VK_STRUCTURE_TYPE_MEMORY_HOST_POINTER_PROPERTIES_EXT,
-        .pNext = nullptr,
-        .memoryTypeBits = 0,
-    };
-    VkResult result = get_properties(
-        logical, VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT, ptr, &pointer_properties);
+    u32 pointer_types{};
+    VkResult result = PointerMemoryTypes(ptr, pointer_types);
     if (result != VK_SUCCESS) {
         error = "vkGetMemoryHostPointerPropertiesEXT failed";
         return result;
     }
 
-    const VkExternalMemoryBufferCreateInfo external_info{
-        .sType = VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_BUFFER_CREATE_INFO,
-        .pNext = nullptr,
-        .handleTypes = VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT,
-    };
     const VkBufferCreateInfo buffer_ci{
         .sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
-        .pNext = &external_info,
+        .pNext = ExternalBufferInfo(),
         .flags = 0,
         .size = size,
         .usage = usage,
@@ -138,7 +244,7 @@ VkResult HostImporter::Import(void* ptr, VkDeviceSize size, VkBufferUsageFlags u
     const VkMemoryRequirements requirements =
         device.GetLogical().GetBufferMemoryRequirements(raw_buffer);
     const auto memory_properties = device.GetPhysical().GetMemoryProperties().memoryProperties;
-    const u32 candidates = requirements.memoryTypeBits & pointer_properties.memoryTypeBits;
+    const u32 candidates = requirements.memoryTypeBits & pointer_types;
     u32 type_index = ~0u;
     for (u32 i = 0; i < memory_properties.memoryTypeCount; ++i) {
         if (!(candidates & (1u << i))) {
@@ -154,7 +260,7 @@ VkResult HostImporter::Import(void* ptr, VkDeviceSize size, VkBufferUsageFlags u
     if (type_index == ~0u) {
         error = fmt::format("no host-coherent memory type (host pointer types {:#x}, buffer types "
                             "{:#x})",
-                            pointer_properties.memoryTypeBits, requirements.memoryTypeBits);
+                            pointer_types, requirements.memoryTypeBits);
         return VK_ERROR_FEATURE_NOT_PRESENT;
     }
     if (requirements.size > size) {
@@ -163,26 +269,8 @@ VkResult HostImporter::Import(void* ptr, VkDeviceSize size, VkBufferUsageFlags u
         return VK_ERROR_INITIALIZATION_FAILED;
     }
 
-    const VkMemoryAllocateFlagsInfo address_flags{
-        .sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_FLAGS_INFO,
-        .pNext = nullptr,
-        .flags = VK_MEMORY_ALLOCATE_DEVICE_ADDRESS_BIT,
-        .deviceMask = 0,
-    };
-    const VkImportMemoryHostPointerInfoEXT import_info{
-        .sType = VK_STRUCTURE_TYPE_IMPORT_MEMORY_HOST_POINTER_INFO_EXT,
-        .pNext = (usage & VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT) != 0 ? &address_flags : nullptr,
-        .handleType = VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT,
-        .pHostPointer = ptr,
-    };
-    const VkMemoryAllocateInfo allocate_info{
-        .sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
-        .pNext = &import_info,
-        .allocationSize = size,
-        .memoryTypeIndex = type_index,
-    };
     VkDeviceMemory raw_memory{};
-    result = dld.vkAllocateMemory(logical, &allocate_info, nullptr, &raw_memory);
+    result = AllocateImported(ptr, size, usage, type_index, raw_memory);
     if (result != VK_SUCCESS) {
         error = "vkAllocateMemory (import) failed";
         return result;
@@ -223,14 +311,9 @@ VkResult HostImporter::ImportChunk(u8* ptr, VkDeviceSize size, VkBufferUsageFlag
     if (timing) {
         timing->resident_ns = ns_since(begin);
     }
-    VkMemoryHostPointerPropertiesEXT pointer_properties{
-        .sType = VK_STRUCTURE_TYPE_MEMORY_HOST_POINTER_PROPERTIES_EXT,
-        .pNext = nullptr,
-        .memoryTypeBits = 0,
-    };
+    u32 pointer_types{};
     begin = Clock::now();
-    VkResult result = get_properties(
-        logical, VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT, ptr, &pointer_properties);
+    VkResult result = PointerMemoryTypes(ptr, pointer_types);
     if (timing) {
         timing->props_ns = ns_since(begin);
     }
@@ -238,14 +321,9 @@ VkResult HostImporter::ImportChunk(u8* ptr, VkDeviceSize size, VkBufferUsageFlag
         error = "vkGetMemoryHostPointerPropertiesEXT failed";
         return result;
     }
-    const VkExternalMemoryBufferCreateInfo external_info{
-        .sType = VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_BUFFER_CREATE_INFO,
-        .pNext = nullptr,
-        .handleTypes = VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT,
-    };
     const VkBufferCreateInfo probe_ci{
         .sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
-        .pNext = &external_info,
+        .pNext = ExternalBufferInfo(),
         .flags = 0,
         .size = min_alignment,
         .usage = usage,
@@ -263,7 +341,7 @@ VkResult HostImporter::ImportChunk(u8* ptr, VkDeviceSize size, VkBufferUsageFlag
     const VkMemoryRequirements requirements =
         device.GetLogical().GetBufferMemoryRequirements(raw_probe);
     const auto memory_properties = device.GetPhysical().GetMemoryProperties().memoryProperties;
-    const u32 candidates = requirements.memoryTypeBits & pointer_properties.memoryTypeBits;
+    const u32 candidates = requirements.memoryTypeBits & pointer_types;
     u32 type_index = ~0u;
     for (u32 i = 0; i < memory_properties.memoryTypeCount; ++i) {
         const VkMemoryPropertyFlags flags = memory_properties.memoryTypes[i].propertyFlags;
@@ -277,27 +355,9 @@ VkResult HostImporter::ImportChunk(u8* ptr, VkDeviceSize size, VkBufferUsageFlag
         error = "no host-coherent memory type for the imported chunk";
         return VK_ERROR_FEATURE_NOT_PRESENT;
     }
-    const VkMemoryAllocateFlagsInfo address_flags{
-        .sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_FLAGS_INFO,
-        .pNext = nullptr,
-        .flags = VK_MEMORY_ALLOCATE_DEVICE_ADDRESS_BIT,
-        .deviceMask = 0,
-    };
-    const VkImportMemoryHostPointerInfoEXT import_info{
-        .sType = VK_STRUCTURE_TYPE_IMPORT_MEMORY_HOST_POINTER_INFO_EXT,
-        .pNext = (usage & VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT) != 0 ? &address_flags : nullptr,
-        .handleType = VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT,
-        .pHostPointer = ptr,
-    };
-    const VkMemoryAllocateInfo allocate_info{
-        .sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
-        .pNext = &import_info,
-        .allocationSize = size,
-        .memoryTypeIndex = type_index,
-    };
     VkDeviceMemory raw_memory{};
     begin = Clock::now();
-    result = dld.vkAllocateMemory(logical, &allocate_info, nullptr, &raw_memory);
+    result = AllocateImported(ptr, size, usage, type_index, raw_memory);
     if (timing) {
         timing->alloc_ns = ns_since(begin);
     }
@@ -318,14 +378,9 @@ VkResult HostImporter::CreateBufferInChunk(const ImportedChunk& chunk, VkDeviceS
                                            vk::Buffer& out, std::string& error) const {
     const auto& dld = device.GetDispatchLoader();
     const VkDevice logical = *device.GetLogical();
-    const VkExternalMemoryBufferCreateInfo external_info{
-        .sType = VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_BUFFER_CREATE_INFO,
-        .pNext = nullptr,
-        .handleTypes = VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT,
-    };
     const VkBufferCreateInfo buffer_ci{
         .sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
-        .pNext = &external_info,
+        .pNext = ExternalBufferInfo(),
         .flags = 0,
         .size = size,
         .usage = usage,

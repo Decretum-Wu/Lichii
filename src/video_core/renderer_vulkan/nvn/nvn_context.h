@@ -217,6 +217,7 @@ struct ContextStats {
     u64 render_conditions_cpu{};
     u64 render_conditions_false{};
     u64 render_conditions_unresolved{};
+    u64 render_ops_ungated{};
     u64 render_condition_batches{};
     u64 render_conditions_unused{};
     u64 render_conditions_cleared_raw{};

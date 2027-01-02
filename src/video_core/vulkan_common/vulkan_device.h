@@ -438,6 +438,12 @@ public:
         return loaded_extensions.contains(VK_EXT_EXTERNAL_MEMORY_HOST_EXTENSION_NAME);
     }
 
+#ifdef __APPLE__
+    bool IsExtMetalObjectsSupported() const {
+        return loaded_extensions.contains(VK_EXT_METAL_OBJECTS_EXTENSION_NAME);
+    }
+#endif
+
     bool SupportsDynamicState2PatchControlPoints() const {
         return extensions.extended_dynamic_state2 &&
                features.extended_dynamic_state2.extendedDynamicState2PatchControlPoints;

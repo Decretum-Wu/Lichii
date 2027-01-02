@@ -51,6 +51,7 @@ struct ClearPipelineKey {
     VkSampleCountFlagBits samples{VK_SAMPLE_COUNT_1_BIT};
     u32 color_mask{};
     VideoCore::Surface::PixelFormat color_format{VideoCore::Surface::PixelFormat::Invalid};
+    bool depth{};
     bool stencil{};
     u32 stencil_mask{};
     u32 stencil_reference{};
@@ -61,7 +62,8 @@ struct ClearPipelines {
     explicit ClearPipelines(const Device& device);
     VkPipeline Get(const Device& device, const ClearPipelineKey& key);
     void Draw(vk::CommandBuffer cmd, VkPipeline pipeline, VkRect2D rect,
-              const VkClearColorValue& push) const;
+              const VkClearColorValue& push,
+              const std::optional<std::pair<VkBuffer, u64>>& indirect = std::nullopt) const;
 
     vk::ShaderModule vert;
     vk::ShaderModule color_frag;

@@ -56,7 +56,11 @@ public:
     HostImporter(const Device& device, VmaAllocator allocator);
 
     [[nodiscard]] bool Available() const noexcept {
+#ifdef __APPLE__
+        return metal_device != nullptr;
+#else
         return get_properties != nullptr;
+#endif
     }
 
     [[nodiscard]] u64 Alignment() const noexcept {
@@ -87,8 +91,16 @@ public:
                                  std::string& error) const;
 
 private:
+    /// Memory types an import of ptr may use.
+    VkResult PointerMemoryTypes(const void* ptr, u32& type_bits) const;
+    VkResult AllocateImported(void* ptr, VkDeviceSize size, VkBufferUsageFlags usage, u32 type_index,
+                              VkDeviceMemory& out) const;
+
     const Device& device;
     VmaAllocator allocator;
+#ifdef __APPLE__
+    void* metal_device{};
+#endif
     PFN_vkGetMemoryHostPointerPropertiesEXT get_properties{};
     u64 min_alignment{};
 };

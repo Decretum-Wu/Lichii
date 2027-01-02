@@ -25,16 +25,22 @@ void Add(inout uint low, inout uint high, uint add_low, uint add_high) {
     high = high + add_high + carry;
 }
 
-void Compare(uint slot, bool not_equal) {
+bool Compare(uint slot, bool not_equal) {
     const bool equal = data[slot] == data[slot + 4u] && data[slot + 1u] == data[slot + 5u];
     const bool render = not_equal ? !equal : equal;
     data[slot + 8u] = render ? 1u : 0u;
+    return render;
 }
 
 void main() {
     if (mode == 4u) {
         for (uint i = 0u; i < count; ++i) {
-            Compare(base + i * 16u, ((program[i >> 5u] >> (i & 31u)) & 1u) != 0u);
+            const bool render =
+                Compare(base + i * 16u, ((program[i >> 5u] >> (i & 31u)) & 1u) != 0u);
+            for (uint draw = 0u; draw < out_base; ++draw) {
+                const uint command = acc + (i * out_base + draw) * 8u;
+                data[command + 1u] = render ? data[command + 5u] : 0u;
+            }
         }
     } else if (mode == 2u) {
         uint low = data[acc];

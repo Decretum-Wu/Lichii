@@ -249,11 +249,22 @@ struct GpuSpanFlight {
     std::vector<GpuSpan> spans;
 };
 
+/// A direct draw whose instance count the GPU zeroes when its render condition fails.
+struct GatedDraw {
+    bool indexed{};
+    u32 count{};
+    u32 instances{};
+    u32 first{};
+    s32 base_vertex{};
+    u32 base_instance{};
+};
+
 struct CounterEngineStats {
     std::atomic<u64> conditions_gpu{};
     std::atomic<u64> conditions_prefetched{};
     std::atomic<u64> conditions_cpu{};
     std::atomic<u64> conditions_unresolved{};
+    std::atomic<u64> ops_ungated{};
     std::atomic<u64> condition_batches{};
     std::atomic<u64> conditions_unused{};
     std::atomic<u64> conditions_cleared_raw{};
@@ -279,6 +290,8 @@ public:
     static constexpr u32 ACCUMULATOR_STRIDE = 16;
     static constexpr u32 SLOT_SIZE = 64;
     static constexpr u32 SLOT_COUNT = 32768;
+    static constexpr u32 GATED_DRAWS = 32;
+    static constexpr u32 GATED_DRAW_SIZE = 32;
     static constexpr u32 BLOCK_QUERIES = 128;
     static constexpr u32 REPORT_PAIR_SPAN = 24;
     static constexpr u32 RESOLVE_RING_SIZE = 2u << 20;
@@ -292,6 +305,10 @@ public:
 
     [[nodiscard]] bool GpuConditions() const noexcept {
         return gpu_conditions;
+    }
+    /// Render conditions are followed by zeroing the instance count of indirect draws.
+    [[nodiscard]] bool GatesDraws() const noexcept {
+        return gate_draws;
     }
     [[nodiscard]] bool TimestampInPass() const noexcept {
         return host_reset;
@@ -330,6 +347,11 @@ public:
 
     void BeginConditional(vk::CommandBuffer cmd, u32 slot_offset) const;
     void EndConditional(vk::CommandBuffer cmd) const;
+
+    /// Without VK_EXT_conditional_rendering: the indirect command that draws `draw` only when the
+    /// condition in `slot_offset` holds. Empty when the draw can be recorded directly.
+    [[nodiscard]] std::optional<std::pair<VkBuffer, u64>> GateDraw(u32 slot_offset,
+                                                                  const GatedDraw& draw);
 
 
     [[nodiscard]] QueryRef BeginOcclusion(vk::CommandBuffer cmd, CounterFlight& flight);
@@ -375,6 +397,7 @@ private:
     const vk::DeviceDispatch& dld;
     std::function<bool(u64)> wait_completed;
     bool gpu_conditions{};
+    bool gate_draws{};
     bool precise_occlusion{};
     bool host_reset{};
     bool in_pass_queries{};
@@ -392,6 +415,7 @@ private:
 
     u64 next_slot{0};
     std::vector<u64> slot_seq;
+    std::vector<u8> slot_draws;
     u64 slot_completed_seq{0};
     std::vector<std::pair<VkBuffer, VkBufferCopy>> condition_copies;
     std::vector<VkBufferCopy> condition_regions;

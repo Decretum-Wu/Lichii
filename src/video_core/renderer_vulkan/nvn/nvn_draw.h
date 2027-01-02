@@ -168,6 +168,13 @@ public:
     [[nodiscard]] virtual bool HostConditional() const {
         return false;
     }
+    [[nodiscard]] virtual std::optional<std::pair<VkBuffer, u64>> HostGateDraw(const GatedDraw&) {
+        return std::nullopt;
+    }
+    /// The open render condition applies only to draws recorded through HostGateDraw.
+    [[nodiscard]] virtual bool HostGatesDraws() const {
+        return false;
+    }
     virtual bool HostSuspendCondition() {
         return false;
     }
@@ -430,6 +437,7 @@ private:
     void BindHandles(const VC::RecordHeader* header, VC::Op op);
     void PushConstantsOp(const VC::RecordHeader* header);
     void UpdateUniformBuffer(const VC::RecordHeader* header);
+    void EmitDraw(const GatedDraw& draw);
     void Draw(const VC::DrawPayload& p);
     void OrderIndirectArguments(const BufferRef& args, u64 args_size, const BufferRef& count,
                                 bool has_count, BufferRef* index);
@@ -596,7 +604,8 @@ private:
     [[nodiscard]] bool ScissorCoversFullTarget(VkExtent2D native_extent) const;
     void FlushPendingClears(BreakCause cause);
     bool MaskedColorClear(const VC::ClearColorPayload& p, VkRect2D rect, bool gated);
-    bool MaskedStencilClear(const VC::ClearDepthStencilPayload& p, VkRect2D rect, bool gated);
+    bool DrawnDepthStencilClear(const VC::ClearDepthStencilPayload& p, VkImageAspectFlags aspects,
+                                VkRect2D rect, bool gated);
     [[nodiscard]] RenderPassKey MakePassKey() const;
     [[nodiscard]] std::optional<RenderPassKey> LookaheadPassKey(
         const VC::RecordHeader* header) const;
