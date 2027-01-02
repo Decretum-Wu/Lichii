@@ -12,6 +12,10 @@ namespace Vulkan::SubmissionPolicy {
 
 inline constexpr u32 DefaultNativeBudget = 128;
 
+/// A submission inside a render pass splits it, and a tile based GPU pays for that with a store and
+/// a load of every target. There, submissions wait longer for the end of the pass.
+inline constexpr u32 TileBasedNativeBudget = 512;
+
 enum class Action {
     None,
     Dispatch,
@@ -32,10 +36,11 @@ inline std::optional<u32> ParseBudget(std::string_view value) {
 
 constexpr Action Advance(u32& counter, bool native, bool android,
                          u32 native_budget = DefaultNativeBudget, u32 legacy_budget = 4096,
-                         bool pass_boundary = false) {
+                         bool pass_boundary = false,
+                         u32 boundary_budget = DefaultNativeBudget / 2) {
     ++counter;
     if (native && !android) {
-        if (counter >= native_budget || (pass_boundary && counter >= native_budget / 2)) {
+        if (counter >= native_budget || (pass_boundary && counter >= boundary_budget)) {
             counter = 0;
             return Action::Flush;
         }
