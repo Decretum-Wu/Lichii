@@ -5,7 +5,10 @@
 #include <atomic>
 #include <chrono>
 #include <cstdlib>
+#include <functional>
+#include <map>
 #include <mutex>
+#include <ranges>
 #include <set>
 #include <thread>
 
@@ -52,7 +55,7 @@ std::vector<std::vector<u8>> BuildModule(const Recompiler::Module& module, const
     std::vector<std::vector<u8>> objects(units);
     std::atomic<size_t> next{};
     std::atomic<u32> failed{};
-    std::atomic<u32> emulated{};
+    std::map<std::string, u32> emulated;
     std::mutex mutex;
     std::set<u32> enterable = program.taken;
     {
@@ -70,12 +73,12 @@ std::vector<std::vector<u8>> BuildModule(const Recompiler::Module& module, const
                         LOG_ERROR(Core_ARM, "Recompiler: part {} of {}: {}", unit, module.name, built.error);
                         ++failed;
                     }
-                    for (const auto& [_, times] : built.emulated) {
-                        emulated += times;
-                    }
                     objects[unit] = std::move(built.object);
-                    // Emulation would be sent back to these without end
                     std::scoped_lock lock{mutex};
+                    for (const auto& [what, times] : built.emulated) {
+                        emulated[what] += times;
+                    }
+                    // Emulation would be sent back to these without end
                     for (const u32 entry : built.unstarted) {
                         enterable.erase(entry);
                     }
@@ -87,10 +90,15 @@ std::vector<std::vector<u8>> BuildModule(const Recompiler::Module& module, const
     for (const auto& object : objects) {
         size += object.size();
     }
+    u32 left = 0;
+    for (const auto& [what, times] : emulated) {
+        left += times;
+        LOG_DEBUG(Core_ARM, "Recompiler: {}: {} x {}", module.name, times, what);
+    }
     LOG_INFO(Core_ARM,
              "Recompiler: {}: {} functions in {} bytes of code, {} instructions left to emulation, "
              "{} bytes built, {:.1f} s ({:.1f} s to find them), {} parts failed",
-             module.name, count, module.text_end - module.text_begin, emulated.load(), size, seconds(),
+             module.name, count, module.text_end - module.text_begin, left, size, seconds(),
              found, failed.load());
     if (failed != 0) {
         return {};
@@ -170,6 +178,9 @@ void RecompiledProgram::Prepare() {
     }
     code_begin -= 4;
     table.assign((end - code_begin) / 4, &NoCode);
+    if (const char* value = std::getenv("LICHII_RECOMPILE_STATS"); value != nullptr && value[0] == '1') {
+        stops = std::make_unique<Stop[]>(table.size());
+    }
     for (Module& module : modules) {
         Recompiler::Module source;
         source.name = module.name;
@@ -251,6 +262,54 @@ void RecompiledProgram::Run(Recompiler::GuestState& state) const {
         }
     }
     _mm_setcsr(host);
+}
+
+void RecompiledProgram::Count(u64 stopped_at, u64 built_ticks, u64 emulated_ticks) {
+    const u64 index = (stopped_at - code_begin) / 4;
+    Stop& stop = stops[index < table.size() ? index : 0];
+    stop.times.fetch_add(1, std::memory_order_relaxed);
+    stop.emulated_ticks.fetch_add(emulated_ticks, std::memory_order_relaxed);
+    built_total.fetch_add(built_ticks, std::memory_order_relaxed);
+    emulated_total.fetch_add(emulated_ticks, std::memory_order_relaxed);
+    const u64 now = std::chrono::duration_cast<std::chrono::seconds>(
+                        std::chrono::steady_clock::now().time_since_epoch())
+                        .count();
+    u64 due = next_report.load(std::memory_order_relaxed);
+    if (now < due || !next_report.compare_exchange_strong(due, now + 10) || due == 0) {
+        return;
+    }
+    struct Row {
+        size_t index;
+        u32 times;
+        u64 ticks;
+    };
+    std::vector<Row> rows;
+    u64 times = 0;
+    for (size_t i = 0; i < table.size(); ++i) {
+        if (const u32 count = stops[i].times.exchange(0); count != 0) {
+            rows.push_back({i, count, stops[i].emulated_ticks.exchange(0)});
+            times += count;
+        }
+    }
+    const double built = static_cast<double>(built_total.exchange(0));
+    const double emulated = static_cast<double>(emulated_total.exchange(0));
+    const double all = std::max(1.0, built + emulated);
+    std::ranges::sort(rows, std::greater{}, &Row::ticks);
+    std::string text;
+    for (const Row& row : rows | std::views::take(40)) {
+        const u64 address = code_begin + row.index * 4;
+        std::string place = "outside";
+        for (const Module& module : modules) {
+            if (row.index != 0 && address >= module.base &&
+                address < module.base + module.text_offset + module.text_size) {
+                place = fmt::format("{}+{:x} {:08x}", module.name, address - module.base,
+                                    process.GetMemory().Read32(address));
+            }
+        }
+        text += fmt::format("\n  {:5.2f}% {:9} x {}", 100.0 * static_cast<double>(row.ticks) / all, row.times, place);
+    }
+    LOG_INFO(Core_ARM, "Recompiler: {:.1f}% of the time in built code, {} stops at {} places. Emulated after:{}",
+             100.0 * built / all, times, rows.size(), text);
 }
 
 void RecompiledProgram::Invalidate(u64 address, u64 size) {

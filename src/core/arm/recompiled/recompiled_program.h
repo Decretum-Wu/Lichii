@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include <atomic>
 #include <memory>
 #include <string>
 #include <string_view>
@@ -49,7 +50,17 @@ public:
     /// The program's code changed: what was built from the old code isn't used any more.
     void Invalidate(u64 address, u64 size);
 
+    /// LICHII_RECOMPILE_STATS=1 logs every ten seconds where built code stops and what that costs.
+    bool Counts() const {
+        return stops.get() != nullptr;
+    }
+    void Count(u64 stopped_at, u64 built_ticks, u64 emulated_ticks);
+
 private:
+    struct Stop {
+        std::atomic<u32> times;
+        std::atomic<u64> emulated_ticks; ///< Until built code went on
+    };
     struct Module {
         std::string name;
         u64 base{};
@@ -69,6 +80,10 @@ private:
     std::vector<Recompiler::Code> table; ///< By instruction from code_begin. The first says "none"
     u64 code_begin{};
     u64 memory{};
+    std::unique_ptr<Stop[]> stops; ///< Like `table`. The first is for everything outside the modules
+    std::atomic<u64> built_total{};
+    std::atomic<u64> emulated_total{};
+    std::atomic<u64> next_report{};
 };
 
 } // namespace Core

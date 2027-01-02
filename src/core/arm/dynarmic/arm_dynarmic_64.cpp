@@ -723,8 +723,13 @@ void ArmDynarmic64::ReportStaticExecution() const {
 Dynarmic::HaltReason ArmDynarmic64::RunGuest() {
 #ifdef LICHII_ENABLE_RECOMPILER
     if (m_recompiled) {
+        const bool counts = m_recompiled->Counts();
         while (true) {
+            const u64 start = counts ? __rdtsc() : 0;
             auto reason = m_jit->Run();
+            if (counts) {
+                m_recompiled->Count(m_built_state.pc, std::exchange(m_built_ticks, 0), __rdtsc() - start);
+            }
             if (!m_enter_built) {
                 if (Dynarmic::Has(reason, BreakLoop)) {
                     std::atomic_ref{m_built_state.halt}.store(0);
@@ -764,7 +769,9 @@ bool ArmDynarmic64::RunBuilt() {
     state.tpidr = m_cb->m_tpidr_el0;
     state.tpidrro = m_cb->m_tpidrro_el0;
 
+    const u64 start = m_recompiled->Counts() ? __rdtsc() : 0;
     m_recompiled->Run(state);
+    m_built_ticks = start != 0 ? __rdtsc() - start : 0;
 
     std::array<u64, 31> written;
     std::copy_n(state.x.begin(), written.size(), written.begin());

@@ -171,6 +171,7 @@ private:
     std::shared_ptr<RecompiledProgram> m_recompiled;
     Recompiler::GuestState m_built_state{};
     bool m_enter_built{};
+    u64 m_built_ticks{};
     /// Runs built code from the JIT's state on. True when it was asked to halt.
     bool RunBuilt();
 #endif
