@@ -409,6 +409,96 @@ GraphicsPipeline::GraphicsPipeline(const GraphicsPipelineKey& key_, StageProgram
             }
         }
     }
+
+    const auto fill_uniforms = [&](bool use_native,
+                                   std::array<u32, VideoCommon::NUM_STAGES>& out_masks,
+                                   VideoCommon::UniformBufferSizes& out_sizes) {
+        const NativeMesh* const nat = use_native && native_mesh ? &*native_mesh : nullptr;
+        const MeshEmulation* const emu = nat != nullptr ? nullptr : (mesh ? &*mesh : nullptr);
+        const Tessellation* const tess = tessellation ? &*tessellation : nullptr;
+        const GeometryCompute* const geo = geometry ? &*geometry : nullptr;
+        const bool nat_task = nat != nullptr && !nat->object.entry_point.empty();
+        const bool has_task = (emu != nullptr && emu->has_task) || nat_task;
+        const u32 mstage = nat != nullptr ? nat->mesh_stage : emu != nullptr ? emu->mesh_stage : 0U;
+        const bool tess_geo = tess != nullptr && geo != nullptr;
+        const std::array<size_t, 5> stages{
+            0,
+            has_task          ? size_t{mstage}
+            : tess != nullptr ? size_t{1}
+            : geo != nullptr  ? size_t{3}
+                              : 0,
+            tess != nullptr ? size_t{2} : 0, 3, 4};
+        const std::array<const StageProgram*, 5> progs{
+            nat != nullptr   ? (nat_task ? &nat->object : &nat->mesh)
+            : emu != nullptr ? &emu->first.program
+            : tess != nullptr ? &tess->vertex[0]
+            : geo != nullptr  ? &geo->capture[0]
+                              : &vertex,
+            nat_task          ? &nat->mesh
+            : has_task        ? &emu->mesh.program
+            : tess != nullptr ? &tess->control.program
+            : geo != nullptr  ? &geo->kernel.program
+                              : nullptr,
+            tess != nullptr ? (tess->domain ? &tess->domain->evaluate.program : &vertex) : nullptr,
+            tess_geo ? &geo->kernel.program : nullptr,
+            nat != nullptr ? &nat->fragment : &fragment};
+        for (size_t i = 0; i < stages.size(); ++i) {
+            if (progs[i] == nullptr || progs[i]->entry_point.empty()) {
+                continue;
+            }
+            const Shader::Info& sinfo = progs[i]->info;
+            out_masks[stages[i]] = sinfo.constant_buffer_mask;
+            std::ranges::copy_n(sinfo.constant_buffer_used_sizes.begin(),
+                                out_sizes[stages[i]].size(), out_sizes[stages[i]].begin());
+        }
+    };
+    fill_uniforms(false, default_uniform_masks, default_uniform_sizes);
+    if (native_mesh) {
+        fill_uniforms(true, native_uniform_masks, native_uniform_sizes);
+    } else {
+        native_uniform_masks = default_uniform_masks;
+        native_uniform_sizes = default_uniform_sizes;
+    }
+
+    nx2_may_write_memory = [&]() noexcept {
+        if (IsMeshPipeline() || xfb.has_value()) {
+            return true;
+        }
+        if (!vertex.entry_point.empty() && StageInfoMayWriteMemory(vertex.info)) {
+            return true;
+        }
+        if (!fragment.entry_point.empty() && StageInfoMayWriteMemory(fragment.info)) {
+            return true;
+        }
+        if (tessellation) {
+            for (const StageProgram& v : tessellation->vertex) {
+                if (!v.entry_point.empty() && StageInfoMayWriteMemory(v.info)) {
+                    return true;
+                }
+            }
+            if (!tessellation->control.program.entry_point.empty() &&
+                StageInfoMayWriteMemory(tessellation->control.program.info)) {
+                return true;
+            }
+            if (tessellation->domain &&
+                !tessellation->domain->evaluate.program.entry_point.empty() &&
+                StageInfoMayWriteMemory(tessellation->domain->evaluate.program.info)) {
+                return true;
+            }
+        }
+        if (geometry) {
+            for (const StageProgram& c : geometry->capture) {
+                if (!c.entry_point.empty() && StageInfoMayWriteMemory(c.info)) {
+                    return true;
+                }
+            }
+            if (!geometry->kernel.program.entry_point.empty() &&
+                StageInfoMayWriteMemory(geometry->kernel.program.info)) {
+                return true;
+            }
+        }
+        return false;
+    }();
 }
 
 VertexProgramUse GraphicsPipeline::GetVertexUse() noexcept {

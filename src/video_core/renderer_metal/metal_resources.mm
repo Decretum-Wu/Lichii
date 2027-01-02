@@ -820,6 +820,27 @@ void CreateLibraryAsync(const Device& device, std::string_view msl,
     }
 }
 
+namespace {
+/// A library's function. One with function constants (SPIRV-Cross's linear texture alignment,
+/// which has a default) must be specialised, even with none set.
+id<MTLFunction> MakeFunction(id<MTLLibrary> library, NSString* name) {
+    const id<MTLFunction> function = [library newFunctionWithName:name];
+    if (function == nil || function.functionConstantsDictionary.count == 0) {
+        return function;
+    }
+    NSError* error = nil;
+    const id<MTLFunction> specialised =
+        [library newFunctionWithName:name
+                      constantValues:[MTLFunctionConstantValues new]
+                               error:&error];
+    if (specialised == nil) {
+        LOG_ERROR(Render_Metal, "Metal: a function's constants could not be set: {}",
+                  error != nil ? error.localizedDescription.UTF8String : "unknown error");
+    }
+    return specialised;
+}
+} // Anonymous namespace
+
 Object CreateFunction(const void* library, std::string_view name) {
     const id<MTLLibrary> __unsafe_unretained object =
         (__bridge __unsafe_unretained id<MTLLibrary>)library;
@@ -827,7 +848,7 @@ Object CreateFunction(const void* library, std::string_view name) {
         return {};
     }
     @autoreleasepool {
-        return Retain([object newFunctionWithName:ToNSString(name)]);
+        return Retain(MakeFunction(object, ToNSString(name)));
     }
 }
 
@@ -926,7 +947,7 @@ void CreateComputeStateAsync(const Device& device, const void* library, std::str
             (__bridge __unsafe_unretained id<MTLLibrary>)library;
         NSString* const ns_entry = mtl_lib != nil ? ToNSString(entry_name) : nil;
         const id<MTLFunction> function =
-            mtl_lib != nil && ns_entry != nil ? [mtl_lib newFunctionWithName:ns_entry] : nil;
+            mtl_lib != nil && ns_entry != nil ? MakeFunction(mtl_lib, ns_entry) : nil;
         if (function == nil) {
             if (on_done) {
                 on_done(Object{}, "compute entry function not found");
