@@ -48,7 +48,7 @@ public:
 
     /// Applies the sunk writes once there are too many of them. Called after adding to the sink.
     void LimitSink(Core::System& system) {
-        if (method_sink.size() >= MaxSunkMethods) [[unlikely]] {
+        if (method_sink.size() >= MaxSunkMethods) {
             ConsumeSink(system);
         }
     }

@@ -479,16 +479,12 @@ TEST_CASE("An engine that only gets state writes does not keep them all",
     const auto header = [](u32 method, u32 count, Tegra::SubmissionMode mode) {
         return Tegra::BuildCommandHeader(static_cast<Tegra::BufferMethods>(method), count, mode);
     };
-    const auto run = [&](Engine& engine, EngineTypes type, u32 method) {
+    constexpr u32 rounds = static_cast<u32>(Engine::MaxSunkMethods) + 16;
+    const auto run = [&](Engine& engine, EngineTypes type, const auto& words_of) {
         pusher.BindSubchannel(&engine, 0, type);
         size_t longest = 0;
-        for (u32 i = 1; i <= Engine::MaxSunkMethods; ++i) {
-            // Batched by the increasing parser, and one through CallMethod.
-            const std::array words{header(method, 3, Tegra::SubmissionMode::Increasing),
-                                   Tegra::CommandHeader{.argument = i},
-                                   Tegra::CommandHeader{.argument = i + 1},
-                                   Tegra::CommandHeader{.argument = i + 2},
-                                   header(method, i & 0xFFF, Tegra::SubmissionMode::Inline)};
+        for (u32 i = 1; i <= rounds; ++i) {
+            const auto words = words_of(i);
             REQUIRE(Tegra::DmaPusherTestAccess::Process(pusher, words) == words.size());
             longest = std::max(longest, engine.method_sink.size());
         }
@@ -496,11 +492,29 @@ TEST_CASE("An engine that only gets state writes does not keep them all",
         engine.ConsumeSink(system);
         CHECK(engine.method_sink.empty());
     };
-    constexpr u32 last = static_cast<u32>(Engine::MaxSunkMethods);
-    run(*compute, EngineTypes::KeplerCompute, compute_state);
-    CHECK(compute->regs.reg_array[compute_state] == (last & 0xFFF));
-    CHECK(compute->regs.reg_array[compute_state + 1] == last + 1);
-    CHECK(compute->regs.reg_array[compute_state + 2] == last + 2);
-    run(*dma, EngineTypes::MaxwellDMA, dma_state);
-    run(timer, EngineTypes::Nv01Timer, timer_state);
+    // The increasing parser batches these.
+    const auto batched = [&](u32 method) {
+        return [&header, method](u32 i) {
+            return std::array{header(method, 3, Tegra::SubmissionMode::Increasing),
+                              Tegra::CommandHeader{.argument = i},
+                              Tegra::CommandHeader{.argument = i + 1},
+                              Tegra::CommandHeader{.argument = i + 2}};
+        };
+    };
+    // These go through CallMethod.
+    const auto single = [&](u32 method) {
+        return [&header, method](u32 i) {
+            return std::array{header(method, i & 0xFFF, Tegra::SubmissionMode::Inline)};
+        };
+    };
+    run(*compute, EngineTypes::KeplerCompute, batched(compute_state));
+    CHECK(compute->regs.reg_array[compute_state] == rounds);
+    CHECK(compute->regs.reg_array[compute_state + 1] == rounds + 1);
+    CHECK(compute->regs.reg_array[compute_state + 2] == rounds + 2);
+    run(*compute, EngineTypes::KeplerCompute, single(compute_state));
+    CHECK(compute->regs.reg_array[compute_state] == (rounds & 0xFFF));
+    run(*dma, EngineTypes::MaxwellDMA, batched(dma_state));
+    run(*dma, EngineTypes::MaxwellDMA, single(dma_state));
+    run(timer, EngineTypes::Nv01Timer, batched(timer_state));
+    run(timer, EngineTypes::Nv01Timer, single(timer_state));
 }
