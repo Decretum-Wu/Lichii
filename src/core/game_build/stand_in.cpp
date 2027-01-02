@@ -6,6 +6,7 @@
 #include <condition_variable>
 #include <map>
 #include <mutex>
+#include <optional>
 #include <stop_token>
 #include <thread>
 #include <utility>
@@ -53,6 +54,7 @@ public:
                 state.shaders = with_shaders ? Begin(Shaders, Shaders, kept) : Progress{};
             }
             state.phase = Phase::Waiting;
+            state.paused_by_user = false;
         });
     }
 
@@ -60,6 +62,7 @@ public:
         Change(title_id, [](Game& game) {
             if (game.state.phase != Phase::Idle && game.state.phase != Phase::Failed) {
                 game.state.phase = Phase::Paused;
+                game.state.paused_by_user = true;
             }
         });
     }
@@ -109,6 +112,16 @@ public:
         Change(title_id, [&](Game& game) { game.start = start; });
     }
 
+    void SetStartOnce(u64 title_id, StartWith start) override {
+        Change(title_id, [&](Game& game) { game.start_once = start; });
+    }
+
+    StartWith TakeStart(u64 title_id) override {
+        std::scoped_lock lock{mutex};
+        Game& game = games[title_id];
+        return std::exchange(game.start_once, std::nullopt).value_or(game.start);
+    }
+
     bool GetExactMath(u64 title_id) const override {
         std::scoped_lock lock{mutex};
         const auto it = games.find(title_id);
@@ -142,6 +155,7 @@ private:
     struct Game {
         State state;
         StartWith start{StartWith::Emulation};
+        std::optional<StartWith> start_once;
         bool exact_math{};
     };
 

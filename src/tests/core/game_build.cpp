@@ -33,8 +33,10 @@ TEST_CASE("Game build stand-in: builds, pauses, goes on and is removed", "[game_
     manager->Pause(1);
     const State paused = manager->GetState(1);
     REQUIRE(paused.phase == Phase::Paused);
+    REQUIRE(paused.paused_by_user);
     manager->Start(1, nullptr, true);
     REQUIRE(manager->GetState(1).code.done == paused.code.done);
+    REQUIRE_FALSE(manager->GetState(1).paused_by_user);
     REQUIRE(Reaches(*manager, 1, Phase::Idle));
     REQUIRE(manager->GetState(1).build.complete);
     REQUIRE(manager->List().size() == 1);
@@ -57,4 +59,13 @@ TEST_CASE("Game build stand-in: one game at a time", "[game_build]") {
     REQUIRE(manager->GetState(2).phase == Phase::Waiting);
     manager->Cancel(1);
     REQUIRE(Reaches(*manager, 2, Phase::Building));
+}
+
+TEST_CASE("Game build stand-in: a start that counts once leaves the saved choice", "[game_build]") {
+    const auto manager = MakeStandIn(1.0);
+    manager->SetStart(1, StartWith::Emulation);
+    manager->SetStartOnce(1, StartWith::Build);
+    REQUIRE(manager->GetStart(1) == StartWith::Emulation);
+    REQUIRE(manager->TakeStart(1) == StartWith::Build);
+    REQUIRE(manager->TakeStart(1) == StartWith::Emulation);
 }
