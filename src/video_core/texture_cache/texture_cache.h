@@ -2363,7 +2363,7 @@ void TextureCache<P>::TickFrame() {
     sentenced_image_bytes[sentenced_image_index] = 0;
     sentenced_framebuffers.Tick();
     sentenced_image_view.Tick();
-    if (buffer_views.size() >= buffer_view_sweep_size) {
+    if (buffer_views.size() >= buffer_view_limit + BUFFER_VIEW_BATCH) {
         SweepBufferViews();
     }
     TickAsyncDecode();
@@ -8860,14 +8860,20 @@ void TextureCache<P>::EvictImageViewTicSlots(std::span<const ImageViewId> remove
 template <class P>
 void TextureCache<P>::SweepBufferViews() {
     std::vector<ImageViewId> idle;
-    std::erase_if(buffer_views, [&](ImageViewId id) {
+    for (size_t left = buffer_views.size();
+         left != 0 && buffer_views.size() > buffer_view_limit; --left) {
+        const ImageViewId id = buffer_views.front();
+        buffer_views.pop_front();
         if (frame_tick - slot_image_views[id].last_used_frame < BUFFER_VIEW_IDLE_FRAMES) {
-            return false;
+            buffer_views.push_back(id);
+        } else {
+            idle.push_back(id);
         }
-        idle.push_back(id);
-        return true;
-    });
-    buffer_view_sweep_size = (std::max)(buffer_views.size() * 2, MIN_BUFFER_VIEW_SWEEP_SIZE);
+    }
+    if (buffer_views.size() > buffer_view_limit) {
+        // The game uses more than that at once: looking through them every frame finds nothing.
+        buffer_view_limit = buffer_views.size() * 2;
+    }
     if (idle.empty()) {
         return;
     }

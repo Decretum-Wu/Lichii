@@ -4965,7 +4965,7 @@ TEST_CASE("Texture buffers streamed through new addresses don't keep their old v
           "[video_core][texture_cache][buffer_views]") {
     using VideoCommon::ImageViewInOut;
     constexpr u32 frames = 4096;
-    constexpr u32 views_per_frame = 4;
+    constexpr u32 views_per_frame = 16;
     // One header rewritten for every view, or a pool that is walked through.
     const u32 headers = GENERATE(1u, 512u);
     const bool compute = GENERATE(false, true);
@@ -5003,7 +5003,7 @@ TEST_CASE("Texture buffers streamed through new addresses don't keep their old v
         most = (std::max)(most, Access::CachedDescriptors(cache));
         cache.TickFrame();
     }
-    CHECK(most < 1100);
+    CHECK(most < 18000);
 
     // A header that still names a view dropped since gets that view again.
     for (u32 index = 0; index < headers; ++index) {
@@ -5011,6 +5011,32 @@ TEST_CASE("Texture buffers streamed through new addresses don't keep their old v
         const auto& view = cache.GetImageView(read(last % headers));
         CHECK(view.gpu_addr == 0x108000 + (last % 0x1000) * 4);
     }
+}
+
+TEST_CASE("Texture buffer views that every frame reads stay, however many there are",
+          "[video_core][texture_cache][buffer_views]") {
+    using VideoCommon::ImageViewInOut;
+    constexpr u32 count = 40000;
+    constexpr GPUVAddr pool = 0x800000;
+    Fixture f{0x200000};
+    auto& cache = *f.cache;
+    f.memory->Map(pool, 0x10000, 0x200000, Tegra::PTEKind::PITCH, true);
+    Access::ImageTable(cache).Refresh(pool, count - 1);
+    for (u32 i = 0; i < count; ++i) {
+        const auto tic = MakeTextureBuffer(pool + 0x180000 + i * 4, 4);
+        std::memcpy(f.bytes + i * sizeof(tic), &tic, sizeof(tic));
+    }
+    std::vector<ImageViewInOut> views(count);
+    for (u32 i = 0; i < count; ++i) {
+        views[i].index = i;
+    }
+    cache.FillImageViews(views, false, false);
+    const auto first = views;
+    for (u32 frame = 0; frame < 32; ++frame) {
+        cache.TickFrame();
+        cache.FillImageViews(views, false, false);
+    }
+    CHECK(std::ranges::equal(views, first, {}, &ImageViewInOut::id, &ImageViewInOut::id));
 }
 
 TEST_CASE("A texture memo doesn't take a new texture buffer view for the one it kept",
@@ -5051,7 +5077,7 @@ TEST_CASE("A texture memo doesn't take a new texture buffer view for the one it 
         return read();
     };
     while (Access::HasCachedView(cache, kept_header)) {
-        REQUIRE(made < 4096);
+        REQUIRE(made < 32768);
         next();
         cache.TickFrame();
     }

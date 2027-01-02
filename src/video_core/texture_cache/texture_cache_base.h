@@ -976,7 +976,7 @@ private:
                               ImageViewId view_id, bool compute);
     void EvictImageViewTicSlots(std::span<const ImageViewId> removed_views);
 
-    /// Drops the texture buffer views that no draw has read for BUFFER_VIEW_IDLE_FRAMES.
+    /// Drops the oldest idle texture buffer views, down to buffer_view_limit.
     void SweepBufferViews();
 
     /// Remove framebuffers using the given image views from the cache
@@ -1093,12 +1093,13 @@ private:
     bool alias_refusals_stale = false;
     Churn churn;
     u64 image_view_removal_serial = 0;
-    /// Every view CreateImageView made for a texture buffer. They have no image to go with, so
-    /// SweepBufferViews drops them once there are buffer_view_sweep_size.
-    static constexpr size_t MIN_BUFFER_VIEW_SWEEP_SIZE = 1024;
+    /// The views CreateImageView made for texture buffers, oldest first. They have no image to go
+    /// with, so SweepBufferViews drops those above the limit, BUFFER_VIEW_BATCH or more at a time:
+    /// each sweep makes the texture memos resolve again.
+    static constexpr size_t BUFFER_VIEW_BATCH = 1024;
     static constexpr u64 BUFFER_VIEW_IDLE_FRAMES = 8;
-    std::vector<ImageViewId> buffer_views;
-    size_t buffer_view_sweep_size = MIN_BUFFER_VIEW_SWEEP_SIZE;
+    std::deque<ImageViewId> buffer_views;
+    size_t buffer_view_limit = 16384;
     u64 image_structure_serial = 0;
     u64 feedback_render_targets_serial = 0;
     bool feedback_depth_dirty = true;
