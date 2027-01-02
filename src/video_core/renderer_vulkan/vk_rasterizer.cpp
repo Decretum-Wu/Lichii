@@ -7201,6 +7201,7 @@ void RasterizerVulkan::FlushWork(bool ends_pass) {
         return;
     }
     u32 budget = SubmissionPolicy::DefaultNativeBudget;
+    u32 boundary_budget = SubmissionPolicy::DefaultNativeBudget / 2;
     if (native && !android) {
         static const std::optional<u32> configured_budget = []() -> std::optional<u32> {
             if (const char* value = std::getenv("EDEN_NX2_FLUSH_DRAWS")) {
@@ -7213,7 +7214,12 @@ void RasterizerVulkan::FlushWork(bool ends_pass) {
             }
             return std::nullopt;
         }();
-        budget = configured_budget.value_or(SubmissionPolicy::DefaultNativeBudget);
+        if (configured_budget) {
+            budget = *configured_budget;
+            boundary_budget = budget / 2;
+        } else if (device.IsMoltenVK()) {
+            budget = SubmissionPolicy::TileBasedNativeBudget;
+        }
     }
     u32 legacy_budget = 4096;
     if (!native && !android) {
@@ -7230,12 +7236,12 @@ void RasterizerVulkan::FlushWork(bool ends_pass) {
         draw_counter_tick = tick;
     }
     bool pass_boundary = false;
-    if (native && !android && draw_counter + 1 >= budget / 2 && draw_counter + 1 < budget) {
+    if (native && !android && draw_counter + 1 >= boundary_budget && draw_counter + 1 < budget) {
         pass_boundary = ends_pass || scheduler.IsBetweenRenderPasses() ||
                         (texture_cache.RenderTargetsDirty() && scheduler.IsRenderPassActive());
     }
     auto action = SubmissionPolicy::Advance(draw_counter, native, android, budget, legacy_budget,
-                                            pass_boundary);
+                                            pass_boundary, boundary_budget);
     if (action != SubmissionPolicy::Action::Flush && native && !android &&
         scheduler.IdleGpuAwaitsWork()) {
         draw_counter = 0;
